@@ -15,12 +15,12 @@ An entire 50-year Bible study—highlights (`mark`), cross-references (`xref`), 
 
 ## Cargo Features
 
-`interleaf-core` has **zero external crates** (`std`-only) and ships **Part I Core by default**:
+Default `interleaf-core` (**Part I Core**) has **zero external crates** (`std`-only). Opt-in `features = ["full"]` delegates deterministic Scripture search to our zero-dependency `#![forbid(unsafe_code)]` [`urim-search`](https://crates.io/crates/urim-search) crate:
 
 | Feature config | Included |
 |---|---|
-| default (`[]`) | **Part I Core** — `v11n: eng` canon bounds, `refs`, `parser` & all `E001`–`E019` / `W002`–`W007` diagnostics (including `where` syntax validation), `phrase` spans, formatter, canonicalizer, and 3-way sync merge (`workspace`). |
-| `features = ["full"]` | Complete engine adding Part II `query` & `rule` evaluation, `mutations`, `intellisense`, `search`, `convert`, `atlas`, `commit_diff`, and JSON `bridge`. |
+| default (`[]`) | **Part I Core (0 external crates)** — `v11n: eng` canon bounds, `refs`, `parser` & all `E001`–`E019` / `W002`–`W007` diagnostics (including `where` syntax validation), `phrase` spans, formatter, canonicalizer, and 3-way sync merge (`workspace`). |
+| `features = ["full"]` | Complete engine adding Part II `query` & `rule` evaluation, `mutations`, `intellisense`, `search` (via zero-dep `urim-search`), `convert`, `atlas`, `commit_diff`, and JSON `bridge`. |
 
 ```toml
 # Minimal Part I `.leaf` parser, formatter, refs, phrase spans, and 3-way merge (default):

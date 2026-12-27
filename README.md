@@ -90,7 +90,7 @@ Every platform embeds the same zero-dependency Rust core rather than duplicating
 
 | Platform | Install / Coordinate | Notes |
 | --- | --- | --- |
-| **Rust** | `cargo add interleaf-core` / `interleaf-import` | `std`-only, zero external crates (`interleaf-core` ships Part I core by default; opt into `features = ["full"]` for Part II queries, mutators, IntelliSense, and search). |
+| **Rust** | `cargo add interleaf-core` / `interleaf-import` | `std`-only, zero external crates for Part I core by default; opt into `features = ["full"]` for Part II queries, mutators, IntelliSense, and `urim-search` (`v10-Det`, zero-dep). |
 | **JS / TS / WASM** | `npm i interleaf` | Zero-dependency ESM + `.d.ts` over `interleaf_wasm.wasm` for Node 18+, Bun, Deno, browsers, and Cloudflare Workers (`interleaf/wasm`). |
 | **Web Component** | `npm i interleaf-embed` | `<interleaf-passage>` rendering `.leaf` over live Scripture via `interleaf` + `@faith-tools/bible-sdk` ([docs](https://interleaf.bible/docs/automate/embed)). |
 | **Python** | `pip install interleaf-core` | Zero-dependency universal `py3-none-*` `ctypes` wheels (macOS arm64, Linux x86_64/aarch64, Windows x64; Python 3.9+ & PyPy). |

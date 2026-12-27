@@ -36,7 +36,7 @@ Target resolution order: `-f` / positional `.leaf` / `INTERLEAF_FILE` → `--rem
 | `interleaf check <path...>` | `--strict` | Validate files/directories offline (`0` ok, `1` on `E001`–`E019`; `--strict` rejects `W004`/`W007`) |
 | `interleaf info <path...>` | — | Print author, artifact counts, provenance breakdown, diagnostics |
 | `interleaf fmt [path...]` | `-w` / `--write`, `--order <mode>`, `--scope <REF>` | Idempotent canonical format (`canonical`, `chronological`, `recent`, `date-added`, `date-modified`; optional `--scope HAG.1` or `--scope HAG`) |
-| `interleaf convert [path...]` | `-w` / `--write`, `--scope <REF>`, `--hint <text>`, `--keep-note` | Offline `v6-Det` conversion of closed `::: ... :::` blocks into `[via tool:convert]` proposals (supports scoped view, fallback passage/`#tag` hint, and preserving elided prose) |
+| `interleaf convert [path...]` | `-w` / `--write`, `--scope <REF>`, `--hint <text>`, `--keep-note` | Offline `urim-search` (`v10-Det`) conversion of closed `::: ... :::` blocks into `[via tool:convert]` proposals (supports scoped view, fallback passage/`#tag` hint, and preserving elided prose) |
 | `interleaf query [path...] "<expr>"` | `-q` / `--query`, `--json`, `--count` | Run Part II queries across one file, multiple files, or a directory |
 | `interleaf merge <path...>` | `--by`, `--title`, `--date`, `--tag`, `--tag-from-file`, `--no-dedupe`, `--order`, `-o` / `--out`, `--git-driver` | Deduplicate and merge multiple `.leaf` files or folders (or run as Git's 3-way merge driver via `--git-driver %O %A %B`) |
 | `interleaf git setup` | `--global`, `--no-attributes`, `--print` | Configure Git's semantic 3-way `.leaf` merge driver and `@REF` diff hunk headers (`*.leaf merge=interleaf diff=interleaf`) |

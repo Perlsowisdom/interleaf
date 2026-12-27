@@ -17,11 +17,15 @@ path = "src/lib.rs"
 
 [features]
 # Default compiles ONLY the minimal Part I `.leaf` core (canon, refs, parser,
-# diagnostics, formatter, canonicalizer, phrase spans, and 3-way sync merge).
+# diagnostics, formatter, canonicalizer, phrase spans, and 3-way sync merge)
+# with strictly zero external dependencies.
 # Enable `features = ["full"]` for the Part II query/rule evaluator, 2-way GUI mutations,
-# IntelliSense, deterministic Scripture search, draft conversion, atlas, and JSON bridge.
+# IntelliSense, deterministic Scripture search (delegated to zero-dep `urim-search`),
+# draft conversion, atlas, and JSON bridge.
 default = []
-full = []
+full = ["dep:urim-search"]
 
 [dependencies]
-# Intentionally zero external crates (std-only core)
+# Default Part I core stays strictly zero external crates; Part II (`full`) delegates
+# Scripture search to `urim-search` (itself zero-dep and `#![forbid(unsafe_code)]`).
+urim-search = { version = "0.1.3", optional = true }

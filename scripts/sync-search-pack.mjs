@@ -213,22 +213,17 @@ console.log(
   `  packSha256=${packSha256.slice(0, 12)} | engineSha256=${engineSha256?.slice(0, 12) ?? "remote"} | vectors=${cases.length}`,
 );
 
-// Check core scoring parity between upstream urim-search engine.rs and local interleaf-core/src/search.rs
-if (engineSrc && fs.existsSync(INTERLEAF_SEARCH_RS)) {
+// Verify interleaf-core delegates search cleanly to the published `urim-search` crate
+const coreCargoPath = path.join(ROOT, "crates/interleaf-core/Cargo.toml");
+if (fs.existsSync(coreCargoPath) && fs.existsSync(INTERLEAF_SEARCH_RS)) {
+  const cargoSrc = fs.readFileSync(coreCargoPath, "utf8");
   const localSrc = fs.readFileSync(INTERLEAF_SEARCH_RS, "utf8");
-  const normCore = (s) =>
-    s
-      .replace(/^\/\/!.*$/gm, "")
-      .replace(/use crate::(corpus::CorpusVerse|query::CorpusVerse);/g, "USE_CORPUS")
-      .replace(/use crate::(canon|refs)::\{lookup_book, BOOKS\};/g, "USE_BOOKS")
-      .replace(/\n+    \/\/\/ Read-only accessors for glass-box[\s\S]*?\n+    pub fn doc_count/m, "\n    pub fn doc_count")
-      .replace(/pub (struct FlatSearchPack|fn parse_flat_search_pack_json|fn build_from_flat)/g, "pub(crate) $1")
-      .trim();
-  if (normCore(engineSrc) === normCore(localSrc)) {
-    console.log("  engine parity: EXACT MATCH with urim-search/crates/urim-search/src/engine.rs");
+  const depMatch = cargoSrc.match(/urim-search\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"/);
+  if (depMatch && localSrc.includes("pub use urim_search::engine::")) {
+    console.log(`  engine parity: delegated directly to crates.io urim-search v${depMatch[1]} (zero duplicated engine code)`);
   } else {
     console.log(
-      "  NOTE: upstream urim-search engine.rs differs from crates/interleaf-core/src/search.rs — inspect diff before committing.",
+      "  NOTE: crates/interleaf-core/src/search.rs is not delegating directly to the `urim-search` crate — inspect before committing.",
     );
   }
 }

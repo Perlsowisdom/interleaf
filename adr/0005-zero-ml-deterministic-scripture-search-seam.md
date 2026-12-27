@@ -1,6 +1,6 @@
 # ADR 0005: Offline Zero-ML Deterministic Scripture Search (`route.bible` `v6-Det` Seam)
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0020](./0020-v10-det-red-team-hardening-full-canon-cg-and-unhandicapped-holdout.md) and [ADR 0021](./0021-urim-search-crate-delegation-and-single-upstream-seam.md) (`dpshde/urim-search` crate delegation)
 - **Date:** 2026-12-19
 - **Commits:** `ebf5fbb`, `b7fc363`
 - **Scope:** `crates/interleaf-core/src/search.rs`, `src/data/search-pack.json.br`, `public/data/search-pack.json.br`, `vectors/search-v6-det.json`, `scripts/sync-search-pack.mjs`, `scripts/verify-search.ts`, `src/core/search-client.ts`, `ios/Interleaf/`

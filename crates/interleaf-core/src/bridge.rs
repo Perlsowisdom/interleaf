@@ -53,6 +53,69 @@ pub struct SearchEngineCache {
     extract: Option<ExtractModel>,
 }
 
+/// Extracts top-level integer `"v"` and `"n"` header fields from a validated `SearchPackV3` JSON.
+fn extract_pack_header_vn(raw: &str) -> (usize, usize) {
+    let b = raw.as_bytes();
+    let len = b.len();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    let mut v_out: Option<usize> = None;
+    let mut n_out: Option<usize> = None;
+    while i < len && (v_out.is_none() || n_out.is_none()) {
+        match b[i] {
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'"' => {
+                let start = i + 1;
+                i += 1;
+                while i < len {
+                    if b[i] == b'\\' {
+                        i += 2;
+                    } else if b[i] == b'"' {
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                let key = &b[start..i.min(len)];
+                if i < len {
+                    i += 1;
+                }
+                if depth == 1 && (key == b"v" || key == b"n") {
+                    while i < len && b[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i < len && b[i] == b':' {
+                        i += 1;
+                        while i < len && b[i].is_ascii_whitespace() {
+                            i += 1;
+                        }
+                        let num_start = i;
+                        while i < len && b[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                        if let Ok(val) = raw[num_start..i].parse::<usize>() {
+                            if key == b"v" {
+                                v_out = Some(val);
+                            } else {
+                                n_out = Some(val);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    (v_out.unwrap_or(0), n_out.unwrap_or(0))
+}
+
 impl SearchEngineCache {
     pub const fn new() -> Self {
         Self {
@@ -125,13 +188,12 @@ impl SearchEngineCache {
         }
         match parse_flat_search_pack_json(raw) {
             Ok(pack) => {
-                let v = pack.v;
-                let n = pack.n;
+                let (v, n) = extract_pack_header_vn(raw);
                 self.pack = Some(pack);
                 self.state = None;
                 let mut out = String::with_capacity(48);
                 out.push_str("{\"ok\":true,\"v\":");
-                push_json_usize(&mut out, v as usize);
+                push_json_usize(&mut out, v);
                 out.push_str(",\"n\":");
                 push_json_usize(&mut out, n);
                 out.push('}');

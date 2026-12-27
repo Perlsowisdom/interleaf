@@ -107,7 +107,7 @@ Start with 24 validated `.leaf` packs (`301,454` notes, `346,406` xrefs, `1,550`
 - **Hugging Face Parquet (`notes` / `xrefs` / `chains`):** [`dpshade22/open-bible-commentaries`](https://huggingface.co/datasets/dpshade22/open-bible-commentaries)
 - **Minimal web template (~200 LOC, zero API keys):** [`dpshde/bible-app-starter`](https://github.com/dpshde/bible-app-starter)
 
-For scoped chapter/book editors, use `leaf.formatScoped(fullSource, sliceText, "canonical")` + `spliceScopedScript` so formatting never disturbs blocks outside the active view. For offline `::: ... :::` draft grounding with full `v6-Det` paraphrase matching, load a verse corpus plus [`/pack/search-pack.json`](/pack/search-pack.json) once:
+For scoped chapter/book editors, use `leaf.formatScoped(fullSource, sliceText, "canonical")` + `spliceScopedScript` so formatting never disturbs blocks outside the active view. For offline `::: ... :::` draft grounding with full `urim-search` (`v10-Det`) paraphrase matching, load a verse corpus plus [`/pack/search-pack.json`](/pack/search-pack.json) once:
 
 ```js
 leaf.loadCorpus(verses);

@@ -562,115 +562,70 @@ pub fn lift_query(raw: &str) -> Option<String> {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct CorpusVerse {
-    pub ref_str: String,
-    pub text: String,
-    pub translations: Vec<(String, String)>,
-    pub strongs: Vec<String>,
-    pub entities: Vec<String>,
-}
+pub use urim_search::CorpusVerse;
 
-impl CorpusVerse {
-    pub fn simple(ref_str: String, text: String) -> Self {
-        Self {
-            ref_str,
-            text,
-            translations: Vec::new(),
-            strongs: Vec::new(),
-            entities: Vec::new(),
+/// Parses either 2-column TSV (`REF\tBSB`) or 5-column rich TSV
+/// (`REF\tBSB\tKJV\tG4151,G2631\tChrist Jesus|Spirit`) with Strong's normalization.
+fn parse_corpus_tsv(raw: &str) -> Vec<CorpusVerse> {
+    let mut verses = Vec::with_capacity(if raw.len() > 1_000_000 { 31_200 } else { 64 });
+    for line in raw.lines() {
+        if line.is_empty() {
+            continue;
         }
-    }
-
-    pub fn text_for(&self, tr: &str) -> &str {
-        if tr.is_empty() || tr.eq_ignore_ascii_case("BSB") {
-            return &self.text;
+        let mut cols = line.split('\t');
+        let Some(ref_raw) = cols.next() else {
+            continue;
+        };
+        let ref_str = ref_raw.trim();
+        if ref_str.is_empty() {
+            continue;
         }
-        for (code, txt) in &self.translations {
-            if code.eq_ignore_ascii_case(tr) {
-                if !txt.is_empty() {
-                    return txt.as_str();
+        let bsb = cols.next().unwrap_or("").to_string();
+        let kjv = cols.next().unwrap_or("");
+        let strongs_raw = cols.next().unwrap_or("");
+        let entities_raw = cols.next().unwrap_or("");
+        let translations = if kjv.is_empty() {
+            Vec::new()
+        } else {
+            vec![("KJV".to_string(), kjv.to_string())]
+        };
+        let strongs: Vec<String> = if strongs_raw.is_empty() {
+            Vec::new()
+        } else {
+            let mut list = Vec::with_capacity(
+                strongs_raw.as_bytes().iter().filter(|&&b| b == b',').count() + 1,
+            );
+            for part in strongs_raw.split(',') {
+                let trimmed = part.trim();
+                if !trimmed.is_empty() {
+                    list.push(normalize_strongs_code(trimmed));
                 }
             }
-        }
-        &self.text
-    }
-
-    pub fn explicit_text_for(&self, tr: &str) -> &str {
-        if tr.eq_ignore_ascii_case("BSB") {
-            return &self.text;
-        }
-        for (code, txt) in &self.translations {
-            if code.eq_ignore_ascii_case(tr) {
-                return txt.as_str();
-            }
-        }
-        ""
-    }
-
-    /// Parses either 2-column TSV (`REF\tBSB`) or 5-column rich TSV
-    /// (`REF\tBSB\tKJV\tG4151,G2631\tChrist Jesus|Spirit`).
-    pub fn parse_tsv(raw: &str) -> Vec<CorpusVerse> {
-        let mut verses = Vec::with_capacity(if raw.len() > 1_000_000 { 31_200 } else { 64 });
-        for line in raw.lines() {
-            if line.is_empty() {
-                continue;
-            }
-            let mut cols = line.split('\t');
-            let Some(ref_raw) = cols.next() else {
-                continue;
-            };
-            let ref_str = ref_raw.trim();
-            if ref_str.is_empty() {
-                continue;
-            }
-            let bsb = cols.next().unwrap_or("").to_string();
-            let kjv = cols.next().unwrap_or("");
-            let strongs_raw = cols.next().unwrap_or("");
-            let entities_raw = cols.next().unwrap_or("");
-            let translations = if kjv.is_empty() {
-                Vec::new()
-            } else {
-                vec![("KJV".to_string(), kjv.to_string())]
-            };
-            let strongs: Vec<String> = if strongs_raw.is_empty() {
-                Vec::new()
-            } else {
-                let mut list = Vec::with_capacity(
-                    strongs_raw.as_bytes().iter().filter(|&&b| b == b',').count() + 1,
-                );
-                for part in strongs_raw.split(',') {
-                    let trimmed = part.trim();
-                    if !trimmed.is_empty() {
-                        list.push(normalize_strongs_code(trimmed));
-                    }
+            list
+        };
+        let entities: Vec<String> = if entities_raw.is_empty() {
+            Vec::new()
+        } else {
+            let mut list = Vec::with_capacity(
+                entities_raw.as_bytes().iter().filter(|&&b| b == b'|').count() + 1,
+            );
+            for part in entities_raw.split('|') {
+                let trimmed = part.trim();
+                if !trimmed.is_empty() {
+                    list.push(trimmed.to_string());
                 }
-                list
-            };
-            let entities: Vec<String> = if entities_raw.is_empty() {
-                Vec::new()
-            } else {
-                let mut list = Vec::with_capacity(
-                    entities_raw.as_bytes().iter().filter(|&&b| b == b'|').count() + 1,
-                );
-                for part in entities_raw.split('|') {
-                    let trimmed = part.trim();
-                    if !trimmed.is_empty() {
-                        list.push(trimmed.to_string());
-                    }
-                }
-                list
-            };
-            verses.push(CorpusVerse {
-                ref_str: ref_str.to_string(),
-                text: bsb,
-                translations,
-                strongs,
-                entities,
-            });
-        }
-        verses
+            }
+            list
+        };
+        verses.push(CorpusVerse {
+            ref_str: ref_str.to_string(),
+            text: bsb,
+            translations,
+            strongs,
+            entities,
+        });
     }
+    verses
 }
 
 #[derive(Debug, Clone, Default)]
@@ -748,7 +703,7 @@ impl CorpusIndex {
     }
 
     pub fn from_tsv(raw: &str) -> Self {
-        Self::from_verses(CorpusVerse::parse_tsv(raw))
+        Self::from_verses(parse_corpus_tsv(raw))
     }
 
     pub fn is_empty(&self) -> bool {

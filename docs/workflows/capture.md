@@ -12,7 +12,7 @@ Two paths turn unreferenced notes into proposed `@REF` entries while keeping you
 
 | Path | Runs Where | Best For | Provenance |
 | --- | --- | --- | --- |
-| **Offline `:::` Convert** | 100% offline in Web, iOS, and `interleaf convert` (`v6-Det` + BSB) | Typed/pasted rough notes, `.txt`/`.md`, Supernote `.note`/`.mark`, reMarkable `.rmdoc` dropped into Raw | `[via tool:convert, date YYYY-MM-DD]` |
+| **Offline `:::` Convert** | 100% offline in Web, iOS, and `interleaf convert` (`urim-search` `v10-Det` + BSB) | Typed/pasted rough notes, `.txt`/`.md`, Supernote `.note`/`.mark`, reMarkable `.rmdoc` dropped into Raw | `[via tool:convert, date YYYY-MM-DD]` |
 | **[Interleaf Capture](https://capture.interleaf.bible)** | Stateless Worker (`capture.interleaf.bible`) + offline fallback | Voice audio, photos of handwritten margins, verbally unreferenced reflections, e-ink OCR | `[via tool:capture]` or `[via ai:<model>]` |
 
 ## Draft Containers (`::: ... :::`) & Offline Convert

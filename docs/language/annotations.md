@@ -48,7 +48,7 @@ chain "Seed of the Woman" [rel fulfills]
 
 ## Inline Scripture Search
 
-In Web and iOS Raw editors (and the Reader note composer), every passage-reference slot falls back to offline `v6-Det` Scripture search when you type remembered words or a paraphrase instead of a book code:
+In Web and iOS Raw editors (and the Reader note composer), every passage-reference slot falls back to offline `urim-search` (`v10-Det`) Scripture search when you type remembered words or a paraphrase instead of a book code:
 
 | Slot | Type | Inserts |
 | --- | --- | --- |
