@@ -634,7 +634,7 @@ export interface ConvertEvidenceCandidate {
   readonly ref: string;
   readonly text: string;
   readonly reason: string;
-  readonly kind: "pericope" | "facet" | "search";
+  readonly kind: "pericope" | "facet" | "search" | "contrast";
 }
 
 export interface ConvertFocusedDraft {

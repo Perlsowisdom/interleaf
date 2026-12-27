@@ -1208,6 +1208,7 @@ struct OmniboxView: View {
         case openTriage
         case openEngraver(chapter: String?, passageRef: String?, mode: EngraveMode?, labelQuery: String?)
         case openDraftConvert(Int)
+        case openBrainstorm(String)
         case stageDraft(String)
     }
 
@@ -1689,13 +1690,30 @@ struct OmniboxView: View {
         let entry: OmniEntry
     }
 
-    private func buildCommandCatalog(query cmdQuery: String) -> [CommandCatalogEntry] {
+    private func buildCommandCatalog(query cmdQuery: String, brainstormSeed: String = "") -> [CommandCatalogEntry] {
         let wantsLabel = ScriptureLabelOmniboxParser.matchesBareCommand(cmdQuery)
         let proposalCount = store.primaryProposals.count
         let nextSideLabel = store.duoRawSide == .trailing ? "left" : "right"
+        let seedTrim = brainstormSeed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seedPreview = seedTrim.count > 56 ? "\(seedTrim.prefix(55).trimmingCharacters(in: .whitespaces))…" : seedTrim
         var list: [CommandCatalogEntry] = []
 
         // 1. Study
+        list.append(CommandCatalogEntry(
+            match: ["brainstorm", "anchor", "thought", "claim", "intuition", "weigh", "test", "draft", "convert", "berean", "contrast", "study"],
+            directMatch: ["brainstorm", "anchor thought", "anchor in scripture"],
+            entry: OmniEntry(
+                id: "act:brainstorm",
+                section: "Study",
+                icon: "doc.text.magnifyingglass",
+                title: seedTrim.isEmpty ? "Brainstorm & anchor" : "Anchor “\(seedPreview)” in Scripture",
+                subtitle: "Weigh a thought against supporting & contrasting Scripture",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openBrainstorm(seedTrim)
+            )
+        ))
         list.append(CommandCatalogEntry(
             match: ["mark read", "read", "done", "complete", "log", "study"],
             directMatch: ["mark read"],
@@ -1956,9 +1974,19 @@ struct OmniboxView: View {
 
         // 0. Explicit `>` Command Palette mode: 4 crisp sections, zero Scripture/Note collisions
         if raw.hasPrefix(">") {
-            let cmdQuery = String(raw.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let rawCmdBody = String(raw.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            let cmdQuery = rawCmdBody.lowercased()
             let cmdTokens = cmdQuery.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-            let catalog = buildCommandCatalog(query: cmdQuery)
+            let brainstormSeed: String = {
+                if let range = rawCmdBody.range(
+                    of: #"^(?:brainstorm|anchor|weigh|test|intuition)\s+"#,
+                    options: [.regularExpression, .caseInsensitive]
+                ) {
+                    return String(rawCmdBody[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return ""
+            }()
+            let catalog = buildCommandCatalog(query: cmdQuery, brainstormSeed: brainstormSeed)
             func tokenMatches(_ item: CommandCatalogEntry, _ tok: String) -> Bool {
                 item.entry.title.lowercased().contains(tok)
                     || (item.entry.subtitle?.lowercased().contains(tok) ?? false)
@@ -1968,6 +1996,7 @@ struct OmniboxView: View {
             }
             let matched: [OmniEntry] = catalog.compactMap { item in
                 if cmdQuery.isEmpty { return item.entry }
+                if !brainstormSeed.isEmpty && item.entry.id == "act:brainstorm" { return item.entry }
                 let hit = tokenMatches(item, cmdQuery)
                     || (cmdTokens.count <= 1
                         ? item.match.contains(where: { cmdQuery.contains($0) })
@@ -1975,6 +2004,26 @@ struct OmniboxView: View {
                 return hit ? item.entry : nil
             }
             return OmniResults(entries: matched, totalMatches: matched.count, error: nil, guide: nil)
+        }
+
+        // 0a. Direct `brainstorm <thought>` prefix launch (never hijacks Bible word `anchor` during search)
+        if let bsRange = raw.range(of: #"^brainstorm\s+"#, options: [.regularExpression, .caseInsensitive]) {
+            let seed = String(raw[bsRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !seed.isEmpty {
+                let preview = seed.count > 56 ? "\(seed.prefix(55).trimmingCharacters(in: .whitespaces))…" : seed
+                let entry = OmniEntry(
+                    id: "act:brainstorm-direct",
+                    section: "Study",
+                    icon: "doc.text.magnifyingglass",
+                    title: "Anchor “\(preview)” in Scripture",
+                    subtitle: "Weigh a thought against supporting & contrasting Scripture",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .openBrainstorm(seed)
+                )
+                return OmniResults(entries: [entry], totalMatches: 1, error: nil)
+            }
         }
 
         // 0b. Direct `engrave <ref|ql>` / `label <ql>` / `nutrition [label|facts] <ql>` prefix launch
@@ -2443,9 +2492,20 @@ struct OmniboxView: View {
                 ))
             }
 
-            // 1c. Quiet capture action for staging a free-text thought directly into ::: from Reader
+            // 1c. Quiet capture actions for anchoring or staging a free-text thought directly from Reader
             let wordParts = raw.split(whereSeparator: \.isWhitespace)
             let canStageDraft = raw.count >= 6 && (raw.contains("#") || wordParts.count >= 3)
+            let brainstormEntry: OmniEntry? = canStageDraft ? OmniEntry(
+                id: "act:brainstorm-thought",
+                section: "Capture",
+                icon: "doc.text.magnifyingglass",
+                title: "Brainstorm & anchor in Scripture",
+                subtitle: raw,
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openBrainstorm(raw)
+            ) : nil
             let stageEntry: OmniEntry? = canStageDraft ? OmniEntry(
                 id: "act:stage-draft",
                 section: "Capture",
@@ -2457,6 +2517,9 @@ struct OmniboxView: View {
                 line: nil,
                 action: .stageDraft(raw)
             ) : nil
+            if let brainstormEntry, raw.contains("#") {
+                entries.append(brainstormEntry)
+            }
             if let stageEntry, raw.contains("#") {
                 entries.append(stageEntry)
             }
@@ -2515,6 +2578,9 @@ struct OmniboxView: View {
                 }
             }
 
+            if let brainstormEntry, !raw.contains("#") {
+                entries.append(brainstormEntry)
+            }
             if let stageEntry, !raw.contains("#") {
                 entries.append(stageEntry)
             }
@@ -2679,6 +2745,13 @@ struct OmniboxView: View {
         case .openDraftConvert(let line):
             closeOmnibox()
             store.prepareConvertDraftBlocks(targetLine: line)
+        case .openBrainstorm(let text):
+            blurToken += 1
+            inputFocused = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            store.pushOmniHistory(store.omniInput)
+            store.omniInput = ""
+            store.openBrainstorm(initialText: text)
         case .stageDraft(let text):
             _ = store.stageDraftFromOmnibox(text)
             store.omniInput = ""

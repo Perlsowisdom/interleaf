@@ -10424,7 +10424,12 @@
   border-top: none;
 }
 
-.convert-evidence-row.is-picked {
+.convert-evidence-row.is-contrast {
+  background: var(--guide-soft);
+}
+
+.convert-evidence-row.is-picked,
+.convert-evidence-row.is-contrast.is-picked {
   background: var(--bg);
 }
 
@@ -10458,6 +10463,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.convert-evidence-reason.is-contrast {
+  color: var(--guide);
+  font-weight: 500;
 }
 
 .convert-evidence-btns {
@@ -10498,6 +10508,17 @@
 }
 
 .convert-ev-btn.is-contrasts {
+  background: var(--guide-soft);
+  border-color: var(--guide);
+  color: var(--guide);
+}
+
+.convert-ev-btn.is-contrast-suggest {
+  color: var(--guide);
+  border-color: var(--guide-border);
+}
+
+.convert-ev-btn.is-contrast-suggest:hover {
   background: var(--guide-soft);
   border-color: var(--guide);
   color: var(--guide);

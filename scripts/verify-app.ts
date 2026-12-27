@@ -5958,4 +5958,167 @@ date 2026-12-18
   );
 }
 
+// ---------------------------------------------------------------------------
+// Omnibox `> Brainstorm & anchor` command + deterministic contrasting Scripture witnesses
+// ---------------------------------------------------------------------------
+{
+  const {
+    ensureWasmCorpusSynced,
+    loadWasmSearchPackBytes,
+  } = await import("../src/core/wasm-bridge");
+
+  const baseBrainstormModel: AppModel = {
+    ...booted.model,
+    source: "by human:dylan\n\n@ROM.8.1\n  mark gold #grace\n",
+    layers: [
+      {
+        id: "layer:geneva",
+        name: "geneva.leaf",
+        source: "by source:geneva\n\n@ROM.8.1\n  note \"Geneva note\"\n",
+        enabled: true,
+        editable: false,
+      },
+    ],
+    primaryEnabled: true,
+    viewMode: "reader",
+    openPanel: "omni",
+  };
+
+  // 1. `>` Command Palette exposes `Brainstorm & anchor` in Study
+  const cmdAll = buildOmniEntries({ ...baseBrainstormModel, omniInput: ">" });
+  assert(
+    cmdAll.entries.some((e) => e.id === "a:brainstorm" && e.section === "Study" && e.title === "Brainstorm & anchor"),
+    "Command palette (`>`) must expose `Brainstorm & anchor` in Study",
+  );
+
+  // 2. Inline command seed (`> anchor <thought>`) passes thought straight into OpenBrainstorm
+  const cmdSeeded = buildOmniEntries({
+    ...baseBrainstormModel,
+    omniInput: "> anchor Compassion exclusively follows prayer",
+  });
+  const seededEntry = cmdSeeded.entries.find((e) => e.id === "a:brainstorm");
+  assert(
+    seededEntry !== undefined &&
+      seededEntry.action._tag === "OpenBrainstorm" &&
+      seededEntry.action.initialText === "Compassion exclusively follows prayer",
+    "`> anchor <thought>` must resolve OpenBrainstorm with initialText preserved",
+  );
+
+  // 3. Direct `brainstorm <thought>` prefix works without `>`, while Bible word `anchor` never hijacks search
+  const directBs = buildOmniEntries({
+    ...baseBrainstormModel,
+    omniInput: "brainstorm We are saved by faith alone.",
+  });
+  assert(
+    directBs.entries.length === 1 &&
+      directBs.entries[0]!.action._tag === "OpenBrainstorm" &&
+      directBs.entries[0]!.action.initialText === "We are saved by faith alone.",
+    "`brainstorm <thought>` must route directly to OpenBrainstorm",
+  );
+  const bibleAnchorQuery = buildOmniEntries({
+    ...baseBrainstormModel,
+    omniInput: "anchor for the soul",
+  });
+  assert(
+    !bibleAnchorQuery.entries.some((e) => e.id === "a:brainstorm-direct"),
+    "Bible phrase `anchor for the soul` must NOT hijack Scripture search into direct brainstorm command",
+  );
+
+  // 4. Freeform 3+ word thought in Omnibox surfaces BOTH Brainstorm & anchor and Stage as ::: draft in Capture
+  const freeThought = buildOmniEntries({
+    ...baseBrainstormModel,
+    omniInput: "Compassion exclusively follows prayer",
+  });
+  assert(
+    freeThought.entries.some((e) => e.id === "a:brainstorm-thought" && e.section === "Capture") &&
+      freeThought.entries.some((e) => e.id === "a:stage-draft" && e.section === "Capture"),
+    "Freeform thought in Omnibox must offer both Brainstorm & anchor and Stage as ::: draft in Capture",
+  );
+
+  // 5. Load real full corpus + search pack to verify deterministic supporting + contrasting witnesses end-to-end
+  const webIlpackPath = path.join(process.cwd(), "public/data/corpus-web.ilpack.br");
+  const searchPackPath = path.join(process.cwd(), "src/data/search-pack.json.br");
+  if (fs.existsSync(webIlpackPath) && fs.existsSync(searchPackPath)) {
+    const rawPack = zlib.brotliDecompressSync(fs.readFileSync(webIlpackPath));
+    const decoded = decodeIlpackRaw(new Uint8Array(rawPack.buffer, rawPack.byteOffset, rawPack.byteLength));
+    ensureWasmCorpusSynced(decoded.verses);
+    const searchRaw = zlib.brotliDecompressSync(fs.readFileSync(searchPackPath));
+    const spRes = loadWasmSearchPackBytes(new Uint8Array(searchRaw.buffer, searchRaw.byteOffset, searchRaw.byteLength));
+    assert(spRes.ok, "SearchPackV3 must load into WASM for contrast witness verification");
+
+    let bm = step(baseBrainstormModel, {
+      _tag: "OpenBrainstorm",
+      initialText: "Compassion exclusively follows prayer",
+    }).model;
+    assert(
+      bm.openPanel === "none" &&
+        bm.pendingConvert?.mode === "brainstorm" &&
+        bm.pendingConvert?.draftText === "Compassion exclusively follows prayer",
+      "OpenBrainstorm must close Omnibox and open brainstorm workbench pre-seeded",
+    );
+    const candidates = bm.pendingConvert?.evidenceCandidates ?? [];
+    const contrastCand = candidates.find((c) => c.kind === "contrast");
+    const supportCand = candidates.find((c) => c.kind !== "contrast");
+    assert(
+      Boolean(contrastCand) && Boolean(supportCand),
+      `Brainstorm must surface both supporting and contrasting witnesses (got: ${candidates.map((c) => `${c.kind}:${c.ref}:${c.reason}`).join(", ")})`,
+    );
+
+    // Select an anchor, verify rendered UI distinguishes contrast candidate & defaults its button to `+ contrasts`
+    bm = step(bm, { _tag: "SelectConvertAnchor", ref: supportCand!.ref }).model;
+    const modalJson = JSON.stringify(App.view(bm, {}));
+    assert(
+      modalJson.includes("Brainstorm & anchor") &&
+        modalJson.includes("is-contrast") &&
+        modalJson.includes("is-contrast-suggest") &&
+        modalJson.includes("+ contrasts") &&
+        modalJson.includes("Stage in :::"),
+      "Brainstorm modal must render title, contrast highlight, + contrasts button, and Stage in :::",
+    );
+
+    // Single tap on contrast candidate with defaultRel="contrasts" adds [rel contrasts] directly
+    bm = step(bm, {
+      _tag: "ToggleConvertEvidence",
+      ref: contrastCand!.ref,
+      defaultRel: "contrasts",
+    }).model;
+    assert(
+      bm.pendingConvert?.evidenceRefs?.some((e) => e.ref === contrastCand!.ref && e.rel === "contrasts"),
+      "ToggleConvertEvidence with defaultRel=contrasts must attach rel=contrasts immediately",
+    );
+
+    // Apply from Reader view WITH an active commentary overlay still writes cleanly into study.leaf
+    bm = step(bm, { _tag: "ApplyPendingConvert" }).model;
+    assert(
+      bm.pendingConvert === null &&
+        bm.source.includes(`@${supportCand!.ref}`) &&
+        bm.source.includes(`xref -> ${contrastCand!.ref} [rel contrasts`) &&
+        bm.source.includes("Compassion exclusively follows prayer"),
+      `Brainstorm Apply with overlay active must persist anchored note & contrasts xref into study.leaf:\n${bm.source}`,
+    );
+
+    // Tension-pair discovery: "We are saved by faith alone." surfaces James 2 tension witness
+    let tm = step(baseBrainstormModel, { _tag: "OpenBrainstorm" }).model;
+    assert(
+      tm.pendingConvert?.mode === "brainstorm" && tm.pendingConvert?.draftText === "",
+      "Blank OpenBrainstorm must open empty workbench cleanly",
+    );
+    tm = step(tm, { _tag: "SetConvertDraftText", value: "We are saved by faith alone." }).model;
+    const tensionCand = (tm.pendingConvert?.evidenceCandidates ?? []).find(
+      (c) => c.kind === "contrast" && c.reason.startsWith("Tension"),
+    );
+    assert(
+      Boolean(tensionCand) && tensionCand!.ref === "JAS.2.26",
+      `Faith-alone claim must surface JAS.2.26 curated biblical tension contrast (got: ${(tm.pendingConvert?.evidenceCandidates ?? []).map((c) => `${c.kind}:${c.ref}:${c.reason}`).join(", ")})`,
+    );
+
+    // Stage in ::: from Brainstorm mode parks the live draft text cleanly into study.leaf
+    tm = step(tm, { _tag: "StagePendingConvert" }).model;
+    assert(
+      tm.pendingConvert === null && tm.source.includes(":::\nWe are saved by faith alone.\n:::"),
+      `StagePendingConvert from Brainstorm must park live draftText in ::: fence:\n${tm.source}`,
+    );
+  }
+}
+
 console.log(`PASS verify-app (${assertions} assertions)`);

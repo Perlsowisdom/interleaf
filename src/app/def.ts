@@ -151,7 +151,7 @@ export const ConvertEvidenceCandidateSchema = Schema.Struct({
   ref: Schema.String,
   text: Schema.String,
   reason: Schema.String,
-  kind: Schema.Literals(["pericope", "facet", "search"]),
+  kind: Schema.Literals(["pericope", "facet", "search", "contrast"]),
 });
 
 export const ConvertFocusedDraftSchema = Schema.Struct({
@@ -210,7 +210,7 @@ export const PendingConvertScope = Schema.Struct({
 export type PendingConvertScope = typeof PendingConvertScope.Type;
 
 export const PendingConvert = Schema.Struct({
-  mode: Schema.Literals(["inline", "file"]),
+  mode: Schema.Literals(["inline", "file", "brainstorm"]),
   filename: Schema.NullOr(Schema.String),
   rawSource: Schema.String,
   hint: Schema.String,
@@ -890,6 +890,8 @@ export const Msg = UiSchema.TaggedEnum({
   FormatSource: {},
   ConvertDraftBlocks: {},
   OpenDraftConvert: { line: Schema.Number },
+  OpenBrainstorm: { initialText: Schema.optional(Schema.String) },
+  ConvertSearchReady: {},
   StageDraftFromOmni: { text: Schema.String },
   ClearRawFormatNotice: {},
   ApplyOrder: { mode: OrderModeSchema },
@@ -1249,7 +1251,7 @@ export const Msg = UiSchema.TaggedEnum({
   SkillMdLoaded: { content: Schema.String },
   FormattedSource: { source: Schema.String },
   ConvertPreviewReady: {
-    mode: Schema.Literals(["inline", "file"]),
+    mode: Schema.Literals(["inline", "file", "brainstorm"]),
     filename: Schema.NullOr(Schema.String),
     rawSource: Schema.String,
     hint: Schema.String,
@@ -1283,7 +1285,10 @@ export const Msg = UiSchema.TaggedEnum({
   SetConvertHint: { value: Schema.String },
   SetConvertDraftText: { value: Schema.String },
   SelectConvertAnchor: { ref: Schema.String },
-  ToggleConvertEvidence: { ref: Schema.String },
+  ToggleConvertEvidence: {
+    ref: Schema.String,
+    defaultRel: Schema.optional(Schema.Literals(["see", "contrasts"])),
+  },
   CycleConvertEvidenceRel: { ref: Schema.String },
   ToggleConvertKeepProse: {},
   ApplyPendingConvert: {},
@@ -1309,6 +1314,7 @@ export const AppDef = Html.component({
 });
 
 export const InlineInputRef = Html.ref("DockInlineInput", "textarea");
+export const ConvertDraftInputRef = Html.ref("ConvertDraftInput", "textarea");
 export const PassageRawEditorRef = Html.ref("PassageRawEditor", "textarea");
 export const NewSpaceInputRef = Html.ref("NewSpaceInput", "input");
 export const RenameSpaceInputRef = Html.ref("RenameSpaceInput", "input");

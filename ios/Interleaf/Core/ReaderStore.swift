@@ -955,6 +955,7 @@ final class ReaderStore {
         case openSpaces(tab: SpacesTab)
         case openNewSpace
         case openTriage
+        case openBrainstorm(initialText: String)
     }
 
     // Passage modal / sheet state
@@ -1989,6 +1990,8 @@ final class ReaderStore {
             openPanel = .spaces
         case .openTriage:
             beginProposalTriageSession()
+        case .openBrainstorm(let initialText):
+            beginBrainstorm(initialText: initialText)
         }
     }
 
@@ -3088,7 +3091,74 @@ final class ReaderStore {
         )
     }
 
-    func togglePendingConvertEvidence(_ ref: String) {
+    func openBrainstorm(initialText: String = "") {
+        if openPanel == .omnibox {
+            pendingSheetAction = .openBrainstorm(initialText: initialText)
+            filterPickerOpen = false
+            openPanel = .none
+            return
+        }
+        beginBrainstorm(initialText: initialText)
+    }
+
+    private func beginBrainstorm(initialText: String) {
+        let seed = initialText.trimmingCharacters(in: .whitespacesAndNewlines)
+        corpus.loadFullCorpusIfNeeded()
+        corpus.ensureLocalSearchPackLoaded()
+        InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
+        let res: CoreConvertDraftResult
+        if !seed.isEmpty {
+            res = InterleafFFI.convertDraftBlocks(
+                source: wrapRawDraftDoc(seed),
+                activeTranslation: translation.rawValue,
+                today: LeafMutations.todayISO(),
+                hint: "",
+                keepProse: false,
+                draftText: seed,
+                humanAnchored: false
+            )
+        } else {
+            res = CoreConvertDraftResult(
+                source: "",
+                preview: "",
+                convertedBlocks: 0,
+                convertedArtifacts: 0,
+                remainingBlocks: 0,
+                changed: false,
+                hasElidedProse: false
+            )
+        }
+        InterleafHaptics.tap()
+        pendingConvert = PendingConvertState(
+            mode: .brainstorm,
+            filename: nil,
+            rawSource: seed,
+            hint: "",
+            keepProse: false,
+            preview: res.preview,
+            nextSource: res.source,
+            convertedBlocks: res.convertedBlocks,
+            convertedArtifacts: res.convertedArtifacts,
+            remainingBlocks: res.remainingBlocks,
+            changed: res.changed,
+            hasElidedProse: res.hasElidedProse,
+            paraphraseLinks: res.paraphraseLinks,
+            evidenceCandidates: res.evidenceCandidates,
+            focusedDraft: res.focusedDraft,
+            artifacts: res.artifacts,
+            excludedArtifactIndices: [],
+            targetLine: nil,
+            draftLines: [],
+            draftIndex: 0,
+            stepAfterApply: false,
+            draftText: seed,
+            anchorRef: nil,
+            evidenceRefs: [],
+            scopedTarget: nil
+        )
+    }
+
+    func togglePendingConvertEvidence(_ ref: String, defaultRel: String = "see") {
         guard let pending = pendingConvert else { return }
         InterleafHaptics.select()
         guard let curAnchor = pending.anchorRef else {
@@ -3115,7 +3185,7 @@ final class ReaderStore {
         if let idx = nextEvidence.firstIndex(where: { $0.ref == ref }) {
             nextEvidence.remove(at: idx)
         } else {
-            nextEvidence.append(CoreConvertEvidenceSelection(ref: ref, rel: "see"))
+            nextEvidence.append(CoreConvertEvidenceSelection(ref: ref, rel: defaultRel))
         }
         recomputePendingConvert(
             hint: pending.hint,
@@ -3163,6 +3233,33 @@ final class ReaderStore {
         syncDraftTextFromFocused: Bool = false
     ) {
         guard var pending = pendingConvert else { return }
+        if pending.mode == .brainstorm {
+            pending.rawSource = draftText
+            if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && anchorRef == nil
+            {
+                pending.hint = hint
+                pending.keepProse = keepProse
+                pending.draftText = draftText
+                pending.anchorRef = nil
+                pending.evidenceRefs = []
+                pending.preview = ""
+                pending.nextSource = ""
+                pending.convertedBlocks = 0
+                pending.convertedArtifacts = 0
+                pending.remainingBlocks = 0
+                pending.changed = false
+                pending.hasElidedProse = false
+                pending.paraphraseLinks = []
+                pending.evidenceCandidates = []
+                pending.focusedDraft = nil
+                pending.artifacts = []
+                pending.excludedArtifactIndices = []
+                pendingConvert = pending
+                return
+            }
+        }
         corpus.loadFullCorpusIfNeeded()
         corpus.ensureLocalSearchPackLoaded()
         InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
@@ -3209,7 +3306,9 @@ final class ReaderStore {
     @discardableResult
     func applyPendingConvert() -> Bool {
         guard let pending = pendingConvert else { return false }
-        let writeTarget = rawEditTarget ?? guiWriteTarget.target
+        let guiWrite = guiWriteTarget
+        let writeTarget = rawEditTarget ?? guiWrite.target
+        let forceEnablePrimary = rawEditTarget == nil && guiWrite.forceEnablePrimary
 
         let targetSource: String
         if pending.mode == .inline {
@@ -3254,7 +3353,7 @@ final class ReaderStore {
             targetSource = InterleafFFI.formatDocument(mergedRaw)
         }
 
-        applyWrite(to: writeTarget, nextSource: targetSource)
+        applyWrite(to: writeTarget, forceEnablePrimary: forceEnablePrimary, nextSource: targetSource)
         if pending.mode == .inline, pending.scopedTarget == nil {
             if !pending.excludedArtifactIndices.isEmpty {
                 pendingConvert = buildNextDraftPending(
@@ -3279,7 +3378,9 @@ final class ReaderStore {
             pendingConvert = nil
         }
         InterleafHaptics.success()
-        if pending.convertedArtifacts > 0 {
+        if let anchor = pending.anchorRef {
+            showToast("Anchored in \(BibleCanon.humanRefLabel(anchor))")
+        } else if pending.convertedArtifacts > 0 {
             let noun = pending.convertedArtifacts == 1 ? "entry" : "entries"
             if pending.remainingBlocks > 0 {
                 showToast("Proposed \(pending.convertedArtifacts) \(noun) (\(pending.remainingBlocks) unmatched kept)")
@@ -3295,8 +3396,11 @@ final class ReaderStore {
     @discardableResult
     func stagePendingConvertAsDraft() -> Bool {
         guard let pending = pendingConvert else { return false }
-        let writeTarget = rawEditTarget ?? guiWriteTarget.target
-        let body = pending.rawSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        let guiWrite = guiWriteTarget
+        let writeTarget = rawEditTarget ?? guiWrite.target
+        let forceEnablePrimary = rawEditTarget == nil && guiWrite.forceEnablePrimary
+        let rawBody = pending.mode == .brainstorm ? pending.draftText : pending.rawSource
+        let body = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else {
             pendingConvert = nil
             return false
@@ -3322,7 +3426,7 @@ final class ReaderStore {
         } else {
             nextSource = "by \(activeHumanActor)\n\n\(base)\n\n\(fencedBlock)\n"
         }
-        applyWrite(to: writeTarget, nextSource: nextSource)
+        applyWrite(to: writeTarget, forceEnablePrimary: forceEnablePrimary, nextSource: nextSource)
         rawScope = .all
         pendingConvert = nil
         InterleafHaptics.success()

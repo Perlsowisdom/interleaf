@@ -4742,6 +4742,7 @@ struct ConvertPreviewSheet: View {
     @State private var hintDraft: String = ""
     @State private var claimDraft: String = ""
     @State private var hintOpen: Bool = false
+    @FocusState private var brainstormInputFocused: Bool
 
     private var activePending: PendingConvertState {
         store.pendingConvert ?? pending
@@ -4749,6 +4750,9 @@ struct ConvertPreviewSheet: View {
 
     private var title: String {
         let cur = activePending
+        if cur.mode == .brainstorm {
+            return "Brainstorm & anchor"
+        }
         if cur.mode == .file, let name = cur.filename, !name.isEmpty {
             return "Convert \(name)"
         }
@@ -4757,7 +4761,7 @@ struct ConvertPreviewSheet: View {
 
     private var showChecklist: Bool {
         let cur = activePending
-        return cur.anchorRef == nil && cur.artifacts.count > 1
+        return cur.mode != .brainstorm && cur.anchorRef == nil && cur.artifacts.count > 1
     }
 
     private var includedCount: Int {
@@ -4774,7 +4778,9 @@ struct ConvertPreviewSheet: View {
         if showChecklist {
             return includedCount > 0 && cur.changed
         }
-        return cur.mode == .inline ? cur.changed : cur.convertedArtifacts > 0
+        return cur.mode == .inline
+            ? cur.changed
+            : (cur.convertedArtifacts > 0 && !cur.preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     static func extractXrefTargetRef(from preview: String) -> String? {
@@ -4900,13 +4906,13 @@ struct ConvertPreviewSheet: View {
         let previewText = cur.preview.trimmingCharacters(in: .whitespacesAndNewlines)
         let draftTotal = cur.draftLines.count
         let draftPos = min(max(cur.draftIndex + 1, 1), max(draftTotal, 1))
-        let showEvidenceWorkbench = cur.focusedDraft != nil && (
+        let showEvidenceWorkbench = cur.mode == .brainstorm || (cur.focusedDraft != nil && (
             (cur.artifacts.isEmpty && cur.remainingBlocks > 0)
                 || cur.anchorRef != nil
                 || !cur.evidenceRefs.isEmpty
                 || (cur.artifacts.isEmpty && !cur.hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !cur.evidenceCandidates.isEmpty)
-        )
-        let showPreviewPane = !showEvidenceWorkbench || cur.anchorRef != nil
+        ))
+        let showPreviewPane = !showEvidenceWorkbench || cur.anchorRef != nil || (cur.mode == .brainstorm && cur.convertedArtifacts > 0)
         let showHintBar = !showEvidenceWorkbench && (hintOpen || !cur.hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let applyLabel: String = {
             if showChecklist && includedCount > 1 { return "Apply \(includedCount)" }
@@ -5208,15 +5214,22 @@ struct ConvertPreviewSheet: View {
                 .frame(maxHeight: 280)
             }
 
-            // 5. Unanchored draft evidence workbench
-            if showEvidenceWorkbench, let focused = cur.focusedDraft {
+            // 5. Unanchored draft evidence workbench (or live Brainstorm mode)
+            if showEvidenceWorkbench && (cur.focusedDraft != nil || cur.mode == .brainstorm) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         VStack(alignment: .leading, spacing: 6) {
-                            TextField("Draft claim", text: $claimDraft, axis: .vertical)
+                            TextField(
+                                cur.mode == .brainstorm
+                                    ? "Write a thought, claim, or intuition to weigh against Scripture…"
+                                    : "Draft claim",
+                                text: $claimDraft,
+                                axis: .vertical
+                            )
+                                .focused($brainstormInputFocused)
                                 .font(InterleafFonts.serif(14.5))
                                 .foregroundStyle(p.ink)
-                                .lineLimit(1...4)
+                                .lineLimit(cur.mode == .brainstorm ? 2...5 : 1...4)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -5226,7 +5239,7 @@ struct ConvertPreviewSheet: View {
                                 )
                                 .onAppear {
                                     if claimDraft.isEmpty {
-                                        claimDraft = cur.draftText.isEmpty ? focused.text : cur.draftText
+                                        claimDraft = cur.draftText.isEmpty ? (cur.focusedDraft?.text ?? "") : cur.draftText
                                     }
                                 }
                                 .onChange(of: claimDraft) { _, newValue in
@@ -5235,10 +5248,10 @@ struct ConvertPreviewSheet: View {
                                     }
                                 }
 
-                            if !focused.tags.isEmpty {
+                            if let tags = cur.focusedDraft?.tags, !tags.isEmpty {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 6) {
-                                        ForEach(focused.tags, id: \.self) { tag in
+                                        ForEach(tags, id: \.self) { tag in
                                             Text(tag)
                                                 .font(InterleafFonts.mono(11))
                                                 .foregroundStyle(p.accentInk)
@@ -5343,6 +5356,7 @@ struct ConvertPreviewSheet: View {
                                 ForEach(Array(cur.evidenceCandidates.enumerated()), id: \.element.id) { idx, cand in
                                     let isAnchor = cur.anchorRef == cand.ref
                                     let picked = cur.evidenceRefs.first(where: { $0.ref == cand.ref })
+                                    let isContrast = cand.kind == "contrast"
                                     if idx > 0 {
                                         Rectangle().fill(p.border).frame(height: 0.5)
                                     }
@@ -5353,8 +5367,8 @@ struct ConvertPreviewSheet: View {
                                                 .foregroundStyle(p.accentInk)
                                                 .monospacedDigit()
                                             Text(cand.reason)
-                                                .font(InterleafFonts.ui(11))
-                                                .foregroundStyle(p.inkFaint)
+                                                .font(InterleafFonts.ui(11, weight: isContrast ? .medium : .regular))
+                                                .foregroundStyle(isContrast ? p.guide : p.inkFaint)
                                                 .lineLimit(1)
                                             Spacer(minLength: 4)
                                             Button {
@@ -5375,13 +5389,18 @@ struct ConvertPreviewSheet: View {
                                                     if picked != nil {
                                                         store.cyclePendingConvertEvidenceRel(cand.ref)
                                                     } else {
-                                                        store.togglePendingConvertEvidence(cand.ref)
+                                                        store.togglePendingConvertEvidence(
+                                                            cand.ref,
+                                                            defaultRel: isContrast ? "contrasts" : "see"
+                                                        )
                                                     }
                                                 } label: {
-                                                    Text(picked?.rel ?? "+ see")
+                                                    Text(picked?.rel ?? (isContrast ? "+ contrasts" : "+ see"))
                                                         .font(InterleafFonts.ui(11, weight: .semibold))
                                                         .foregroundStyle(
-                                                            picked == nil ? p.inkSoft : (picked?.rel == "contrasts" ? p.guide : p.ok)
+                                                            picked == nil
+                                                                ? (isContrast ? p.guide : p.inkSoft)
+                                                                : (picked?.rel == "contrasts" ? p.guide : p.ok)
                                                         )
                                                         .padding(.horizontal, 8)
                                                         .padding(.vertical, 3)
@@ -5391,7 +5410,9 @@ struct ConvertPreviewSheet: View {
                                                         )
                                                         .overlay(
                                                             Capsule().stroke(
-                                                                picked == nil ? p.border : (picked?.rel == "contrasts" ? p.guide : p.ok),
+                                                                picked == nil
+                                                                    ? (isContrast ? p.guide.opacity(0.45) : p.border)
+                                                                    : (picked?.rel == "contrasts" ? p.guide : p.ok),
                                                                 lineWidth: 1
                                                             )
                                                         )
@@ -5407,7 +5428,7 @@ struct ConvertPreviewSheet: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 9)
-                                    .background((isAnchor || picked != nil) ? p.bg : Color.clear)
+                                    .background((isAnchor || picked != nil) ? p.bg : (isContrast ? p.guideSoft : Color.clear))
                                 }
                             }
                             .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -5481,7 +5502,7 @@ struct ConvertPreviewSheet: View {
             // 7. Flush hairline-divided architectural action bar (1 filled Vermilion CTA, zero Cancel duplication)
             Rectangle().fill(p.border).frame(height: 0.5)
             HStack(spacing: 0) {
-                if cur.mode == .file {
+                if cur.mode == .file || (cur.mode == .brainstorm && !claimDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                     Button {
                         if store.stagePendingConvertAsDraft() {
                             onApplied()
@@ -5562,6 +5583,10 @@ struct ConvertPreviewSheet: View {
         .onAppear {
             store.corpus.loadFullCorpusIfNeeded()
             hintDraft = cur.hint
+            claimDraft = cur.draftText.isEmpty ? (cur.focusedDraft?.text ?? "") : cur.draftText
+            if cur.mode == .brainstorm && claimDraft.isEmpty {
+                brainstormInputFocused = true
+            }
         }
     }
 }

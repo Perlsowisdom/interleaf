@@ -600,7 +600,14 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
   // `match` applies in `>` Command Mode; `directMatch` holds unambiguous command keywords
   // for non-hijacking bottom discovery during normal search (zero common biblical-word collisions).
   const isCommandMode = raw.startsWith(">");
-  const cmdQuery = isCommandMode ? raw.slice(1).trim().toLowerCase() : lower;
+  const rawCmdBody = isCommandMode ? raw.slice(1).trim() : "";
+  const cmdQuery = isCommandMode ? rawCmdBody.toLowerCase() : lower;
+  const brainstormSeedMatch = isCommandMode
+    ? /^(?:brainstorm|anchor|weigh|test|intuition)\s+(.+)$/i.exec(rawCmdBody)
+    : null;
+  const brainstormSeed = brainstormSeedMatch ? brainstormSeedMatch[1].trim() : "";
+  const brainstormSeedPreview =
+    brainstormSeed.length > 56 ? `${brainstormSeed.slice(0, 55).trimEnd()}…` : brainstormSeed;
   const labelSpecificKeywords = [
     "nutrition",
     "nutrition label",
@@ -633,6 +640,34 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     const rbUrl = routeBibleUrl(model.currentChapter);
     return [
       // 1. Study
+      {
+        match: [
+          "brainstorm",
+          "anchor",
+          "thought",
+          "claim",
+          "intuition",
+          "weigh",
+          "test",
+          "draft",
+          "convert",
+          "berean",
+          "contrast",
+          "study",
+        ],
+        directMatch: ["brainstorm", "anchor thought", "anchor in scripture"],
+        entry: {
+          id: "a:brainstorm",
+          kind: "action",
+          badge: "",
+          icon: "note",
+          ctaLabel: "Anchor",
+          section: "Study",
+          title: brainstormSeed ? `Anchor “${brainstormSeedPreview}” in Scripture` : "Brainstorm & anchor",
+          subtitle: "Weigh a thought against supporting & contrasting Scripture",
+          action: Msg.OpenBrainstorm(brainstormSeed ? { initialText: brainstormSeed } : {}),
+        },
+      },
       {
         match: ["add note", "new note", "write note", "annotate", "comment", "study"],
         directMatch: ["add note", "new note", "write note", "annotate"],
@@ -1295,6 +1330,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       if (!cmdQuery) {
         entries.push(cmd.entry);
       } else if (
+        (brainstormSeed && cmd.entry.id === "a:brainstorm") ||
         tokenMatches(cmd, cmdQuery) ||
         (cmdTokens.length <= 1
           ? cmd.match.some((k) => cmdQuery.includes(k))
@@ -1330,6 +1366,25 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       });
     }
     return { entries, queryGuide: null, isGrouped: false, isCommandMode: false, resultCount: 0, isEmpty: false };
+  }
+
+  // Direct `brainstorm <thought>` prefix command (unambiguous non-biblical verb; bare `anchor` stays Scripture search)
+  const directBrainstormMatch = /^brainstorm\s+(.+)$/i.exec(raw);
+  if (directBrainstormMatch) {
+    const seed = directBrainstormMatch[1].trim();
+    const preview = seed.length > 56 ? `${seed.slice(0, 55).trimEnd()}…` : seed;
+    entries.push({
+      id: "a:brainstorm-direct",
+      kind: "action",
+      badge: "",
+      icon: "note",
+      ctaLabel: "Anchor",
+      section: "Study",
+      title: `Anchor “${preview}” in Scripture`,
+      subtitle: "Weigh a thought against supporting & contrasting Scripture",
+      action: Msg.OpenBrainstorm({ initialText: seed }),
+    });
+    return { entries, queryGuide: null, isGrouped: false, isCommandMode: false, resultCount: 1, isEmpty: false };
   }
 
   // Direct `engrave <ref|ql>` / `label <ql>` / `scripture label <ql>` / `nutrition [label|facts] <ql>` prefix command
@@ -1885,9 +1940,22 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       noteHits += draftHits;
     }
 
-    // 1c. Quiet capture action for staging a free-text thought directly into ::: from Reader or Raw
+    // 1c. Quiet capture actions for anchoring or staging a free-text thought directly from Reader or Raw
     const canStageThought =
       raw.length >= 6 && (raw.includes("#") || raw.trim().split(/\s+/).length >= 3);
+    const brainstormThoughtEntry: OmniEntry | null = canStageThought
+      ? {
+          id: "a:brainstorm-thought",
+          kind: "action",
+          section: "Capture",
+          badge: "",
+          icon: "note",
+          ctaLabel: "Anchor",
+          title: "Brainstorm & anchor in Scripture",
+          subtitle: raw,
+          action: Msg.OpenBrainstorm({ initialText: raw }),
+        }
+      : null;
     const stageEntry: OmniEntry | null = canStageThought
       ? {
           id: "a:stage-draft",
@@ -1901,6 +1969,9 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
           action: Msg.StageDraftFromOmni({ text: raw }),
         }
       : null;
+    if (brainstormThoughtEntry && raw.includes("#")) {
+      entries.push(brainstormThoughtEntry);
+    }
     if (stageEntry && raw.includes("#")) {
       entries.push(stageEntry);
     }
@@ -1918,6 +1989,9 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         subtitle: item.snippet,
         action: Msg.JumpToRef({ ref: item.ref }),
       });
+    }
+    if (brainstormThoughtEntry && !raw.includes("#")) {
+      entries.push(brainstormThoughtEntry);
     }
     if (stageEntry && !raw.includes("#")) {
       entries.push(stageEntry);
@@ -2234,9 +2308,11 @@ function renderOmniPreviewPane(
   const enterHint =
     active?.action._tag === "OpenDraftConvert"
       ? "Enter to convert"
-      : active?.action._tag === "StageDraftFromOmni"
-        ? "Enter to stage"
-        : "Enter to open";
+      : active?.action._tag === "OpenBrainstorm"
+        ? "Enter to brainstorm"
+        : active?.action._tag === "StageDraftFromOmni"
+          ? "Enter to stage"
+          : "Enter to open";
   const foot = h.div.class("omni-preview-foot").children(
     h.span.children(enterHint),
     h.span.children("Up/Down Navigate"),

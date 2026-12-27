@@ -4234,6 +4234,102 @@ by human:dylan
     }
 
     @MainActor
+    func testBrainstormAndContrastingWitnessDiscovery() {
+        // 1. Single-source Rust FFI deterministic contrasting witness discovery (reverse order, exclusive counter-witness, biblical tension)
+        let verses = [
+            VerseEntry(ref: "JON.4.2", book: "JON", chapter: 4, verse: 2, bsb: "So he prayed to the LORD, saying, You are a gracious and compassionate God, slow to anger.", kjv: "And he prayed unto the LORD...", entities: [], strongs: []),
+            VerseEntry(ref: "MAT.9.36", book: "MAT", chapter: 9, verse: 36, bsb: "When He saw the crowds, He was moved with compassion for them, because they were harassed and helpless.", kjv: "But when he saw the multitudes, he was moved with compassion on them.", entities: [], strongs: []),
+            VerseEntry(ref: "MAT.9.38", book: "MAT", chapter: 9, verse: 38, bsb: "Ask the Lord of the harvest, therefore, to send out workers into His harvest.", kjv: "Pray ye therefore the Lord of the harvest.", entities: [], strongs: []),
+            VerseEntry(ref: "COL.3.12", book: "COL", chapter: 3, verse: 12, bsb: "Therefore, as the elect of God, holy and beloved, clothe yourselves with hearts of compassion, kindness, humility, gentleness, and patience.", kjv: "Put on therefore hearts of mercies, kindness, humbleness of mind.", entities: [], strongs: []),
+            VerseEntry(ref: "ROM.3.28", book: "ROM", chapter: 3, verse: 28, bsb: "For we maintain that a man is justified by faith apart from works of the law.", kjv: "Therefore we conclude that a man is justified by faith.", entities: [], strongs: []),
+            VerseEntry(ref: "JAS.2.26", book: "JAS", chapter: 2, verse: 26, bsb: "As the body without the spirit is dead, so faith without deeds is dead.", kjv: "For as the body without the spirit is dead, so faith without works is dead also.", entities: [], strongs: []),
+        ]
+        let miniPack = #"{"v":3,"n":6,"pop":"ePD/ePD/","gold":[[0,"pray compass"],[1,"compass crowd"],[2,"pray ask harvest"],[3,"compass kind"],[4,"faith justif"],[5,"faith work deed obey"]],"topics":[],"core":[[0,"pray compassion","prayed compassionate"],[1,"compassion","moved with compassion"],[2,"pray","ask pray harvest"],[3,"compassion","hearts of compassion"],[4,"faith","justified by faith"],[5,"works obedience","faith without deeds works"]]}"#
+        XCTAssertTrue(InterleafFFI.loadSearchPack(miniPack))
+        defer { _ = InterleafFFI.loadSearchPack("") }
+        InterleafFFI.ensureCorpusSynced(verses, corpusRevision: 999_001)
+
+        let claimDoc = """
+        by human:dylan
+
+        ::: #compassion #prayer
+        Compassion exclusively follows prayer for them.
+        :::
+        """
+        let claimRes = InterleafFFI.convertDraftBlocks(
+            source: claimDoc,
+            activeTranslation: "BSB",
+            today: "2026-12-26"
+        )
+        XCTAssertTrue(
+            claimRes.evidenceCandidates.contains(where: { $0.ref == "MAT.9.36-38" && $0.kind == "contrast" && $0.reason.contains("Reverse order") }),
+            "Directional claim must surface MAT.9.36-38 as reverse-order contrast: \(claimRes.evidenceCandidates)"
+        )
+        XCTAssertTrue(
+            claimRes.evidenceCandidates.contains(where: { $0.ref == "JON.4.2" && $0.kind != "contrast" }),
+            "Directional claim must keep JON.4.2 as supporting witness: \(claimRes.evidenceCandidates)"
+        )
+
+        let faithDoc = """
+        by human:dylan
+
+        :::
+        We are saved by faith alone.
+        :::
+        """
+        let faithRes = InterleafFFI.convertDraftBlocks(
+            source: faithDoc,
+            activeTranslation: "BSB",
+            today: "2026-12-26"
+        )
+        XCTAssertTrue(
+            faithRes.evidenceCandidates.contains(where: { $0.ref == "JAS.2.26" && $0.kind == "contrast" && $0.reason.contains("Tension") }),
+            "Faith-alone claim must surface JAS.2.26 tension contrast: \(faithRes.evidenceCandidates)"
+        )
+
+        // 2. ReaderStore Brainstorm flow: deferred Omnibox handoff, contrast defaultRel, overlay-safe Apply & Stage
+        let store = ReaderStore()
+        defer {
+            store.layers = []
+            store.primaryEnabled = true
+            store.flushPendingPersistence()
+        }
+        store.source = "by human:dylan\n\n@ROM.8.1\n  mark gold #grace\n"
+        store.layers = [
+            OverlayLayer(id: "layer:geneva", name: "geneva.leaf", source: "by source:geneva\n\n@ROM.8.1\n  note \"Geneva note\"\n", enabled: true, editable: false)
+        ]
+        store.openPanel = .omnibox
+        store.openBrainstorm(initialText: "Compassion exclusively follows prayer")
+        XCTAssertEqual(store.openPanel, .none, "openBrainstorm from Omnibox must dismiss Omnibox first")
+        XCTAssertEqual(store.pendingSheetAction, .openBrainstorm(initialText: "Compassion exclusively follows prayer"))
+
+        store.flushPendingSheetAction()
+        XCTAssertEqual(store.pendingConvert?.mode, .brainstorm)
+        XCTAssertEqual(store.pendingConvert?.draftText, "Compassion exclusively follows prayer")
+
+        store.selectPendingConvertAnchor("JON.4.2")
+        store.togglePendingConvertEvidence("MAT.9.36-38", defaultRel: "contrasts")
+        XCTAssertTrue(
+            store.pendingConvert?.evidenceRefs.contains(where: { $0.ref == "MAT.9.36-38" && $0.rel == "contrasts" }) == true,
+            "togglePendingConvertEvidence(defaultRel: \"contrasts\") must attach contrasts on first tap"
+        )
+        XCTAssertTrue(store.applyPendingConvert(), "Brainstorm Apply must succeed even when a commentary overlay is enabled")
+        XCTAssertNil(store.pendingConvert)
+        XCTAssertTrue(store.source.contains("@JON.4.2"))
+        XCTAssertTrue(store.source.contains("xref -> MAT.9.36-38 [rel contrasts"))
+        XCTAssertTrue(store.source.contains("Compassion exclusively follows prayer"))
+
+        // 3. Blank Brainstorm -> type thought -> Stage in :::
+        store.openBrainstorm()
+        XCTAssertEqual(store.pendingConvert?.mode, .brainstorm)
+        XCTAssertEqual(store.pendingConvert?.draftText, "")
+        store.updatePendingConvertDraftText("Unanchored intuition to revisit later")
+        XCTAssertTrue(store.stagePendingConvertAsDraft())
+        XCTAssertNil(store.pendingConvert)
+        XCTAssertTrue(store.source.contains(":::\nUnanchored intuition to revisit later\n:::"))
+    }
+
+    @MainActor
     func testRawAllLandingTargetsRecentBottomAndCanonicalCursor() {
         let store = ReaderStore()
         store.primaryEnabled = true

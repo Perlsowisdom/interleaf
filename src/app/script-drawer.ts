@@ -2,6 +2,7 @@ import { Command, type View } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import {
   ConvertDraftsWithWasm,
+  EnsureConvertSearchReady,
   FetchColdBackupHistory,
   FlashRawFormatNotice,
   FormatWithWasm,
@@ -21,7 +22,13 @@ import { buildLineCursorMap, cursorsToDistinctLines } from "../core/multi-cursor
 import { formatShortcutCombo } from "../core/shortcuts";
 import { formatDocument } from "../core/format";
 import { tokenizeScript } from "../core/highlight";
-import { completeLeaf, convertDraftBlocksWasm, findPhraseSpan, isWasmReady } from "../core/wasm-bridge";
+import {
+  completeLeaf,
+  convertDraftBlocksWasm,
+  findPhraseSpan,
+  isWasmReady,
+  isWasmSearchPackLoaded,
+} from "../core/wasm-bridge";
 import { orderDocument } from "../core/workspace";
 import { demoStudyProvider, isSearchPackLoaded, VERSE_BY_REF } from "../demo-provider";
 import {
@@ -48,6 +55,7 @@ import {
   type AppHandlerMap,
   type AppUpdate,
   chaptersForPendingConvert,
+  ConvertDraftInputRef,
   type DerivedWorkspace,
   extractXrefTargetRef,
   getCachedScriptTokens,
@@ -80,6 +88,7 @@ import {
   composeActiveRawSlice,
   currentBookCode,
   currentBookName,
+  type EditableSpaceTarget,
   extractScopedScript,
   getActiveEditorText,
   hasEmptyRefBlock,
@@ -90,6 +99,7 @@ import {
   patchForTargetSource,
   resolveArtifactEditTarget,
   resolveChapterSliceLineMap,
+  resolveGuiWriteTarget,
   resolveRawEditTarget,
   resolveRawLanding,
   scopeDraftKey,
@@ -528,13 +538,40 @@ function recomputePendingConvert(
 ) {
   const p = $.model.pendingConvert;
   if (!p) return $.model;
-  const baseRawSource = p.rawSource;
+  const baseRawSource = p.mode === "brainstorm" ? next.draftText : p.rawSource;
   const baseDraftLines = p.draftLines ? [...p.draftLines] : [];
   const baseScopedTarget = p.scopedTarget ?? null;
   const targetLine =
     next.targetLine !== undefined ? (next.targetLine ?? undefined) : (p.targetLine ?? undefined);
   const nextDraftIndex = next.draftIndex ?? p.draftIndex ?? 0;
   const nextHintOpen = next.targetLine !== undefined ? false : Boolean(p.hintOpen || next.hint.trim().length > 0);
+
+  if (p.mode === "brainstorm" && !next.draftText.trim() && !next.hint.trim() && !next.anchorRef) {
+    return $.evolve({
+      pendingConvert: {
+        ...p,
+        rawSource: next.draftText,
+        hint: next.hint,
+        hintOpen: nextHintOpen,
+        keepProse: next.keepProse,
+        draftText: next.draftText,
+        anchorRef: null,
+        evidenceRefs: [],
+        preview: "",
+        nextSource: "",
+        convertedBlocks: 0,
+        convertedArtifacts: 0,
+        remainingBlocks: 0,
+        changed: false,
+        hasElidedProse: false,
+        paraphraseLinks: [],
+        evidenceCandidates: [],
+        focusedDraft: null,
+        artifacts: [],
+        excludedArtifactIndices: [],
+      },
+    });
+  }
 
   const inputSource =
     p.mode === "inline" ? baseRawSource : wrapRawDraftDoc(baseRawSource, activeHumanActor($.model));
@@ -794,6 +831,8 @@ type ScriptCoreMsgTag =
   | "FormattedSource"
   | "ConvertDraftBlocks"
   | "OpenDraftConvert"
+  | "OpenBrainstorm"
+  | "ConvertSearchReady"
   | "StageDraftFromOmni"
   | "ConvertPreviewReady"
   | "StepConvertDraft"
@@ -977,8 +1016,9 @@ function applyConvertedDraftBlocks(
   },
   nextPendingConvert: PendingConvert | null = null,
   noticeOverride?: string,
+  targetOverride?: EditableSpaceTarget & { readonly forceEnablePrimary?: boolean },
 ) {
-  const editTarget = resolveRawEditTarget($.model);
+  const editTarget = targetOverride ?? resolveRawEditTarget($.model);
   if (!editTarget) return $.evolve({ pendingConvert: null });
   const clearNoticeCmd = FlashRawFormatNotice.make().pipe(
     Command.map(() => Msg.ClearRawFormatNotice()),
@@ -1029,6 +1069,7 @@ function applyConvertedDraftBlocks(
   const targetPatch = patchForTargetSource($.model, editTarget, res.source);
   const patch = {
     ...targetPatch,
+    ...(targetOverride?.forceEnablePrimary ? { primaryEnabled: true } : {}),
     chapterEditorDraft: null,
     pendingConvert: nextPendingConvert,
     editorCursor: nextCur,
@@ -1915,10 +1956,109 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     ),
   ConvertDraftBlocks: ($) => runConvertDraftBlocks($),
   OpenDraftConvert: ($, { line }) => runConvertDraftBlocks($, line),
+  OpenBrainstorm: ($, { initialText }) => {
+    const seed = (initialText ?? "").trim();
+    const actor = activeHumanActor($.model);
+    let preview = "";
+    let nextSource = "";
+    let convertedBlocks = 0;
+    let convertedArtifacts = 0;
+    let remainingBlocks = seed ? 1 : 0;
+    let changed = false;
+    let hasElidedProse = false;
+    let paraphraseLinks: PendingConvert["paraphraseLinks"] = [];
+    let evidenceCandidates: NonNullable<PendingConvert["evidenceCandidates"]> = [];
+    let focusedDraft: PendingConvert["focusedDraft"] = null;
+    let artifacts: NonNullable<PendingConvert["artifacts"]> = [];
+    if (seed && isWasmReady()) {
+      try {
+        const res = convertDraftBlocksWasm(wrapRawDraftDoc(seed, actor), {
+          activeTranslation: $.model.translation,
+          today: todayIsoDate(),
+          hint: "",
+          keepProse: false,
+          draftText: seed,
+          humanAnchored: false,
+        });
+        preview = res.preview;
+        nextSource = res.source;
+        convertedBlocks = res.convertedBlocks;
+        convertedArtifacts = res.convertedArtifacts;
+        remainingBlocks = res.remainingBlocks;
+        changed = res.changed;
+        hasElidedProse = res.hasElidedProse;
+        paraphraseLinks = [...res.paraphraseLinks];
+        evidenceCandidates = [...res.evidenceCandidates];
+        focusedDraft = res.focusedDraft ?? null;
+        artifacts = [...res.artifacts];
+      } catch {
+        // Keep empty candidates until search pack / WASM hydrates
+      }
+    }
+    const nextPending: PendingConvert = {
+      mode: "brainstorm",
+      filename: null,
+      rawSource: seed,
+      hint: "",
+      keepProse: false,
+      preview,
+      nextSource,
+      convertedBlocks,
+      convertedArtifacts,
+      remainingBlocks,
+      changed,
+      hasElidedProse,
+      paraphraseLinks,
+      evidenceCandidates,
+      focusedDraft,
+      artifacts,
+      excludedArtifactIndices: [],
+      hintOpen: false,
+      targetLine: null,
+      draftLines: [],
+      draftIndex: 0,
+      stepAfterApply: false,
+      draftText: seed,
+      anchorRef: null,
+      evidenceRefs: [],
+      scopedTarget: null,
+    };
+    const cmds: AppCmd[] = [
+      HtmlCommand.focus(ConvertDraftInputRef, () => Msg.Noop()),
+      ...loadBooksForChapters(chaptersForPendingConvert(nextPending), $.model.translation),
+    ];
+    if (!isWasmSearchPackLoaded()) {
+      cmds.push(EnsureConvertSearchReady.make().pipe(Command.map(() => Msg.ConvertSearchReady())));
+    }
+    return $.evolve({
+      openPanel: "none" as const,
+      omniInput: "",
+      omniCursor: 0,
+      omniIndex: 0,
+      omniCompleteOpen: false,
+      filterPickerOpen: false,
+      pendingConvert: nextPending,
+    }).run(...cmds);
+  },
+  ConvertSearchReady: ($) => {
+    const p = $.model.pendingConvert;
+    if (!p) return $.model;
+    const draftText = p.draftText ?? p.focusedDraft?.text ?? "";
+    if (p.mode === "brainstorm" && !draftText.trim() && !p.hint.trim() && !p.anchorRef) {
+      return $.model;
+    }
+    return recomputePendingConvert($, {
+      hint: p.hint,
+      keepProse: p.keepProse,
+      draftText,
+      anchorRef: p.anchorRef ?? null,
+      evidenceRefs: p.evidenceRefs ?? [],
+    });
+  },
   StageDraftFromOmni: ($, { text }) => {
-    const editTarget = resolveRawEditTarget($.model);
+    const editTarget = resolveRawEditTarget($.model) ?? resolveGuiWriteTarget($.model);
     const trimmed = text.trim();
-    if (!editTarget || !trimmed) {
+    if (!trimmed) {
       return $.evolve({ openPanel: "none" as const });
     }
     const nextSource = stageDraftInSource(editTarget.source, trimmed, {
@@ -1930,10 +2070,12 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const clearNoticeCmd = FlashRawFormatNotice.make().pipe(
       Command.map(() => Msg.ClearRawFormatNotice()),
     );
+    const forcePrimary = "forceEnablePrimary" in editTarget && editTarget.forceEnablePrimary;
     return commitSourceChange(
       $,
       {
         ...patchForTargetSource($.model, editTarget, nextSource),
+        ...(forcePrimary ? { primaryEnabled: true } : {}),
         openPanel: "none" as const,
         omniInput: "",
         omniCursor: 0,
@@ -2126,7 +2268,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       evidenceRefs: nextEvidence,
     });
   },
-  ToggleConvertEvidence: ($, { ref }) => {
+  ToggleConvertEvidence: ($, { ref, defaultRel }) => {
     const p = $.model.pendingConvert;
     if (!p) return $.model;
     const curAnchor = p.anchorRef ?? null;
@@ -2150,9 +2292,10 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
     const existing = p.evidenceRefs ?? [];
     const has = existing.some((e) => e.ref === ref);
+    const rel = defaultRel ?? ("see" as const);
     const nextEvidence = has
       ? existing.filter((e) => e.ref !== ref)
-      : [...existing, { ref, rel: "see" as const }];
+      : [...existing, { ref, rel }];
     return recomputePendingConvert($, {
       hint: p.hint,
       keepProse: p.keepProse,
@@ -2192,8 +2335,15 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   ApplyPendingConvert: ($) => {
     const p = $.model.pendingConvert;
     if (!p) return $.model;
-    const editTarget = resolveRawEditTarget($.model);
+    const editTarget =
+      p.mode === "inline"
+        ? resolveRawEditTarget($.model)
+        : (resolveRawEditTarget($.model) ?? resolveGuiWriteTarget($.model));
     if (!editTarget) return $.evolve({ pendingConvert: null });
+
+    const humanNotice = p.anchorRef
+      ? `Anchored in ${humanRefLabel(p.anchorRef)}`
+      : undefined;
 
     const excluded = p.excludedArtifactIndices ?? [];
     if (p.mode === "inline") {
@@ -2241,6 +2391,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           changed: targetSource !== editTarget.source,
         },
         nextPending,
+        humanNotice,
       );
     }
     const snippet = p.preview.trim();
@@ -2255,19 +2406,25 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         : `by ${activeHumanActor($.model)}\n\n${base}\n\n${snippet}\n`
       : `by ${activeHumanActor($.model)}\n\n${snippet}\n`;
     const formatted = formatDocument(mergedRaw);
-    return applyConvertedDraftBlocks($, {
-      source: formatted,
-      convertedBlocks: p.convertedBlocks,
-      convertedArtifacts: p.convertedArtifacts,
-      remainingBlocks: p.remainingBlocks,
-      changed: formatted !== editTarget.source,
-    });
+    return applyConvertedDraftBlocks(
+      $,
+      {
+        source: formatted,
+        convertedBlocks: p.convertedBlocks,
+        convertedArtifacts: p.convertedArtifacts,
+        remainingBlocks: p.remainingBlocks,
+        changed: formatted !== editTarget.source,
+      },
+      null,
+      humanNotice,
+      editTarget,
+    );
   },
   StagePendingConvert: ($) => {
     const p = $.model.pendingConvert;
-    const editTarget = resolveRawEditTarget($.model);
-    if (!p || !editTarget) return $.evolve({ pendingConvert: null });
-    const body = p.rawSource.trim();
+    const editTarget = resolveRawEditTarget($.model) ?? resolveGuiWriteTarget($.model);
+    if (!p) return $.evolve({ pendingConvert: null });
+    const body = (p.mode === "brainstorm" ? (p.draftText ?? p.rawSource) : p.rawSource).trim();
     if (!body) return $.evolve({ pendingConvert: null });
     const delim = safeDraftFenceDelim(body);
     const hintText = p.hint.trim();
@@ -2294,10 +2451,12 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const clearNoticeCmd = FlashRawFormatNotice.make().pipe(
       Command.map(() => Msg.ClearRawFormatNotice()),
     );
+    const forcePrimary = "forceEnablePrimary" in editTarget && editTarget.forceEnablePrimary;
     return commitSourceChange(
       $,
       {
         ...patchForTargetSource($.model, editTarget, nextSource),
+        ...(forcePrimary ? { primaryEnabled: true } : {}),
         scriptScope: "all" as const,
         chapterEditorDraft: null,
         pendingConvert: null,
@@ -3519,14 +3678,19 @@ export function renderConvertPreviewModal(
 ) {
   const p = model.pendingConvert;
   if (!p) return null;
-  const title = p.mode === "file" && p.filename ? `Convert ${p.filename}` : "Convert draft";
+  const title =
+    p.mode === "brainstorm"
+      ? "Brainstorm & anchor"
+      : p.mode === "file" && p.filename
+        ? `Convert ${p.filename}`
+        : "Convert draft";
   const focused = p.focusedDraft ?? null;
   const evidenceCandidates = p.evidenceCandidates ?? [];
   const selectedAnchor = p.anchorRef ?? null;
   const selectedEvidence = p.evidenceRefs ?? [];
   const artifacts = p.artifacts ?? [];
   const excludedSet = new Set(p.excludedArtifactIndices ?? []);
-  const showChecklist = !selectedAnchor && artifacts.length > 1;
+  const showChecklist = p.mode !== "brainstorm" && !selectedAnchor && artifacts.length > 1;
   const includedCount = showChecklist
     ? artifacts.filter((a) => !excludedSet.has(a.index)).length
     : p.convertedArtifacts;
@@ -3538,14 +3702,17 @@ export function renderConvertPreviewModal(
   const draftLines = p.draftLines ?? [];
   const draftTotal = draftLines.length;
   const draftPos = Math.min(Math.max((p.draftIndex ?? 0) + 1, 1), Math.max(draftTotal, 1));
-  const showEvidenceWorkbench = Boolean(
-    focused &&
-      ((artifacts.length === 0 && p.remainingBlocks > 0) ||
-        Boolean(selectedAnchor) ||
-        selectedEvidence.length > 0 ||
-        (artifacts.length === 0 && p.hint.trim().length > 0 && evidenceCandidates.length > 0)),
-  );
-  const showPreviewPane = !showEvidenceWorkbench || Boolean(selectedAnchor);
+  const showEvidenceWorkbench =
+    p.mode === "brainstorm" ||
+    Boolean(
+      focused &&
+        ((artifacts.length === 0 && p.remainingBlocks > 0) ||
+          Boolean(selectedAnchor) ||
+          selectedEvidence.length > 0 ||
+          (artifacts.length === 0 && p.hint.trim().length > 0 && evidenceCandidates.length > 0)),
+    );
+  const showPreviewPane =
+    !showEvidenceWorkbench || Boolean(selectedAnchor) || (p.mode === "brainstorm" && p.convertedArtifacts > 0);
   const showHintBar = !showEvidenceWorkbench && Boolean(p.hintOpen || p.hint.trim().length > 0);
   const previewText = p.preview.trim();
   const previewTokens = previewText
@@ -3555,7 +3722,7 @@ export function renderConvertPreviewModal(
     ? includedCount > 0 && p.changed
     : p.mode === "inline"
       ? p.changed
-      : p.convertedArtifacts > 0;
+      : p.convertedArtifacts > 0 && previewText.length > 0;
   const applyLabel =
     showChecklist && includedCount > 1
       ? `Apply ${includedCount}`
@@ -3740,17 +3907,24 @@ export function renderConvertPreviewModal(
                 )
             : null,
 
-          // 5. Unanchored draft evidence workbench (only when draft needs a Scripture anchor)
-          showEvidenceWorkbench && focused
+          // 5. Unanchored draft evidence workbench (only when draft needs a Scripture anchor, or in Brainstorm mode)
+          showEvidenceWorkbench && (focused || p.mode === "brainstorm")
             ? h.div.class("convert-workbench").children(
                 h.div.class("convert-draft-editor").children(
                   h.textarea
+                    .ref(ConvertDraftInputRef)
                     .class("share-input convert-draft-input")
-                    .attr("rows", "2")
-                    .attr("aria-label", "Draft claim text")
+                    .attr("rows", p.mode === "brainstorm" ? "3" : "2")
+                    .attr("aria-label", p.mode === "brainstorm" ? "Thought to anchor in Scripture" : "Draft claim text")
+                    .attr(
+                      "placeholder",
+                      p.mode === "brainstorm"
+                        ? "Write a thought, claim, or intuition to weigh against Scripture…"
+                        : "Draft claim",
+                    )
                     .value(draftEditValue)
                     .on("input", ({ value }) => Msg.SetConvertDraftText({ value })),
-                  focused.tags.length > 0
+                  focused && focused.tags.length > 0
                     ? h.div.class("convert-draft-tags").children(
                         ...focused.tags.map((t) => h.span.key(`dt:${t}`).class("convert-draft-tag").children(t)),
                       )
@@ -3811,15 +3985,22 @@ export function renderConvertPreviewModal(
                         ...evidenceCandidates.map((cand) => {
                           const isAnchor = selectedAnchor === cand.ref;
                           const picked = selectedEvidence.find((e) => e.ref === cand.ref);
+                          const isContrast = cand.kind === "contrast";
                           return h.div
                             .key(`ev:${cand.kind}:${cand.ref}`)
-                            .class("convert-evidence-row", isAnchor || picked ? "is-picked" : "")
+                            .class(
+                              "convert-evidence-row",
+                              (isAnchor || picked) && "is-picked",
+                              isContrast && "is-contrast",
+                            )
                             .attr("role", "listitem")
                             .children(
                               h.div.class("convert-evidence-head").children(
                                 h.div.class("convert-evidence-meta").children(
                                   h.span.class("convert-evidence-ref").children(humanRefLabel(cand.ref)),
-                                  h.span.class("convert-evidence-reason").children(cand.reason),
+                                  h.span
+                                    .class("convert-evidence-reason", isContrast && "is-contrast")
+                                    .children(cand.reason),
                                 ),
                                 h.div.class("convert-evidence-btns").children(
                                   h.button
@@ -3829,15 +4010,25 @@ export function renderConvertPreviewModal(
                                     .children("Anchor"),
                                   selectedAnchor && !isAnchor
                                     ? h.button
-                                        .class("convert-ev-btn", picked ? (picked.rel === "contrasts" ? "is-contrasts" : "is-see") : "")
+                                        .class(
+                                          "convert-ev-btn",
+                                          picked
+                                            ? picked.rel === "contrasts"
+                                              ? "is-contrasts"
+                                              : "is-see"
+                                            : isContrast && "is-contrast-suggest",
+                                        )
                                         .attr("type", "button")
                                         .on(
                                           "click",
                                           picked
                                             ? Msg.CycleConvertEvidenceRel({ ref: cand.ref })
-                                            : Msg.ToggleConvertEvidence({ ref: cand.ref }),
+                                            : Msg.ToggleConvertEvidence({
+                                                ref: cand.ref,
+                                                defaultRel: isContrast ? "contrasts" : "see",
+                                              }),
                                         )
-                                        .children(picked ? picked.rel : "+ see")
+                                        .children(picked ? picked.rel : isContrast ? "+ contrasts" : "+ see")
                                     : null,
                                 ),
                               ),
@@ -3888,7 +4079,7 @@ export function renderConvertPreviewModal(
 
           // 7. Flush hairline-divided architectural action bar (Uncut Washi Sheet, 1 filled Vermilion CTA)
           h.div.class("convert-actions").children(
-            p.mode === "file"
+            p.mode === "file" || (p.mode === "brainstorm" && draftEditValue.trim().length > 0)
               ? h.button
                   .class("convert-act")
                   .attr("type", "button")

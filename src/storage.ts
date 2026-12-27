@@ -1066,6 +1066,16 @@ export const ConvertDraftsWithWasm = Command.make(
     }),
 );
 
+export const EnsureConvertSearchReady = Command.make(
+  "EnsureConvertSearchReady",
+  {},
+  () =>
+    Effect.promise(async () => {
+      await ensureWasmReady();
+      return ensureMainThreadSearchReady();
+    }),
+);
+
 export const FlashRawFormatNotice = Command.make("FlashRawFormatNotice", {}, () =>
   Effect.promise(async () => {
     await new Promise((resolve) => setTimeout(resolve, 2200));

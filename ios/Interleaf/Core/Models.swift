@@ -671,6 +671,7 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
     enum Mode: Sendable, Equatable {
         case inline
         case file
+        case brainstorm
     }
 
     let id: UUID

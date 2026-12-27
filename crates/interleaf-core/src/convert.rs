@@ -49,7 +49,7 @@ pub struct ConvertEvidenceCandidate {
     pub ref_str: String,
     pub text: String,
     pub reason: String,
-    pub kind: &'static str, // "pericope" | "facet" | "search"
+    pub kind: &'static str, // "pericope" | "facet" | "search" | "contrast"
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2794,7 +2794,8 @@ fn concept_stems_for(term: &str) -> Vec<String> {
     vec![stem.to_string()]
 }
 
-fn text_matches_any_stem(lower_haystack: &str, stems: &[String]) -> bool {
+fn first_stem_pos(lower_haystack: &str, stems: &[String]) -> Option<usize> {
+    let mut best: Option<usize> = None;
     for st in stems {
         if st.len() < 3 {
             continue;
@@ -2805,12 +2806,199 @@ fn text_matches_any_stem(lower_haystack: &str, stems: &[String]) -> bool {
             let boundary_ok = start == 0
                 || !lower_haystack.as_bytes()[start - 1].is_ascii_alphanumeric();
             if boundary_ok {
-                return true;
+                best = Some(best.map_or(start, |b| b.min(start)));
+                break;
             }
             from = start + 1;
         }
     }
+    best
+}
+
+fn text_matches_any_stem(lower_haystack: &str, stems: &[String]) -> bool {
+    first_stem_pos(lower_haystack, stems).is_some()
+}
+
+/// Transparent whole-counsel biblical tension pairs: when a draft concentrates on one pole,
+/// surfaces 1–2 balancing passages via deterministic offline `urim-search` (never overrides
+/// the primary anchor; skips any pole already present in the user's draft facets).
+fn tension_poles_for(term: &str) -> &'static [(&'static str, &'static str, &'static [&'static str])] {
+    let low = term.to_ascii_lowercase();
+    match low.as_str() {
+        "faith" | "believe" | "belief" | "trust" => &[
+            ("works & obedience", "faith without deeds works dead", &["work", "deed", "obey"]),
+        ],
+        "works" | "deeds" | "obedience" | "obey" | "law" => &[
+            ("grace & faith", "saved by grace through faith not works", &["grace", "faith"]),
+        ],
+        "grace" | "gracious" => &[
+            ("holiness & obedience", "continue in sin grace abound obey", &["obey", "holin", "deed"]),
+        ],
+        "compassion" | "compassionate" | "pity" | "mercy" | "merciful" => &[
+            ("justice & truth", "do justice love mercy righteousness truth", &["just", "judg", "righteous"]),
+        ],
+        "justice" | "judgment" | "judge" | "righteous" | "righteousness" => &[
+            ("mercy & compassion", "mercy triumphs over judgment compassionate", &["mercy", "compassion", "pity"]),
+        ],
+        "anger" | "angry" | "wrath" => &[
+            ("patience & self-control", "be angry do not sin slow to anger", &["patien", "slow to anger", "gentle"]),
+        ],
+        "patience" | "patient" | "gentle" | "gentleness" | "meek" | "meekness" => &[
+            ("boldness & rebuke", "rebuke sharply speak boldly zeal", &["rebuk", "bold", "zeal"]),
+        ],
+        "humility" | "humble" | "submission" | "submit" => &[
+            ("courage & boldness", "bold as a lion obey God rather than men", &["bold", "courag"]),
+        ],
+        "pride" | "proud" | "arrogant" | "boast" => &[
+            ("humility & boasting in the Lord", "boast in the Lord opposes the proud humble", &["humbl", "humility"]),
+        ],
+        "prayer" | "pray" | "praying" | "prayed" | "intercession" | "intercede" => &[
+            ("action & obedience", "doers of the word not hearers only", &["doer", "deed", "work"]),
+        ],
+        "suffering" | "suffer" | "affliction" | "trial" | "grief" | "sorrow" => &[
+            ("joy & hope", "count it all joy suffering produces perseverance hope", &["joy", "rejoic", "hope"]),
+        ],
+        "joy" | "rejoice" | "gladness" => &[
+            ("lament & weeping", "weep with those who weep mourn blessed", &["weep", "mourn", "lament"]),
+        ],
+        "peace" | "peaceful" => &[
+            ("spiritual conflict & truth", "not come to bring peace but a sword armor of God", &["sword", "war", "stand firm"]),
+        ],
+        "fear" | "afraid" | "anxious" | "anxiety" => &[
+            ("courage & fear of the Lord", "fear of the Lord beginning of wisdom do not be afraid", &["courag", "wisdom", "trust"]),
+        ],
+        "forgive" | "forgiveness" | "forgiving" | "forgiven" => &[
+            ("repentance & rebuke", "if your brother sins rebuke him repent forgive", &["rebuk", "repent"]),
+        ],
+        "love" | "loving" => &[
+            ("truth & discipline", "speaking the truth in love whom the Lord loves disciplines", &["truth", "disciplin", "rebuk"]),
+        ],
+        "wisdom" | "wise" => &[
+            ("humility & cross", "wisdom of this world foolishness cross", &["foolish", "humbl", "cross"]),
+        ],
+        "silence" | "silent" | "quiet" => &[
+            ("speaking truth", "time to be silent and a time to speak", &["speak", "proclaim", "rebuk"]),
+        ],
+        "wealth" | "rich" | "money" | "prosperity" => &[
+            ("contentment & generosity", "love of money contentment rich in good deeds", &["content", "generous", "poor"]),
+        ],
+        "doubt" | "doubting" | "unbelief" => &[
+            ("faith & honest cry", "I believe help my unbelief", &["believ", "faith", "trust"]),
+        ],
+        "revenge" | "vengeance" | "enemy" | "enemies" => &[
+            ("love & mercy toward enemies", "love your enemies repay evil with blessing", &["love", "bless", "mercy"]),
+        ],
+        "hope" => &[
+            ("present endurance", "hope that is seen is not hope wait patiently", &["endur", "patien", "wait"]),
+        ],
+        "temptation" | "tempt" => &[
+            ("way of escape & endurance", "way of escape resist the devil steadfast", &["escape", "resist", "steadfast"]),
+        ],
+        "repent" | "repentance" => &[
+            ("kindness & assurance", "God's kindness leads to repentance no condemnation", &["kindness", "grace", "condemnation"]),
+        ],
+        _ => &[],
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ClaimOrdering {
+    /// Facet index expected FIRST by the user's claim
+    expected_first: usize,
+    /// Facet index expected SECOND by the user's claim
+    expected_second: usize,
+}
+
+fn has_whole_word(lower_haystack: &str, word: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = lower_haystack[from..].find(word) {
+        let start = from + rel;
+        let end = start + word.len();
+        let before_ok = start == 0
+            || !lower_haystack.as_bytes()[start - 1].is_ascii_alphanumeric();
+        let after_ok = end == lower_haystack.len()
+            || !lower_haystack.as_bytes()[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + 1;
+    }
     false
+}
+
+fn has_exclusive_claim_marker(draft_low: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "exclusively",
+        "exclusive",
+        "only",
+        "always",
+        "never",
+        "cannot",
+        "solely",
+        "must",
+        "without",
+        "alone",
+    ];
+    MARKERS.iter().any(|m| has_whole_word(draft_low, m))
+}
+
+fn detect_claim_ordering(
+    draft_low: &str,
+    facets: &[(String, String, Vec<String>)],
+) -> Option<ClaimOrdering> {
+    if facets.len() < 2 {
+        return None;
+    }
+    let pos0 = first_stem_pos(draft_low, &facets[0].2)?;
+    let pos1 = first_stem_pos(draft_low, &facets[1].2)?;
+    let (subj, obj, lo, hi) = if pos0 < pos1 {
+        (0usize, 1usize, pos0, pos1)
+    } else {
+        (1usize, 0usize, pos1, pos0)
+    };
+    let between = &draft_low[lo..hi];
+    const SECOND_FIRST_VERBS: &[&str] = &[
+        "follows",
+        "follow",
+        "followed",
+        "after",
+        "requires",
+        "require",
+        "depends",
+        "depend",
+        "comes from",
+        "come from",
+        "flows from",
+        "begins with",
+        "starts with",
+        "born of",
+    ];
+    if SECOND_FIRST_VERBS.iter().any(|v| has_whole_word(between, v)) {
+        return Some(ClaimOrdering {
+            expected_first: obj,
+            expected_second: subj,
+        });
+    }
+    const FIRST_FIRST_VERBS: &[&str] = &[
+        "precedes",
+        "precede",
+        "before",
+        "produces",
+        "produce",
+        "causes",
+        "cause",
+        "leads to",
+        "lead to",
+        "brings",
+        "creates",
+    ];
+    if FIRST_FIRST_VERBS.iter().any(|v| has_whole_word(between, v)) {
+        return Some(ClaimOrdering {
+            expected_first: subj,
+            expected_second: obj,
+        });
+    }
+    None
 }
 
 fn extract_evidence_facets(draft: &ConvertFocusedDraft) -> Vec<(String, String, Vec<String>)> {
@@ -2926,22 +3114,29 @@ fn collect_evidence_candidates(
             .collect();
     }
 
-    // 2. Run offline v6-Det per facet (sub-millisecond, ranked by BM25 + prominence)
+    // 2. Run offline urim-search per facet (sub-millisecond, ranked by BM25 + prominence)
     let mut facet_hits: Vec<Vec<ScriptureSearchHit>> = Vec::with_capacity(facets.len());
     for (_, query, _) in &facets {
         let resp = cache.search_response(corpus, query, active_tr, 24, true);
         facet_hits.push(resp.results);
     }
 
-    // 3. Detect same-chapter ±3-verse pericope co-occurrences across distinct facets
+    let draft_low = draft.text.to_ascii_lowercase();
+    let claim_order = detect_claim_ordering(&draft_low, &facets);
+    let is_exclusive_claim = has_exclusive_claim_marker(&draft_low);
+
+    // 3. Detect same-chapter ±3-verse pericope co-occurrences across distinct facets,
+    //    separating supporting pericopes from reverse-order contrasts on directional claims.
     struct ScoredPericope {
         score: f64,
         ref_str: String,
         chapter_key: (String, u16),
         text: String,
         reason: String,
+        is_reverse_contrast: bool,
     }
     let mut pericopes: Vec<ScoredPericope> = Vec::new();
+    let mut reverse_pericopes: Vec<ScoredPericope> = Vec::new();
     if facets.len() >= 2 && !corpus.verses.is_empty() {
         for (fi, hits) in facet_hits.iter().enumerate() {
             let stems_a = &facets[fi].2;
@@ -2949,41 +3144,43 @@ fn collect_evidence_candidates(
                 let Some((book_a, ch_a, v_a)) = chapter_key_of_ref(&hit.canonical_ref) else {
                     continue;
                 };
-                let idx = hit.idx;
+                let Some(&idx) = corpus.by_ref.get(&hit.canonical_ref) else {
+                    continue;
+                };
                 if idx >= corpus.verses.len() {
                     continue;
                 }
                 let hit_low = corpus.verses[idx].text_for(active_tr).to_ascii_lowercase();
-                if !text_matches_any_stem(&hit_low, stems_a) {
+                let Some(pos_a_in_verse) = first_stem_pos(&hit_low, stems_a) else {
                     continue;
-                }
+                };
                 let lo = idx.saturating_sub(3);
                 let hi = (idx + 3).min(corpus.verses.len() - 1);
                 for (fj, (label_b, _, stems_b)) in facets.iter().enumerate() {
                     if fj == fi {
                         continue;
                     }
-                    let mut best_match_v: Option<(usize, u16, bool)> = None;
+                    let mut best_match_v: Option<(usize, u16, bool, usize)> = None;
                     for j in lo..=hi {
                         let cv = &corpus.verses[j];
                         let Some((book_b, ch_b, v_b)) = chapter_key_of_ref(&cv.ref_str) else {
                             continue;
                         };
-                        if book_b != book_a || ch_b != ch_a {
+                        if book_b != book_a || ch_b != ch_a || v_a.abs_diff(v_b) > 3 {
                             continue;
                         }
                         let text_low = cv.text_for(active_tr).to_ascii_lowercase();
-                        if text_matches_any_stem(&text_low, stems_b) {
+                        if let Some(pos_b_in_verse) = first_stem_pos(&text_low, stems_b) {
                             let same_verse = j == idx;
                             if same_verse || best_match_v.is_none() {
-                                best_match_v = Some((j, v_b, same_verse));
+                                best_match_v = Some((j, v_b, same_verse, pos_b_in_verse));
                                 if same_verse {
                                     break;
                                 }
                             }
                         }
                     }
-                    if let Some((match_idx, v_b, same_verse)) = best_match_v {
+                    if let Some((match_idx, v_b, same_verse, pos_b_in_verse)) = best_match_v {
                         let (canon_ref, snippet) = if same_verse {
                             (
                                 hit.canonical_ref.clone(),
@@ -2993,37 +3190,70 @@ fn collect_evidence_candidates(
                             let v_lo = v_a.min(v_b);
                             let v_hi = v_a.max(v_b);
                             let span_ref = format!("{book_a}.{ch_a}.{v_lo}-{v_hi}");
-                            let t1 = corpus.verses[idx.min(match_idx)].text_for(active_tr);
-                            let t2 = corpus.verses[idx.max(match_idx)].text_for(active_tr);
-                            let gap = if idx.abs_diff(match_idx) > 1 { " … " } else { " " };
+                            let (t1, t2) = if v_a <= v_b {
+                                (
+                                    corpus.verses[idx].text_for(active_tr),
+                                    corpus.verses[match_idx].text_for(active_tr),
+                                )
+                            } else {
+                                (
+                                    corpus.verses[match_idx].text_for(active_tr),
+                                    corpus.verses[idx].text_for(active_tr),
+                                )
+                            };
+                            let gap = if v_a.abs_diff(v_b) > 1 { " … " } else { " " };
                             (span_ref, format!("{t1}{gap}{t2}"))
                         };
                         let bonus = if same_verse { 35.0 } else { 22.0 };
                         let pop_bonus = (hit.pop as f64) * 0.2;
-                        let reason = if fi < fj {
+
+                        // Determine which facet appears first in the Scripture text itself
+                        let (first_fi, second_fi) = if v_a < v_b {
+                            (fi, fj)
+                        } else if v_b < v_a {
+                            (fj, fi)
+                        } else if pos_a_in_verse <= pos_b_in_verse {
+                            (fi, fj)
+                        } else {
+                            (fj, fi)
+                        };
+                        let is_reverse = claim_order.is_some_and(|ord| {
+                            first_fi == ord.expected_second && second_fi == ord.expected_first
+                        });
+                        let reason = if is_reverse {
+                            format!("Reverse order · {} → {}", facets[first_fi].0, facets[second_fi].0)
+                        } else if fi < fj {
                             format!("{} + {}", facets[fi].0, label_b)
                         } else {
                             format!("{} + {}", label_b, facets[fi].0)
                         };
-                        pericopes.push(ScoredPericope {
+                        let entry = ScoredPericope {
                             score: hit.score + bonus + pop_bonus,
                             ref_str: canon_ref,
                             chapter_key: (book_a.clone(), ch_a),
                             text: snippet,
                             reason,
-                        });
+                            is_reverse_contrast: is_reverse,
+                        };
+                        if is_reverse {
+                            reverse_pericopes.push(entry);
+                        } else {
+                            pericopes.push(entry);
+                        }
                     }
                 }
             }
         }
     }
 
-    pericopes.sort_by(|a, b| {
+    let cmp_pericope = |a: &ScoredPericope, b: &ScoredPericope| {
         b.score
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.ref_str.cmp(&b.ref_str))
-    });
+    };
+    pericopes.sort_by(cmp_pericope);
+    reverse_pericopes.sort_by(cmp_pericope);
 
     let mut out: Vec<ConvertEvidenceCandidate> = Vec::with_capacity(8);
     let mut seen_refs: HashSet<String> = HashSet::new();
@@ -3046,13 +3276,155 @@ fn collect_evidence_candidates(
         }
     }
 
-    // 4. Round-robin single-facet witnesses so every side of the claim (including counter-examples) appears
+    // 4. Collect up to 2 contrasting / tension witnesses so the reader weighs the full biblical
+    //    spectrum alongside supporting witnesses:
+    //    (a) reverse-order pericopes on directional claims (e.g. compassion -> prayer vs "follows prayer")
+    //    (b) single-pole counter-witnesses on exclusive claims (e.g. compassion without prayer)
+    //    (c) curated whole-counsel biblical tension pairs via offline urim-search
+    let mut contrast_out: Vec<ConvertEvidenceCandidate> = Vec::with_capacity(2);
+    let mut contrast_chapters: HashSet<(String, u16)> = seen_chapters.clone();
+
+    // 4a. Reverse-order pericopes first (highest structural signal)
+    for p in reverse_pericopes {
+        if contrast_out.len() >= 2 {
+            break;
+        }
+        if !p.is_reverse_contrast {
+            continue;
+        }
+        if !contrast_chapters.insert(p.chapter_key) {
+            continue;
+        }
+        if seen_refs.insert(p.ref_str.clone()) {
+            contrast_out.push(ConvertEvidenceCandidate {
+                ref_str: p.ref_str,
+                text: p.text,
+                reason: p.reason,
+                kind: "contrast",
+            });
+        }
+    }
+
+    // 4b. Exclusive-claim single-pole counter-witness (primary subject without required condition)
+    if contrast_out.len() < 2 && is_exclusive_claim && facets.len() >= 2 && !corpus.verses.is_empty() {
+        let (subj_idx, req_idx) = match claim_order {
+            Some(ord) => (ord.expected_second, ord.expected_first),
+            None => (0usize, 1usize),
+        };
+        let req_stems = &facets[req_idx].2;
+        for hit in &facet_hits[subj_idx] {
+            if contrast_out.len() >= 2 {
+                break;
+            }
+            let Some((book_h, ch_h, _)) = chapter_key_of_ref(&hit.canonical_ref) else {
+                continue;
+            };
+            let Some(&hit_idx) = corpus.by_ref.get(&hit.canonical_ref) else {
+                continue;
+            };
+            if hit_idx >= corpus.verses.len() {
+                continue;
+            }
+            let hit_low = corpus.verses[hit_idx].text_for(active_tr).to_ascii_lowercase();
+            if !text_matches_any_stem(&hit_low, &facets[subj_idx].2) {
+                continue;
+            }
+            let lo = hit_idx.saturating_sub(3);
+            let hi = (hit_idx + 3).min(corpus.verses.len() - 1);
+            let req_present_nearby = (lo..=hi).any(|j| {
+                let cv = &corpus.verses[j];
+                let Some((b_j, c_j, _)) = chapter_key_of_ref(&cv.ref_str) else {
+                    return false;
+                };
+                b_j == book_h
+                    && c_j == ch_h
+                    && text_matches_any_stem(&cv.text_for(active_tr).to_ascii_lowercase(), req_stems)
+            });
+            if req_present_nearby {
+                continue;
+            }
+            if !contrast_chapters.insert((book_h, ch_h)) {
+                continue;
+            }
+            if seen_refs.insert(hit.canonical_ref.clone()) {
+                let text = corpus.verses[hit_idx].text_for(active_tr).to_string();
+                contrast_out.push(ConvertEvidenceCandidate {
+                    ref_str: hit.canonical_ref.clone(),
+                    text,
+                    reason: format!("Without {} · {}", facets[req_idx].0, facets[subj_idx].0),
+                    kind: "contrast",
+                });
+                break;
+            }
+        }
+    }
+
+    // 4c. Curated whole-counsel biblical tension poles via offline urim-search
+    if contrast_out.len() < 2 {
+        let mut seen_poles: HashSet<&'static str> = HashSet::new();
+        for (label, query, _) in &facets {
+            if contrast_out.len() >= 2 {
+                break;
+            }
+            let bare = label.trim_start_matches('#').trim();
+            let key = bare.split(|c: char| c == '-' || c == '_' || c.is_whitespace()).next().unwrap_or(bare);
+            let poles = tension_poles_for(key);
+            let poles = if poles.is_empty() {
+                tension_poles_for(query.split_whitespace().next().unwrap_or(query))
+            } else {
+                poles
+            };
+            for &(pole_label, pole_query, pole_stems) in poles {
+                if contrast_out.len() >= 2 {
+                    break;
+                }
+                if !seen_poles.insert(pole_label) {
+                    continue;
+                }
+                // Skip if the user's draft already engages this balancing pole directly
+                let pole_already_in_draft = pole_stems
+                    .iter()
+                    .any(|st| text_matches_any_stem(&draft_low, &[(*st).to_string()]));
+                if pole_already_in_draft {
+                    continue;
+                }
+                let resp = cache.search_response(corpus, pole_query, active_tr, 8, false);
+                for hit in resp.results {
+                    let chap_key = chapter_key_of_ref(&hit.canonical_ref).map(|(b, c, _)| (b, c));
+                    if let Some(ck) = chap_key.clone() {
+                        if contrast_chapters.contains(&ck) {
+                            continue;
+                        }
+                    }
+                    if seen_refs.insert(hit.canonical_ref.clone()) {
+                        if let Some(ck) = chap_key {
+                            contrast_chapters.insert(ck);
+                        }
+                        let text = corpus
+                            .get(&hit.canonical_ref)
+                            .map(|v| v.text_for(active_tr).to_string())
+                            .unwrap_or(hit.text);
+                        contrast_out.push(ConvertEvidenceCandidate {
+                            ref_str: hit.canonical_ref,
+                            text,
+                            reason: format!("Tension · {pole_label}"),
+                            kind: "contrast",
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Round-robin supporting single-facet witnesses (leaving room for contrast witnesses)
+    let support_budget = 8usize.saturating_sub(contrast_out.len());
     let mut cursors = vec![0usize; facets.len()];
     let mut progressed = true;
-    while out.len() < 8 && progressed {
+    while out.len() < support_budget && progressed {
         progressed = false;
         for fi in 0..facets.len() {
-            if out.len() >= 8 {
+            if out.len() >= support_budget {
                 break;
             }
             while cursors[fi] < facet_hits[fi].len() {
@@ -3077,6 +3449,7 @@ fn collect_evidence_candidates(
         }
     }
 
+    out.extend(contrast_out);
     out
 }
 
@@ -6716,6 +7089,100 @@ Today I read John 3:16-4:10
         let grounded_doc = parse_document(&res_grounded.source);
         assert!(grounded_doc.drafts.is_empty());
         assert!(grounded_doc.diagnostics.is_empty(), "diags: {:?}", grounded_doc.diagnostics);
+
+        // 5. Contrasting witness discovery: reverse-order pericope (MAT.9.36-38) + exclusive counter-witness (COL.3.12)
+        //    + single-pole whole-counsel tension witness (faith -> works & obedience)
+        let contrast_corpus = CorpusIndex::from_verses(vec![
+            CorpusVerse::simple(
+                "MAT.9.36".into(),
+                "When He saw the crowds, He was moved with compassion for them, because they were harassed and helpless, like sheep without a shepherd.".into(),
+            ),
+            CorpusVerse::simple(
+                "MAT.9.37".into(),
+                "Then He said to His disciples, The harvest is plentiful, but the workers are few.".into(),
+            ),
+            CorpusVerse::simple(
+                "MAT.9.38".into(),
+                "Ask the Lord of the harvest, therefore, to send out workers into His harvest.".into(),
+            ),
+            CorpusVerse::simple(
+                "JON.4.2".into(),
+                "So he prayed to the LORD, saying, I knew that You are a gracious and compassionate God.".into(),
+            ),
+            CorpusVerse::simple(
+                "COL.3.12".into(),
+                "Therefore, as the elect of God, holy and beloved, clothe yourselves with hearts of compassion, kindness, humility, gentleness, and patience.".into(),
+            ),
+            CorpusVerse::simple(
+                "EPH.2.8".into(),
+                "For it is by grace you have been saved through faith, and this not from yourselves; it is the gift of God,".into(),
+            ),
+            CorpusVerse::simple(
+                "JAS.2.26".into(),
+                "As the body without the spirit is dead, so faith without deeds is dead.".into(),
+            ),
+        ]);
+        let mut contrast_search = SearchEngineCache::new();
+        let pack_json = r#"{"v":10,"phrases":[],"synonyms":{},"books":{},"pop":{}}"#;
+        let _ = contrast_search.load_pack_json(pack_json);
+
+        let dir_res = convert_draft_blocks_with_request(
+            &staged,
+            Some(&contrast_corpus),
+            Some(&mut contrast_search),
+            "BSB",
+            "2026-12-26",
+            &ConvertDraftOptions {
+                target_line: Some(draft_line),
+                ..ConvertDraftOptions::default()
+            },
+        );
+        let reverse_hit = dir_res
+            .evidence_candidates
+            .iter()
+            .find(|c| c.ref_str == "MAT.9.36-38");
+        assert!(
+            reverse_hit.is_some_and(|c| c.kind == "contrast" && c.reason.starts_with("Reverse order")),
+            "MAT.9.36-38 must surface as reverse-order contrast (got {:?})",
+            dir_res.evidence_candidates
+        );
+        let jonah_hit = dir_res
+            .evidence_candidates
+            .iter()
+            .find(|c| c.ref_str == "JON.4.2");
+        assert!(
+            jonah_hit.is_some_and(|c| c.kind == "pericope"),
+            "JON.4.2 (pray -> compassionate) matches claim direction and stays supporting pericope (got {:?})",
+            dir_res.evidence_candidates
+        );
+        let exclusive_hit = dir_res
+            .evidence_candidates
+            .iter()
+            .find(|c| c.ref_str == "COL.3.12");
+        assert!(
+            exclusive_hit.is_some_and(|c| c.kind == "contrast" && c.reason.starts_with("Without ")),
+            "COL.3.12 (compassion without prayer) must surface as exclusive counter-witness (got {:?})",
+            dir_res.evidence_candidates
+        );
+
+        let faith_draft = "by human:dylan\n\n:::\nWe are saved by faith alone.\n:::\n";
+        let faith_res = convert_draft_blocks_with_request(
+            faith_draft,
+            Some(&contrast_corpus),
+            Some(&mut contrast_search),
+            "BSB",
+            "2026-12-26",
+            &ConvertDraftOptions::default(),
+        );
+        let tension_hit = faith_res
+            .evidence_candidates
+            .iter()
+            .find(|c| c.ref_str == "JAS.2.26");
+        assert!(
+            tension_hit.is_some_and(|c| c.kind == "contrast" && c.reason.starts_with("Tension · ")),
+            "Faith-only claim must surface JAS.2.26 as whole-counsel tension witness (got {:?})",
+            faith_res.evidence_candidates
+        );
     }
 
     #[test]
