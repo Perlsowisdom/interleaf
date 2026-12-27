@@ -583,10 +583,13 @@ const strongsLexiconPath = path.join(ROOT, "src/data/strongs-lexicon.json");
 const strongsLexiconRaw = fs.existsSync(strongsLexiconPath)
   ? fs.readFileSync(strongsLexiconPath, "utf8")
   : "";
+const xrefsTskPath = path.join(ROOT, "src/data/xrefs-tsk.tsv.gz");
+const xrefsTskRaw = fs.existsSync(xrefsTskPath) ? fs.readFileSync(xrefsTskPath) : Buffer.alloc(0);
 const corpusVersion = crypto
   .createHash("sha256")
   .update(corpusRaw)
   .update(strongsLexiconRaw)
+  .update(xrefsTskRaw)
   .digest("hex")
   .slice(0, 10);
 const fullCorpus = JSON.parse(corpusRaw);
@@ -753,6 +756,7 @@ if (fs.existsSync(path.join(ROOT, "src/data/extract-pack.json.br"))) {
     path.join(ROOT, "src/data/strongs-align.json"),
     path.join(ROOT, "src/data/strongs-lexicon.json"),
     path.join(ROOT, "src/data/route-bible-suggestions.json"),
+    path.join(ROOT, "src/data/xrefs-tsk.tsv.gz"),
   ];
   const sha256Buf = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
   const hash = crypto.createHash("sha256");

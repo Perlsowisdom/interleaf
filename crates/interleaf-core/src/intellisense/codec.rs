@@ -55,10 +55,16 @@ fn parse_provider_json(v: &JsonVal) -> IntelliSenseProvider {
                     .and_then(JsonVal::as_str)
                     .unwrap_or("")
                     .to_string();
+                let verse_hits = x
+                    .get("verseHits")
+                    .and_then(JsonVal::as_i64)
+                    .unwrap_or(1)
+                    .clamp(1, 255) as u16;
                 Some(ProviderXref {
                     ref_str: r.to_string(),
                     votes,
                     source,
+                    verse_hits,
                 })
             })
             .collect();

@@ -23,6 +23,7 @@ export interface ScriptCompleteContext {
   readonly scope?: "chapter" | "book" | "all";
   readonly todayIso?: string;
   readonly manual?: boolean;
+  readonly source?: string;
 }
 
 export interface QueryCompleteContext {
@@ -153,24 +154,53 @@ function buildScriptProviderPayload(
 
   let verseText: string | undefined;
   if (activeRef) {
-    const firstV = expandRefToVerses(activeRef, provider.chapterVerseCount)[0];
-    const entry = firstV ? provider.getVerse(firstV) : undefined;
-    if (entry) {
-      verseText = entry.text[activeTranslation];
-      verseTexts[firstV] = verseText;
+    const activeVerses = expandRefToVerses(activeRef, provider.chapterVerseCount);
+    for (const vr of activeVerses.slice(0, 6)) {
+      const entry = provider.getVerse(vr);
+      if (entry) {
+        const txt = entry.text[activeTranslation];
+        if (verseText === undefined) verseText = txt;
+        verseTexts[vr] = txt;
+      }
     }
   }
 
   const xrefSourceRef = chainPrevRef ?? activeRef;
   const xrefs =
     xrefSourceRef && provider.suggestXrefs
-      ? provider.suggestXrefs(xrefSourceRef).slice(0, 12).map((x) => {
+      ? provider.suggestXrefs(xrefSourceRef).slice(0, 16).map((x) => {
           const firstV = x.ref.split("-")[0];
           const v = provider.getVerse(firstV);
           if (v) verseTexts[firstV] = v.text[activeTranslation];
-          return { ref: x.ref, votes: x.votes, source: x.source };
+          return {
+            ref: x.ref,
+            votes: x.votes,
+            source: x.source,
+            ...(x.verseHits && x.verseHits > 1 ? { verseHits: x.verseHits } : {}),
+          };
         })
       : [];
+
+  // Hydrate first-verse snippets for local `@REF` study blocks in the active `.leaf` doc so
+  // personal backlinks & shared-tag candidates participate in Rust lexical reranking & snippets.
+  const blockSource = context.source ?? source;
+  if (xrefSourceRef && blockSource.includes("@")) {
+    let localHydrated = 0;
+    const blockRe = /^@([1-3]?[A-Za-z]+\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?)/gm;
+    for (const m of blockSource.matchAll(blockRe)) {
+      const parsedBlk = parseRef(m[1]);
+      if (!parsedBlk || parsedBlk.chapter === null) continue;
+      const firstV = parsedBlk.verseStart !== null ? `${parsedBlk.book}.${parsedBlk.chapter}.${parsedBlk.verseStart}` : `${parsedBlk.book}.${parsedBlk.chapter}.1`;
+      if (!verseTexts[firstV]) {
+        const v = provider.getVerse(firstV);
+        if (v) {
+          verseTexts[firstV] = v.text[activeTranslation];
+          localHydrated += 1;
+          if (localHydrated >= 16) break;
+        }
+      }
+    }
+  }
 
   const topics =
     activeRef && provider.suggestTopicsForRef ? [...provider.suggestTopicsForRef(activeRef)] : [];
@@ -304,6 +334,7 @@ export function completeScriptRich(
   context: ScriptCompleteContext = {},
 ): CompletionResult {
   const providerPayload = buildScriptProviderPayload(source, cursor, activeTranslation, provider, context);
+  const fullSource = context.source && context.source !== source ? context.source : undefined;
   return completeWithSearchFallback(
     {
       mode: "script",
@@ -314,6 +345,7 @@ export function completeScriptRich(
       currentChapter: context.currentChapter,
       todayIso: context.todayIso ?? defaultTodayIso(),
       activeActor: context.activeActor ?? "human:reader",
+      ...(fullSource ? { source: fullSource } : {}),
       provider: providerPayload,
     },
     activeTranslation,
@@ -380,6 +412,7 @@ export function completeInlineVerseRich(
       tags: context.tags,
       plans: context.plans,
       activeActor: context.activeActor,
+      source: context.source,
     },
     verseRef,
   );

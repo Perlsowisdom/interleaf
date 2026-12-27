@@ -1033,6 +1033,21 @@ if (fs.existsSync(webIlpackBr)) {
     decoded.complements["GEN.1"] && decoded.keyVerses["GEN.1"] && Object.keys(decoded.chapterHeadings).length > 1000,
     "ILPK route.bible echoes, keyVerses, or chapterHeadings missing",
   );
+  assert(
+    Object.keys(decoded.xrefs).length > 25_000 &&
+      (decoded.xrefs["MAT.6.25"] ?? []).some(([to]) => to === "PHP.4.6"),
+    `ILPK must include full-Bible TSK xrefs (got ${Object.keys(decoded.xrefs).length} verses)`,
+  );
+  const lazyDecoded = decodeIlpackRaw(new Uint8Array(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength), {
+    lazyStrongsWords: true,
+    lazyXrefs: true,
+  });
+  const lazyMat625 = lazyDecoded.resolveXrefs?.("MAT.6.25") ?? [];
+  assert(
+    lazyMat625.length === (decoded.xrefs["MAT.6.25"] ?? []).length &&
+      lazyMat625.some(([to]) => to === "PHP.4.6"),
+    "ILPK lazyXrefs resolver must match eager decoded xrefs losslessly",
+  );
 }
 
 // Before hydrating the full Bible corpus, ConvertPreviewReady for an unhydrated book (1SA.18.5-11)

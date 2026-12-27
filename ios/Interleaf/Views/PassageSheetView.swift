@@ -780,23 +780,49 @@ struct PassageSheetView: View {
                     quickRuleCard(draft: qr, info: info, palette: p)
                 }
 
-                // 6. Suggested Cross-References (TSK)
-                let tsk = store.corpus.suggestXrefs(for: selection.canonical)
-                    .filter { !details.existingLinkedRefs.contains($0.ref) }
+                // 6. Suggested Cross-References (single-source Rust reranked: TSK + your notes/backlinks/tags + lexical overlap)
+                let tsk: [String] = {
+                    let xrefPack = store.corpus.xrefIntelliSensePayload(
+                        anchorRef: selection.canonical,
+                        translation: store.translation,
+                        docSource: store.source
+                    )
+                    var payload: [String: Any] = [
+                        "activeTranslation": store.translation.rawValue,
+                    ]
+                    if let fv = xrefPack.firstVerseText { payload["verseText"] = fv }
+                    if !xrefPack.verseTexts.isEmpty { payload["verseTexts"] = xrefPack.verseTexts }
+                    if !xrefPack.xrefs.isEmpty { payload["xrefs"] = xrefPack.xrefs }
+                    let res = InterleafFFI.completeLeaf(
+                        mode: "inline",
+                        text: "-> ",
+                        cursor: 3,
+                        manual: false,
+                        verseRef: selection.canonical,
+                        currentChapter: store.currentChapter,
+                        todayIso: Self.isoDayFormatter.string(from: Date()),
+                        activeActor: store.activeHumanActor,
+                        source: store.source,
+                        provider: payload
+                    )
+                    return res.items
+                        .map(\.label)
+                        .filter { !details.existingLinkedRefs.contains($0) }
+                }()
                 if !tsk.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         sectionEyebrow("Suggested links", count: nil, palette: p)
                         FlowLayout(spacing: 7) {
-                            ForEach(tsk.prefix(6)) { sug in
+                            ForEach(tsk.prefix(6), id: \.self) { sugRef in
                                 Button {
                                     InterleafHaptics.tap()
-                                    store.xrefCompare = XrefCompareTarget(anchorRef: selection.canonical, targetRef: sug.ref)
+                                    store.xrefCompare = XrefCompareTarget(anchorRef: selection.canonical, targetRef: sugRef)
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "plus")
                                             .font(.system(size: 10, weight: .semibold))
                                             .foregroundStyle(p.inkFaint)
-                                        Text(BibleCanon.humanRefLabel(sug.ref))
+                                        Text(BibleCanon.humanRefLabel(sugRef))
                                             .font(InterleafFonts.mono(12, weight: .medium))
                                             .foregroundStyle(p.inkSoft)
                                     }
@@ -1797,15 +1823,24 @@ struct PassageSheetView: View {
             if let firstV = selection.verses.first, let firstVerseText {
                 verseTexts[firstV] = firstVerseText
             }
+            let xrefPack = store.corpus.xrefIntelliSensePayload(
+                anchorRef: selection.canonical,
+                translation: store.translation,
+                docSource: store.source,
+                existingVerseTexts: verseTexts
+            )
             var providerPayload: [String: Any] = [
                 "activeTranslation": store.translation.rawValue,
                 "chains": store.mergedDoc.chains.map(\.name),
             ]
-            if let firstVerseText {
-                providerPayload["verseText"] = firstVerseText
+            if let fv = firstVerseText ?? xrefPack.firstVerseText {
+                providerPayload["verseText"] = fv
             }
-            if !verseTexts.isEmpty {
-                providerPayload["verseTexts"] = verseTexts
+            if !xrefPack.verseTexts.isEmpty {
+                providerPayload["verseTexts"] = xrefPack.verseTexts
+            }
+            if !xrefPack.xrefs.isEmpty {
+                providerPayload["xrefs"] = xrefPack.xrefs
             }
             if store.corpus.isSearchPackLoaded {
                 InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)

@@ -501,11 +501,46 @@ struct RawWorkspaceView: View {
                         }
                     }
                 }
+                let activeAnchorRef: String? = {
+                    let ns = activeText as NSString
+                    let clamped = max(0, min(cursorUTF16, ns.length))
+                    let prefix = ns.substring(to: clamped)
+                    let lines = prefix.split(separator: "\n", omittingEmptySubsequences: false)
+                    for rawLine in lines.dropLast().reversed() {
+                        let t = rawLine.trimmingCharacters(in: .whitespaces)
+                        if t.hasPrefix("@") {
+                            let head = String(t.dropFirst()).split(separator: "#", maxSplits: 1).first.map(String.init) ?? ""
+                            return InterleafFFI.parseRef(head.trimmingCharacters(in: .whitespaces))?.canonical
+                        }
+                        if t.hasPrefix("rule \"") { return nil }
+                        if t.hasPrefix("chain \"") {
+                            if let arrowRange = activeLineText.range(of: "->", options: .backwards) {
+                                let beforeArrow = String(activeLineText[..<arrowRange.lowerBound])
+                                let lastSeg = beforeArrow.components(separatedBy: "->").last?.trimmingCharacters(in: .whitespaces) ?? ""
+                                return InterleafFFI.parseRef(lastSeg)?.canonical
+                            }
+                            return nil
+                        }
+                    }
+                    return nil
+                }()
+                let xrefPack = store.corpus.xrefIntelliSensePayload(
+                    anchorRef: activeAnchorRef,
+                    translation: store.translation,
+                    docSource: store.activeRawSource,
+                    existingVerseTexts: verseTexts
+                )
                 var providerPayload: [String: Any] = [
                     "activeTranslation": store.translation.rawValue,
                 ]
-                if !verseTexts.isEmpty {
-                    providerPayload["verseTexts"] = verseTexts
+                if let firstVerse = xrefPack.firstVerseText {
+                    providerPayload["verseText"] = firstVerse
+                }
+                if !xrefPack.verseTexts.isEmpty {
+                    providerPayload["verseTexts"] = xrefPack.verseTexts
+                }
+                if !xrefPack.xrefs.isEmpty {
+                    providerPayload["xrefs"] = xrefPack.xrefs
                 }
                 let isBlankActiveLine = activeLineText.trimmingCharacters(in: .whitespaces).isEmpty
                 if store.corpus.isSearchPackLoaded {

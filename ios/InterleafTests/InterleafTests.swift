@@ -381,6 +381,30 @@ No condemnation in Christ Jesus.
         corpus.applyPayload(decoded)
         XCTAssertTrue(corpus.isChapterHydrated("PSA.23"))
         XCTAssertTrue(corpus.isChapterHydrated("REV.22"))
+        XCTAssertGreaterThan(decoded.suggestedXrefsByRef.count, 25_000, "Full corpus.ilpack must include full-Bible TSK xrefs")
+        XCTAssertTrue(
+            corpus.suggestXrefs(for: "MAT.6.25").contains { $0.ref == "PHP.4.6" },
+            "Full corpus.ilpack must suggest PHP.4.6 for MAT.6.25"
+        )
+        // Verify C-FFI xref reranking with iOS corpus payload (no GEN.1.1 fallback, backlink boosted, duplicate excluded)
+        let matDoc = "by human:dylan\n\n@PHP.4.6\n  mark gold #anxiety\n  xref -> MAT.6.25-34\n\n@MAT.6.25-34\n  mark gold #anxiety\n  xref -> "
+        let xrefPack = corpus.xrefIntelliSensePayload(anchorRef: "MAT.6.25-34", translation: .bsb, docSource: matDoc)
+        let ffiXrefRes = InterleafFFI.completeLeaf(
+            mode: "script",
+            text: matDoc,
+            cursor: matDoc.utf16.count,
+            manual: false,
+            currentChapter: "MAT.6",
+            source: matDoc,
+            provider: [
+                "activeTranslation": "BSB",
+                "verseText": xrefPack.firstVerseText ?? "",
+                "verseTexts": xrefPack.verseTexts,
+                "xrefs": xrefPack.xrefs,
+            ]
+        )
+        XCTAssertEqual(ffiXrefRes.items.first?.label, "PHP.4.6", "Backlink + shared #anxiety block PHP.4.6 must rerank to #1 via FFI")
+        XCTAssertFalse(ffiXrefRes.items.contains { $0.label == "GEN.1.1" }, "Must never fall back to GEN.1.1")
         XCTAssertFalse(corpus.verse("REV.22.21")?.bsb.isEmpty ?? true)
         XCTAssertFalse(corpus.verse("REV.22.21")?.kjv.isEmpty ?? true)
         XCTAssertFalse(corpus.layoutForChapter("REV.22").isEmpty)

@@ -5,6 +5,8 @@ export interface SuggestedXref {
   readonly ref: string;
   readonly votes?: number;
   readonly source?: string;
+  /** Number of distinct verses in a multi-verse anchor passage that vote for this target */
+  readonly verseHits?: number;
 }
 
 export interface PericopeSection {

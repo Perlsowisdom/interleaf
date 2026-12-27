@@ -17,11 +17,13 @@
 import { execFileSync } from "child_process";
 import fs from "fs";
 import path from "path";
+import zlib from "zlib";
 
 const ROOT = process.cwd();
 const RB = process.env.ROUTE_BIBLE_DIR || path.resolve(ROOT, "../route-bible");
 const CORPUS_PATH = path.join(ROOT, "src/data/corpus.json");
 const OUT_PATH = path.join(ROOT, "src/data/route-bible-suggestions.json");
+const OUT_FULL_XREFS_GZ = path.join(ROOT, "src/data/xrefs-tsk.tsv.gz");
 
 if (!fs.existsSync(RB)) {
   console.error(`route.bible repo not found at ${RB}. Set ROUTE_BIBLE_DIR to override.`);
@@ -38,6 +40,7 @@ const parsedVerses = corpus.verses.map((v) => {
   return { ref: v.ref, book: v.book, chapter: v.chapter, entities: v.entities || [] };
 });
 const allCorpusChapters = [...new Set(parsedVerses.map((v) => `${v.book}.${v.chapter}`))];
+const allCorpusVerseSet = new Set(parsedVerses.map((v) => v.ref));
 
 // Curated showcase chapters for dense verse-level xrefs, sections & verseTopics (keeps bundle compact)
 const DETAIL_CHAPTER_SET = new Set([
@@ -152,10 +155,22 @@ function parseHumanOverviewRef(raw) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. OpenBible/TSK Cross-References (top 5 highest-voted per verse)
+// 1. OpenBible/TSK Cross-References (top 5 highest-voted per verse across all 66 books)
 // ---------------------------------------------------------------------------
 const xrefsByVerse = new Map();
+const fullXrefsByVerse = new Map();
+const pushFullXref = (from, to, votes) => {
+  if (!from || !to || from === to) return;
+  if (!allCorpusVerseSet.has(from) && !EXTRA_ANCHOR_VERSES.has(from)) return;
+  let arr = fullXrefsByVerse.get(from);
+  if (!arr) {
+    arr = [];
+    fullXrefsByVerse.set(from, arr);
+  }
+  arr.push([to, votes]);
+};
 const pushXref = (from, to, votes) => {
+  pushFullXref(from, to, votes);
   if (!from || !to || from === to) return;
   if (!loadedVerseSet.has(from) && !EXTRA_ANCHOR_VERSES.has(from)) return;
   let arr = xrefsByVerse.get(from);
@@ -179,9 +194,7 @@ if (fs.existsSync(openbibleXrefsPath)) {
     if (!from) continue;
     const to = normOsisRef(toRaw);
     if (!to) continue;
-    if (loadedVerseSet.has(from) || EXTRA_ANCHOR_VERSES.has(from)) {
-      pushXref(from, to, votes);
-    }
+    pushXref(from, to, votes);
     // Track top cross-testament (OT <-> NT) targets for EVERY chapter across all 66 books
     const fromBook = from.split(".")[0];
     const fromChap = from.split(".").slice(0, 2).join(".");
@@ -198,29 +211,31 @@ if (fs.existsSync(openbibleXrefsPath)) {
   }
 }
 
-// Supplement from vendor/overview/*/*.json (curated cross-refs + pericope sections!)
+// Supplement from vendor/overview/*/*.json (curated cross-refs across all chapters + pericope sections for showcase)
 const sections = {};
-for (const chap of loadedChapters) {
+for (const chap of allCorpusChapters) {
   const [bk, num] = chap.split(".");
   const ovPath = path.join(RB, `vendor/overview/${bk}/${num}.json`);
   if (!fs.existsSync(ovPath)) continue;
   const ov = JSON.parse(fs.readFileSync(ovPath, "utf8"));
 
-  // Pericope sections
-  const rawSecs = ov.chapter?.sections ?? [];
-  const chapSections = [];
-  for (const sec of rawSecs) {
-    if (!sec.title || !sec.range) continue;
-    const rm = /^(\d+)(?:\s*[-–—]\s*(\d+))?$/.exec(String(sec.range).trim());
-    if (!rm) continue;
-    const v1 = Number(rm[1]);
-    const v2 = rm[2] ? Number(rm[2]) : v1;
-    const ref = v2 > v1 ? `${chap}.${v1}-${v2}` : `${chap}.${v1}`;
-    // Skip generic fallback titles that just repeat the chapter title ("Psalm 51")
-    if (sec.title.toLowerCase() === String(ov.chapter?.title ?? "").toLowerCase()) continue;
-    chapSections.push([ref, sec.title.trim()]);
+  if (loadedChapterSet.has(chap)) {
+    // Pericope sections
+    const rawSecs = ov.chapter?.sections ?? [];
+    const chapSections = [];
+    for (const sec of rawSecs) {
+      if (!sec.title || !sec.range) continue;
+      const rm = /^(\d+)(?:\s*[-–—]\s*(\d+))?$/.exec(String(sec.range).trim());
+      if (!rm) continue;
+      const v1 = Number(rm[1]);
+      const v2 = rm[2] ? Number(rm[2]) : v1;
+      const ref = v2 > v1 ? `${chap}.${v1}-${v2}` : `${chap}.${v1}`;
+      // Skip generic fallback titles that just repeat the chapter title ("Psalm 51")
+      if (sec.title.toLowerCase() === String(ov.chapter?.title ?? "").toLowerCase()) continue;
+      chapSections.push([ref, sec.title.trim()]);
+    }
+    if (chapSections.length > 0) sections[chap] = chapSections;
   }
-  if (chapSections.length > 0) sections[chap] = chapSections;
 
   // Curated overview cross-refs (boost slightly as fallback if OpenBible didn't cover a verse)
   for (const cr of ov.crossRefs ?? []) {
@@ -233,19 +248,25 @@ for (const chap of loadedChapters) {
   }
 }
 
-const xrefs = {};
-for (const [ref, arr] of [...xrefsByVerse.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-  arr.sort((a, b) => b[1] - a[1]);
-  const seen = new Set();
-  const top = [];
-  for (const [to, votes] of arr) {
-    if (seen.has(to)) continue;
-    seen.add(to);
-    top.push([to, votes]);
-    if (top.length >= 5) break;
+const collapseTopXrefs = (map, limit) => {
+  const out = {};
+  for (const [ref, arr] of [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    arr.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const seen = new Set();
+    const top = [];
+    for (const [to, votes] of arr) {
+      if (seen.has(to)) continue;
+      seen.add(to);
+      top.push([to, votes]);
+      if (top.length >= limit) break;
+    }
+    if (top.length > 0) out[ref] = top;
   }
-  if (top.length > 0) xrefs[ref] = top;
-}
+  return out;
+};
+
+const xrefs = collapseTopXrefs(xrefsByVerse, 5);
+const fullXrefs = collapseTopXrefs(fullXrefsByVerse, 5);
 
 // ---------------------------------------------------------------------------
 // 2. Chapter Key Verses, OT<->NT Complements & Cross-Testament Starters (all 1,189 chapters)
@@ -503,10 +524,26 @@ const publicOutPath = path.join(ROOT, "public/data/rb-suggestions.json");
 if (fs.existsSync(path.dirname(publicOutPath))) {
   fs.writeFileSync(publicOutPath, JSON.stringify(output), "utf8");
 }
+
+// Emit full-Bible top-5 TSK xref table (`src/data/xrefs-tsk.tsv.gz`) for lossless ILPK v1 corpus packs
+const fullXrefLines = Object.entries(fullXrefs).map(
+  ([ref, rows]) => `${ref}\t${rows.map(([to, votes]) => `${to}:${votes}`).join(",")}`,
+);
+const fullXrefGz = zlib.gzipSync(Buffer.from(fullXrefLines.join("\n") + "\n", "utf8"), { level: 9 });
+// Zero out OS byte (offset 9) + mtime (offsets 4..7) for 100% deterministic cross-platform git bytes
+fullXrefGz[4] = 0;
+fullXrefGz[5] = 0;
+fullXrefGz[6] = 0;
+fullXrefGz[7] = 0;
+fullXrefGz[9] = 3;
+fs.writeFileSync(OUT_FULL_XREFS_GZ, fullXrefGz);
+
 const bytes = fs.statSync(OUT_PATH).size;
 console.log(
-  `Wrote ${path.relative(ROOT, OUT_PATH)} (${(bytes / 1024).toFixed(1)} KB): ` +
-    `${Object.keys(xrefs).length} verse xrefs, ${Object.keys(sections).length} chapter section outlines, ` +
+  `Wrote ${path.relative(ROOT, OUT_PATH)} (${(bytes / 1024).toFixed(1)} KB) and ` +
+    `${path.relative(ROOT, OUT_FULL_XREFS_GZ)} (${(fullXrefGz.length / 1024).toFixed(1)} KB, ` +
+    `${fullXrefLines.length.toLocaleString()} full-Bible verse xrefs): ` +
+    `${Object.keys(xrefs).length} seed xrefs, ${Object.keys(sections).length} chapter section outlines, ` +
     `${Object.keys(complements).length} OT/NT echoes, ${Object.keys(crossTestament).length} cross-testament chapter maps, ` +
     `${Object.keys(keyVerses).length} key verses, ${Object.keys(verseTopics).length} topical verse maps, ` +
     `${canonicalTopics.length} canonical #tags, ${entities.length} entities, ${readingPlans.length} reading plans.`,

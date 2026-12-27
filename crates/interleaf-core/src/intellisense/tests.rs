@@ -788,11 +788,13 @@ fn auto_intellisense_suppressed_before_existing_token() {
         ref_str: "1PE.5.10".into(),
         votes: 590,
         source: "tsk".into(),
+        verse_hits: 1,
     });
     provider.xrefs.push(ProviderXref {
         ref_str: "GEN.50.20".into(),
         votes: 395,
         source: "tsk".into(),
+        verse_hits: 1,
     });
 
     // Cursor immediately before existing xref target (`xref <-> |GEN.50.20 [date 2026-12-18]`)
@@ -1404,4 +1406,157 @@ fn unquoted_wikilink_triggers_scripture_search_at_col0_under_ref_and_in_drafts()
     assert_eq!(res_meta.context, "metadata");
     assert_eq!(res_meta.label, "Metadata [date]");
     assert!(res_meta.items.iter().any(|i| i.label == "2026-12-26"));
+}
+
+#[test]
+fn xref_intellisense_never_dumps_genesis_and_reranks_by_context() {
+    // 1. Empty provider xrefs + loaded_chapters = GEN.1..GEN.8 must NOT dump GEN.1.1..GEN.8.1
+    let mut empty_provider = IntelliSenseProvider::default();
+    empty_provider.loaded_chapters = (1..=8).map(|c| format!("GEN.{c}")).collect();
+    let src_empty = "@1SA.18\n  read 2026-12-23 [plan \"Highview\"]\n\n@MAT.6.25-34\n  mark gold\n  xref -> ";
+    let auto_empty = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: src_empty.into(),
+        cursor_utf16: src_empty.encode_utf16().count(),
+        manual: false,
+        provider: empty_provider.clone(),
+        ..Default::default()
+    });
+    assert!(
+        auto_empty.items.is_empty(),
+        "empty xref -> with no contextual xrefs must stay quiet instead of dumping Genesis, got: {:?}",
+        auto_empty.items
+    );
+
+    let manual_empty = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: src_empty.into(),
+        cursor_utf16: src_empty.encode_utf16().count(),
+        manual: true,
+        provider: empty_provider,
+        ..Default::default()
+    });
+    assert!(
+        !manual_empty.items.iter().any(|i| i.label == "GEN.1.1"),
+        "manual Ctrl+Space fallback must offer book prefixes, not GEN.1.1..GEN.8.1"
+    );
+
+    // 2. Self-scope exclusion, duplicate/overlap exclusion (`COL.3.12` after `COL.3.12-13`),
+    //    subsumption merge (`LUK.12.22-31` absorbs `LUK.12.31`), chapter diversity,
+    //    lexical note/verse overlap, backlink & shared-tag boosts, and `read`-only exclusion.
+    let mut p = IntelliSenseProvider::default();
+    p.loaded_chapters = (1..=8).map(|c| format!("GEN.{c}")).collect();
+    p.verse_text = Some("Therefore I tell you, do not worry about your life, what you will eat or drink".into());
+    p.verse_texts.insert("MAT.6.25".into(), "Therefore I tell you, do not worry about your life".into());
+    p.verse_texts.insert("LUK.12.22".into(), "Therefore I tell you, do not worry about your life, what you will eat".into());
+    p.verse_texts.insert("LUK.12.31".into(), "Instead, seek His kingdom, and these things will be added to you".into());
+    p.verse_texts.insert("PHP.4.6".into(), "Be anxious for nothing, but in everything, by prayer and petition".into());
+    p.verse_texts.insert("1PE.5.7".into(), "Cast all your anxiety on Him, because He cares for you".into());
+    p.verse_texts.insert("PSA.55.22".into(), "Cast your burden upon the LORD and He will sustain you".into());
+    p.verse_texts.insert("PSA.34.9".into(), "Fear the LORD, you His saints, for those who fear Him lack nothing".into());
+    p.verse_texts.insert("PSA.34.10".into(), "The young lions go lacking and hungry, but those who seek the LORD lack no good thing".into());
+    p.verse_texts.insert("COL.3.12".into(), "Therefore, as the elect of God, clothe yourselves with compassion and humility".into());
+    p.verse_texts.insert("JAS.5.11".into(), "See how blessed we consider those who have persevered".into());
+
+    p.xrefs = vec![
+        // Self-scope (must be excluded under @MAT.6.25-34)
+        ProviderXref { ref_str: "MAT.6.31".into(), votes: 400, source: "TSK".into(), verse_hits: 1 },
+        // Redundant subset of LUK.12.22-31 (should merge into LUK.12.22-31 keeping max votes!)
+        ProviderXref { ref_str: "LUK.12.31".into(), votes: 531, source: "TSK".into(), verse_hits: 1 },
+        ProviderXref { ref_str: "LUK.12.22-31".into(), votes: 58, source: "TSK".into(), verse_hits: 2 },
+        // Two candidates in PSA.34 (diversity reranker should spread distinct chapters ahead of 2nd PSA.34)
+        ProviderXref { ref_str: "PSA.34.9".into(), votes: 372, source: "TSK".into(), verse_hits: 1 },
+        ProviderXref { ref_str: "PSA.34.10".into(), votes: 360, source: "TSK".into(), verse_hits: 1 },
+        ProviderXref { ref_str: "PHP.4.6".into(), votes: 123, source: "TSK".into(), verse_hits: 1 },
+        ProviderXref { ref_str: "PSA.55.22".into(), votes: 69, source: "TSK".into(), verse_hits: 1 },
+    ];
+
+    let doc_with_context = concat!(
+        "by human:dylan\n\n",
+        "@1SA.18\n  read 2026-12-23 [plan \"Highview\"]\n\n",
+        "@1PE.5.7\n  mark gold #anxiety\n  xref -> MAT.6.25-34\n\n",
+        "@MAT.6.25-34\n  mark gold #anxiety\n  note:\n    Casting anxiety and petition in prayer\n  xref -> "
+    );
+    let res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: doc_with_context.into(),
+        cursor_utf16: doc_with_context.encode_utf16().count(),
+        manual: false,
+        provider: p.clone(),
+        ..Default::default()
+    });
+    let labels: Vec<&str> = res.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(!labels.contains(&"MAT.6.31"), "self-scope verse MAT.6.31 must be excluded: {labels:?}");
+    assert!(!labels.contains(&"1SA.18"), "read-only log block 1SA.18 must never pollute xrefs: {labels:?}");
+    assert!(!labels.contains(&"GEN.1.1"), "must never fall back to GEN.1.1: {labels:?}");
+    assert!(
+        labels.contains(&"LUK.12.22-31") && !labels.contains(&"LUK.12.31"),
+        "LUK.12.22-31 should absorb redundant LUK.12.31: {labels:?}"
+    );
+    assert!(
+        labels[..2].contains(&"1PE.5.7"),
+        "unreciprocated backlink + shared #anxiety block 1PE.5.7 must rank in top 2: {labels:?}"
+    );
+    assert!(
+        labels[..3].contains(&"PHP.4.6"),
+        "lexical match (anxious + prayer + petition) must lift PHP.4.6 into top 3: {labels:?}"
+    );
+    // Chapter diversity: PSA.34.10 (second hit from PSA.34) must rank after distinct chapters
+    let idx_34_9 = labels.iter().position(|&l| l == "PSA.34.9").unwrap();
+    let idx_34_10 = labels.iter().position(|&l| l == "PSA.34.10").unwrap();
+    let idx_55_22 = labels.iter().position(|&l| l == "PSA.55.22").unwrap();
+    assert!(
+        idx_55_22 < idx_34_10 && idx_34_9 < idx_34_10,
+        "chapter diversity must rank PSA.55.22 ahead of duplicate chapter PSA.34.10: {labels:?}"
+    );
+
+    // 3. Comma continuation excludes already-linked targets AND sub-verse overlaps (`COL.3.12` inside `COL.3.12-13`)
+    let mut p_dup = IntelliSenseProvider::default();
+    p_dup.xrefs = vec![
+        ProviderXref { ref_str: "COL.3.12-13".into(), votes: 100, source: "TSK".into(), verse_hits: 1 },
+        ProviderXref { ref_str: "COL.3.12".into(), votes: 95, source: "TSK".into(), verse_hits: 1 },
+        ProviderXref { ref_str: "JAS.5.11-14".into(), votes: 90, source: "TSK".into(), verse_hits: 1 },
+        ProviderXref { ref_str: "PRO.10.12".into(), votes: 85, source: "TSK".into(), verse_hits: 1 },
+    ];
+    let dup_line = "@1PE.4.7-9\n  xref -> COL.3.12-13, JAS.5.11-14, ";
+    let dup_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: dup_line.into(),
+        cursor_utf16: dup_line.encode_utf16().count(),
+        manual: false,
+        provider: p_dup,
+        ..Default::default()
+    });
+    let dup_labels: Vec<&str> = dup_res.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(dup_labels, vec!["PRO.10.12"], "already-linked targets & sub-verse overlaps must be excluded");
+
+    // 4. Phrase search after `xref -> anxious` delegates to urim-search (`search_query`),
+    //    excludes self-scope `MAT.6.25`, and lifts TSK parallel `PHP.4.6` ahead of generic search hits.
+    let kw_src = format!("{doc_with_context}anxious");
+    p.search_hits = vec![
+        ProviderSearchHit {
+            ref_str: "MAT.6.25".into(),
+            text: "Therefore I tell you, do not worry about your life".into(),
+        },
+        ProviderSearchHit {
+            ref_str: "PRO.12.25".into(),
+            text: "Anxiety weighs down the heart of a man".into(),
+        },
+        ProviderSearchHit {
+            ref_str: "PHP.4.6".into(),
+            text: "Be anxious for nothing, but in everything, by prayer and petition".into(),
+        },
+    ];
+    let kw_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: kw_src.clone(),
+        cursor_utf16: kw_src.encode_utf16().count(),
+        manual: false,
+        provider: p,
+        ..Default::default()
+    });
+    assert_eq!(kw_res.search_query.as_deref(), Some("anxious"));
+    let kw_labels: Vec<&str> = kw_res.items.iter().map(|i| i.label.as_str()).collect();
+    assert!(!kw_labels.contains(&"MAT.6.25"), "self-scope search hit must be excluded: {kw_labels:?}");
+    assert_eq!(kw_labels.first().copied(), Some("PHP.4.6"), "TSK parallel search hit PHP.4.6 must lift to #1: {kw_labels:?}");
 }

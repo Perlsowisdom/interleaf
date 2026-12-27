@@ -19,6 +19,7 @@ export interface DecodedIlpack {
   readonly chapterHeadings: Record<string, ReadonlyArray<readonly [number, string]>>;
   readonly lexicon: StrongsEntry[];
   readonly xrefs: Record<string, ReadonlyArray<readonly [string, number]>>;
+  readonly resolveXrefs?: (ref: string) => ReadonlyArray<readonly [string, number]> | undefined;
   readonly complements: Record<string, string>;
   readonly crossTestament: Record<string, readonly string[]>;
   readonly keyVerses: Record<string, string>;
@@ -27,6 +28,8 @@ export interface DecodedIlpack {
 export interface DecodeIlpackOptions {
   /** Skip eagerly materializing 263k `[word, code]` tuples; resolve per-verse on demand via `resolveStrongsWords`. */
   readonly lazyStrongsWords?: boolean;
+  /** Skip eagerly materializing 132k `[ref, votes]` xref tuples; resolve per-verse on demand via `resolveXrefs`. */
+  readonly lazyXrefs?: boolean;
 }
 
 const ILPK_VERSION = 1;
@@ -48,6 +51,7 @@ function decodeStrongsCode(val: number): string {
  */
 export function decodeIlpackRaw(bytes: Uint8Array, options?: DecodeIlpackOptions): DecodedIlpack {
   const lazyStrongs = options?.lazyStrongsWords === true;
+  const lazyXrefs = options?.lazyXrefs === true;
   if (bytes.length < 10) {
     throw new Error("ILPK: truncated header");
   }
@@ -403,16 +407,62 @@ export function decodeIlpackRaw(bytes: Uint8Array, options?: DecodeIlpackOptions
   // 7. Route.bible suggestions (xrefs, complements, crossTestament, keyVerses)
   const xrefCount = readUvarint();
   const xrefs: Record<string, ReadonlyArray<readonly [string, number]>> = {};
-  for (let i = 0; i < xrefCount; i++) {
-    const ref = readStr();
-    const rc = readUvarint();
-    const rows: Array<readonly [string, number]> = new Array(rc);
-    for (let j = 0; j < rc; j++) {
-      const toRef = readStr();
-      const votes = readUvarint();
-      rows[j] = [toRef, votes];
+  let resolveXrefs: ((ref: string) => ReadonlyArray<readonly [string, number]> | undefined) | undefined;
+  if (lazyXrefs && xrefCount > 0) {
+    const xrefStart = pos;
+    const xrefOffsets = new Map<string, number>();
+    for (let i = 0; i < xrefCount; i++) {
+      const ref = readStr();
+      xrefOffsets.set(ref, pos - xrefStart);
+      const rc = readUvarint();
+      for (let j = 0; j < rc; j++) {
+        const tn = readUvarint();
+        if (pos + tn > data.length) throw new Error("ILPK: truncated xref target");
+        pos += tn;
+        readUvarint();
+      }
     }
-    xrefs[ref] = rows;
+    const xrefBuf = data.slice(xrefStart, pos);
+    const xrefCache = new Map<string, ReadonlyArray<readonly [string, number]>>();
+    resolveXrefs = (ref: string) => {
+      const cached = xrefCache.get(ref);
+      if (cached !== undefined) return cached;
+      let p = xrefOffsets.get(ref);
+      if (p === undefined) return undefined;
+      const readU = (): number => {
+        let shift = 0;
+        let result = 0;
+        while (true) {
+          const b = xrefBuf[p!++];
+          result |= (b & 0x7f) << shift;
+          if ((b & 0x80) === 0) return result >>> 0;
+          shift += 7;
+        }
+      };
+      const rc = readU();
+      const rows: Array<readonly [string, number]> = new Array(rc);
+      for (let j = 0; j < rc; j++) {
+        const tn = readU();
+        const toRef = tn === 0 ? "" : decoder.decode(xrefBuf.subarray(p, p + tn));
+        p += tn;
+        const votes = readU();
+        rows[j] = [toRef, votes];
+      }
+      xrefCache.set(ref, rows);
+      return rows;
+    };
+  } else {
+    for (let i = 0; i < xrefCount; i++) {
+      const ref = readStr();
+      const rc = readUvarint();
+      const rows: Array<readonly [string, number]> = new Array(rc);
+      for (let j = 0; j < rc; j++) {
+        const toRef = readStr();
+        const votes = readUvarint();
+        rows[j] = [toRef, votes];
+      }
+      xrefs[ref] = rows;
+    }
   }
 
   const compCount = readUvarint();
@@ -457,6 +507,7 @@ export function decodeIlpackRaw(bytes: Uint8Array, options?: DecodeIlpackOptions
     chapterHeadings,
     lexicon,
     xrefs,
+    resolveXrefs,
     complements,
     crossTestament,
     keyVerses,

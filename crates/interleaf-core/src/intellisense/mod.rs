@@ -168,6 +168,7 @@ pub struct ProviderXref {
     pub ref_str: String,
     pub votes: i64,
     pub source: String,
+    pub verse_hits: u16,
 }
 
 #[derive(Debug, Clone, Default)]

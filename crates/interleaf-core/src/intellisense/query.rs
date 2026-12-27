@@ -91,7 +91,7 @@ pub(super) fn suggest_scope_list(
 ) -> Vec<IntelliSenseItem> {
     let q = raw_val.trim_start_matches('"').to_ascii_lowercase();
     if raw_val.contains('.') || raw_val.contains(':') || raw_val.chars().any(|c| c.is_ascii_digit()) {
-        let prog = suggest_refs(raw_val, replace_start, cursor, RefMode::Scope, None, provider, true, "");
+        let prog = suggest_refs(raw_val, replace_start, cursor, RefMode::Scope, None, provider, true, "", None);
         if !prog.is_empty() {
             return prog;
         }
@@ -213,7 +213,7 @@ pub(super) fn complete_query_mode(req: &IntelliSenseRequest) -> IntelliSenseResu
                 search_query: None,
             };
         }
-        let mut hits = suggest_refs(raw_ref, 1, cursor_u16, RefMode::Anchor, None, &req.provider, false, "");
+        let mut hits = suggest_refs(raw_ref, 1, cursor_u16, RefMode::Anchor, None, &req.provider, false, "", None);
         for h in &mut hits {
             h.label = format!("@{}", h.label);
         }

@@ -1051,6 +1051,51 @@ assert(
   "Selection Dock `-> ` suggests route.bible TSK cross-references for the selected verse",
 );
 
+// 15b. Full-Bible TSK xrefs + context-aware reranking outside showcase chapters (MAT.6.25-34 & 1PE.4.7-9)
+const mat625Src = [
+  "by human:dylan",
+  "",
+  '@1SA.18',
+  '  read 2026-12-23 [plan "Highview Read Every Day 2026"]',
+  "",
+  "@MAT.6.25-34",
+  "  mark gold",
+  "  xref -> ",
+].join("\n");
+const mat625Ac = completeScript(mat625Src, mat625Src.length, "BSB", demoStudyProvider);
+assert(
+  mat625Ac.length >= 4 &&
+    !mat625Ac.some((c) => c.label === "GEN.1.1" || c.label === "1SA.18" || c.label.startsWith("MAT.6.2") || c.label.startsWith("MAT.6.3")) &&
+    mat625Ac.some((c) => c.label.startsWith("LUK.12.") || c.label === "PHP.4.6" || c.label === "PSA.34.9-10"),
+  `MAT.6.25-34 xref -> must suggest full-Bible TSK parallels (never GEN.1.1 / read logs / self-scope), got: ${mat625Ac.map((c) => c.label).join(", ")}`,
+);
+
+const peDupSrc = "by human:dylan\n\n@1PE.4.7-9\n  xref -> COL.3.12-14, ";
+const peDupAc = completeScript(peDupSrc, peDupSrc.length, "BSB", demoStudyProvider);
+assert(
+  peDupAc.length >= 3 &&
+    !peDupAc.some((c) => c.label === "COL.3.14" || c.label === "COL.3.12-14") &&
+    peDupAc.some((c) => c.label === "PRO.10.12"),
+  `1PE.4.7-9 comma continuation must exclude overlapping COL.3.14 and surface PRO.10.12 (got: ${peDupAc.map((c) => c.label).join(", ")})`,
+);
+
+const backlinkSrc = [
+  "by human:dylan",
+  "",
+  "@PHP.4.6",
+  "  mark gold #anxiety",
+  "  xref -> MAT.6.25-34",
+  "",
+  "@MAT.6.25-34",
+  "  mark gold #anxiety",
+  "  xref -> ",
+].join("\n");
+const backlinkAc = completeScript(backlinkSrc, backlinkSrc.length, "BSB", demoStudyProvider);
+assert(
+  backlinkAc[0]?.label === "PHP.4.6" && backlinkAc[0]?.detail.includes("Backlink"),
+  `Unreciprocated backlink + shared #anxiety block PHP.4.6 must rerank to #1 (got: ${backlinkAc.slice(0, 3).map((c) => `${c.label} (${c.detail})`).join(" | ")})`,
+);
+
 const anchorPericopeAc = completeScript("by human:dylan\n@", "by human:dylan\n@".length, "BSB", demoStudyProvider, {
   currentChapter: "ROM.8",
 });

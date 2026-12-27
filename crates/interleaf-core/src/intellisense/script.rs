@@ -246,6 +246,7 @@ fn try_complete_open_wikilink(
     cursor_u16: usize,
     req: &IntelliSenseRequest,
     in_double_quote: bool,
+    xref_ctx: Option<&XrefContext<'_>>,
 ) -> Option<IntelliSenseResult> {
     let wl_pos = line_prefix.rfind("[[")?;
     let after_wl = &line_prefix[wl_pos + 2..];
@@ -263,6 +264,7 @@ fn try_complete_open_wikilink(
         &req.provider,
         false,
         line_suffix,
+        xref_ctx,
     );
     maybe_insert_wikilink_quote(
         &mut items,
@@ -310,6 +312,18 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
     let before_line = &source[..line_start_byte];
 
     let blk = scan_block_context(before_line);
+    let skip_line_idx = if req.source.is_none() || req.source.as_deref() == Some(req.text.as_str()) {
+        Some(before_line.bytes().filter(|&b| b == b'\n').count())
+    } else {
+        None
+    };
+    let active_xref_ctx = XrefContext {
+        anchor: blk.active_anchor.as_deref(),
+        doc_source: doc_for_collect,
+        line_prefix,
+        skip_line_idx,
+        manual: req.manual,
+    };
     // 0. Inside fenced draft blocks (::: ... :::), stay silent for general prose, markdown,
     //    or code so users can draft freely — except explicit `[[...` passage links, which
     //    trigger ref autocomplete & offline Scripture search (and are honored by `convert`).
@@ -321,6 +335,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             cursor_u16,
             req,
             false,
+            Some(&active_xref_ctx),
         ) {
             return res;
         }
@@ -400,6 +415,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 cursor_u16,
                 req,
                 false,
+                Some(&active_xref_ctx),
             ) {
                 return res;
             }
@@ -450,6 +466,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             cursor_u16,
             req,
             true,
+            Some(&active_xref_ctx),
         ) {
             return res;
         }
@@ -561,6 +578,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             cursor_u16,
             req,
             false,
+            Some(&active_xref_ctx),
         ) {
             return res;
         }
@@ -746,6 +764,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                             &req.provider,
                             false,
                             line_suffix,
+                            None,
                         ),
                         search_query: None,
                     };
@@ -833,6 +852,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             &req.provider,
             false,
             line_suffix,
+            None,
         );
         if !items.is_empty() || search_query.is_some() {
             // Avoid hijacking Enter on an already-complete `@BOOK.CH.V-V` range when manual is false and only exact echo matches
@@ -867,6 +887,14 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         };
         let q = after_arrow.trim_start();
         let rep_start = cursor_u16 - q.encode_utf16().count();
+        let chain_anchor = extract_chain_prev_anchor(line_prefix);
+        let xref_ctx = XrefContext {
+            anchor: chain_anchor.as_deref(),
+            doc_source: doc_for_collect,
+            line_prefix,
+            skip_line_idx,
+            manual: req.manual,
+        };
         let (mut items, search_query) = suggest_refs_or_search(
             q,
             rep_start,
@@ -876,6 +904,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             &req.provider,
             false,
             line_suffix,
+            Some(&xref_ctx),
         );
         if immediately_under_chain {
             for item in &mut items {
@@ -937,6 +966,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                     &req.provider,
                     false,
                     line_suffix,
+                    Some(&active_xref_ctx),
                 );
                 if !items.is_empty() || search_query.is_some() {
                     let label = if search_query.is_some() {
@@ -1037,9 +1067,15 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
                 let q = if ends_with_space { "" } else { partial_word };
                 let st = if ends_with_space { cursor_u16 } else { word_start_u16 };
                 let pad = if immediately_under_ref { "  " } else { "" };
-                let top_xref_hint = req.provider.xrefs.first().map(|x| {
-                    format!("directed cross-reference (e.g. {} · {})", x.ref_str, human_ref_label(&x.ref_str))
-                });
+                let top_xref_hint = top_reranked_xref_refs(
+                    blk.active_anchor.as_deref(),
+                    doc_for_collect,
+                    &req.provider,
+                    1,
+                )
+                .into_iter()
+                .next()
+                .map(|r| format!("directed cross-reference (e.g. {} · {})", r, human_ref_label(&r)));
                 let read_ins = format!("{}read {} ", pad, today);
                 let candidates: [(&str, String, String, bool); 5] = [
                     ("mark", format!("{}mark ", pad), "mark <style> [\"phrase\"] [#tag]".to_string(), true),

@@ -64,6 +64,14 @@ struct SuggestedXref: Sendable, Hashable, Identifiable {
     let ref: String
     let votes: Int?
     let source: String
+    let verseHits: Int
+
+    init(ref: String, votes: Int?, source: String, verseHits: Int = 1) {
+        self.ref = ref
+        self.votes = votes
+        self.source = source
+        self.verseHits = verseHits
+    }
 }
 
 struct ChapterNoteStarter: Sendable, Hashable, Identifiable {
@@ -241,27 +249,127 @@ final class BibleCorpus {
 
     func suggestXrefs(for ref: String) -> [SuggestedXref] {
         guard let parsed = BibleCanon.parseRef(ref) else { return [] }
+        func appendChapterFallbacks(_ chapKey: String, into out: inout [SuggestedXref], seen: inout Set<String>, covered: Set<String> = []) {
+            if let echo = chapterComplements[chapKey], !seen.contains(echo), !covered.contains(echo), out.count < 16 {
+                seen.insert(echo)
+                out.append(SuggestedXref(ref: echo, votes: nil, source: "OT/NT echo"))
+            }
+            for ct in chapterCrossTestament[chapKey] ?? [] {
+                if out.count >= 16 { break }
+                if seen.contains(ct) || covered.contains(ct) { continue }
+                seen.insert(ct)
+                out.append(SuggestedXref(ref: ct, votes: nil, source: "Cross-testament"))
+            }
+        }
+
         if let ch = parsed.chapter, parsed.verseStart == nil {
             let chapKey = "\(parsed.book).\(ch)"
-            if let echo = chapterComplements[chapKey] {
-                return [SuggestedXref(ref: echo, votes: nil, source: "OT/NT echo")]
+            var out: [SuggestedXref] = []
+            var seen: Set<String> = []
+            appendChapterFallbacks(chapKey, into: &out, seen: &seen)
+            if let kv = chapterKeyVerses[chapKey], let rows = suggestedXrefsByRef[kv] {
+                for (to, votes) in rows {
+                    if seen.contains(to) { continue }
+                    seen.insert(to)
+                    out.append(SuggestedXref(ref: to, votes: votes, source: "TSK"))
+                    if out.count >= 16 { break }
+                }
             }
-            return []
+            return out
         }
-        if let direct = suggestedXrefsByRef[parsed.canonical] {
-            return direct.prefix(6).map { SuggestedXref(ref: $0.0, votes: $0.1, source: "TSK") }
-        }
+
         let expanded = BibleCanon.expandRefToVerses(parsed.canonical)
         let covered = Set(expanded)
-        var scores: [String: Int] = [:]
-        for vr in expanded.prefix(8) {
-            for (to, votes) in suggestedXrefsByRef[vr] ?? [] where !covered.contains(to) {
-                scores[to] = max(scores[to] ?? 0, votes)
+        var out: [SuggestedXref] = []
+        var seen: Set<String> = []
+
+        if expanded.count <= 1, let direct = suggestedXrefsByRef[parsed.canonical], !direct.isEmpty {
+            for (to, votes) in direct where !covered.contains(to) && !seen.contains(to) {
+                seen.insert(to)
+                out.append(SuggestedXref(ref: to, votes: votes, source: "TSK"))
+            }
+        } else {
+            var stats: [String: (votes: Int, hits: Int)] = [:]
+            for vr in expanded.prefix(16) {
+                for (to, votes) in suggestedXrefsByRef[vr] ?? [] where !covered.contains(to) {
+                    if let prev = stats[to] {
+                        stats[to] = (max(prev.votes, votes), prev.hits + 1)
+                    } else {
+                        stats[to] = (votes, 1)
+                    }
+                }
+            }
+            let sorted = stats.sorted { lhs, rhs in
+                let ls = lhs.value.hits * 120 + lhs.value.votes
+                let rs = rhs.value.hits * 120 + rhs.value.votes
+                return ls != rs ? ls > rs : lhs.key < rhs.key
+            }
+            for (to, st) in sorted.prefix(16) {
+                seen.insert(to)
+                out.append(SuggestedXref(ref: to, votes: st.votes, source: "TSK", verseHits: st.hits))
             }
         }
-        return scores.sorted { $0.value > $1.value }.prefix(6).map {
-            SuggestedXref(ref: $0.key, votes: $0.value, source: "TSK")
+
+        if let ch = parsed.chapter, out.count < 6 {
+            appendChapterFallbacks("\(parsed.book).\(ch)", into: &out, seen: &seen, covered: covered)
         }
+        return out
+    }
+
+    /// Packs contextual TSK/echo xrefs and BSB/KJV snippets for single-source Rust `interleaf_complete_leaf`.
+    func xrefIntelliSensePayload(
+        anchorRef: String?,
+        translation: BibleTranslation,
+        docSource: String? = nil,
+        existingVerseTexts: [String: String] = [:]
+    ) -> (xrefs: [[String: Any]], verseTexts: [String: String], firstVerseText: String?) {
+        var verseTexts = existingVerseTexts
+        var firstVerseText: String?
+        if let anchorRef {
+            for vr in InterleafFFI.expandRef(anchorRef).prefix(6) {
+                if let txt = verse(vr)?.text(for: translation) {
+                    if firstVerseText == nil { firstVerseText = txt }
+                    verseTexts[vr] = txt
+                }
+            }
+        }
+
+        var xrefsPayload: [[String: Any]] = []
+        if let anchorRef {
+            for sug in suggestXrefs(for: anchorRef).prefix(16) {
+                let firstV = sug.ref.split(separator: "-").first.map(String.init) ?? sug.ref
+                if let txt = verse(firstV)?.text(for: translation) {
+                    verseTexts[firstV] = txt
+                }
+                var row: [String: Any] = [
+                    "ref": sug.ref,
+                    "source": sug.source,
+                ]
+                if let v = sug.votes {
+                    row["votes"] = v
+                }
+                if sug.verseHits > 1 {
+                    row["verseHits"] = sug.verseHits
+                }
+                xrefsPayload.append(row)
+            }
+        }
+
+        if anchorRef != nil, let docSource, docSource.contains("@") {
+            var hydrated = 0
+            for line in docSource.split(separator: "\n", omittingEmptySubsequences: true) {
+                guard line.first == "@" else { continue }
+                let raw = String(line.dropFirst()).split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
+                guard let parsed = InterleafFFI.parseRef(raw), let ch = parsed.chapter else { continue }
+                let firstV = parsed.verseStart.map { "\(parsed.book).\(ch).\($0)" } ?? "\(parsed.book).\(ch).1"
+                if verseTexts[firstV] == nil, let txt = verse(firstV)?.text(for: translation) {
+                    verseTexts[firstV] = txt
+                    hydrated += 1
+                    if hydrated >= 16 { break }
+                }
+            }
+        }
+        return (xrefsPayload, verseTexts, firstVerseText)
     }
 
     private struct IndexedStrongs {
@@ -534,6 +642,7 @@ final class BibleCorpus {
                     // Pre-sync the 31k-verse corpus into Rust FFI off-main so the first Omnibox query
                     // or rule evaluation never stalls @MainActor.
                     InterleafFFI.ensureCorpusSynced(payload.verses)
+                    let needsXrefPackRefresh = payload.suggestedXrefsByRef.count < 5_000
                     await MainActor.run {
                         self.applyPayload(payload)
                         self.isBsbLoaded = true
@@ -543,6 +652,15 @@ final class BibleCorpus {
                         self.fullLoadError = nil
                         self.revision += 1
                         self.prewarmCachedSearchPackIfAvailable()
+                    }
+                    // Silently upgrade older cached packs that only had the 847-verse showcase xref slice
+                    if needsXrefPackRefresh,
+                       let refreshed = await Self.downloadAndDecodeFullPack(saveTo: cacheURL),
+                       refreshed.suggestedXrefsByRef.count >= 5_000 {
+                        await MainActor.run {
+                            self.applyPayload(refreshed)
+                            self.revision += 1
+                        }
                     }
                     return
                 }

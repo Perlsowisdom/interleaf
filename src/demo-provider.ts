@@ -199,6 +199,10 @@ let fullPackPromise: Promise<boolean> | null = null;
 let suggestionsPromise: Promise<boolean> | null = null;
 
 let rbBundle: RouteBibleSuggestionBundle | null = null;
+let lazyIlpackXrefsResolver:
+  | ((ref: string) => ReadonlyArray<readonly [string, number]> | undefined)
+  | null = null;
+let diskFullXrefs: Record<string, ReadonlyArray<readonly [string, number]>> | null = null;
 let rbEntities: SuggestedEntity[] = [];
 let rbReadingPlans: string[] = [];
 let rbCanonicalTopics: string[] = [];
@@ -311,6 +315,31 @@ export async function hydrateDemoProviderFromDisk(): Promise<void> {
   if (fsMod.existsSync(rbUrl)) {
     hydrateRbBundle(JSON.parse(fsMod.readFileSync(rbUrl, "utf8")) as RouteBibleSuggestionBundle);
   }
+  const tskUrl = new URL(`${dataPrefix}xrefs-tsk.tsv.gz`, import.meta.url);
+  if (fsMod.existsSync(tskUrl)) {
+    const zlibSpec = "node:" + "zlib";
+    const [fsRaw, zlibMod] = await Promise.all([
+      import(/* @vite-ignore */ fsSpec) as Promise<{ readFileSync: (p: URL) => Uint8Array }>,
+      import(/* @vite-ignore */ zlibSpec) as Promise<{ gunzipSync: (buf: Uint8Array) => Uint8Array }>,
+    ]);
+    const text = new TextDecoder("utf-8").decode(zlibMod.gunzipSync(fsRaw.readFileSync(tskUrl)));
+    const fullMap: Record<string, ReadonlyArray<readonly [string, number]>> = {};
+    for (const line of text.split("\n")) {
+      const tab = line.indexOf("\t");
+      if (tab <= 0) continue;
+      const fromRef = line.slice(0, tab);
+      const rest = line.slice(tab + 1).trim();
+      if (!rest) continue;
+      const rows: Array<readonly [string, number]> = [];
+      for (const part of rest.split(",")) {
+        const col = part.lastIndexOf(":");
+        if (col <= 0) continue;
+        rows.push([part.slice(0, col), Number(part.slice(col + 1)) || 0]);
+      }
+      if (rows.length > 0) fullMap[fromRef] = rows;
+    }
+    diskFullXrefs = fullMap;
+  }
   const lexUrl = new URL(`${dataPrefix}strongs-lexicon.json`, import.meta.url);
   if (fsMod.existsSync(lexUrl)) {
     const lexBundle = JSON.parse(fsMod.readFileSync(lexUrl, "utf8")) as StrongsLexiconBundle;
@@ -401,6 +430,12 @@ function hydrateFromIlpack(pack: DecodedIlpack): void {
   } else {
     hydrateStrongsVerses(pack.strongsWords);
   }
+  if (pack.resolveXrefs) {
+    lazyIlpackXrefsResolver = pack.resolveXrefs;
+  } else if (Object.keys(pack.xrefs).length > 0) {
+    const eagerXrefs = pack.xrefs;
+    lazyIlpackXrefsResolver = (ref) => eagerXrefs[ref];
+  }
   if (!rbBundle) {
     // Provide xrefs, OT/NT echoes, cross-testament echoes, and key verses immediately from ILPK;
     // keep `suggestionsLoaded = false` so `loadRouteBibleSuggestions()` still fills topics/entities/sections.
@@ -441,7 +476,7 @@ function loadFullCorpusPack(): Promise<boolean> {
     .then((r) => (r.ok ? r.arrayBuffer() : null))
     .then((buf) => {
       if (!buf) return false;
-      hydrateFromIlpack(decodeIlpackRaw(new Uint8Array(buf), { lazyStrongsWords: true }));
+      hydrateFromIlpack(decodeIlpackRaw(new Uint8Array(buf), { lazyStrongsWords: true, lazyXrefs: true }));
       return true;
     })
     .catch(() => {
@@ -625,8 +660,33 @@ export function loadRouteBibleSuggestions(): Promise<boolean> {
   return suggestionsPromise;
 }
 
+function lookupVerseXrefs(ref: string): ReadonlyArray<readonly [string, number]> | undefined {
+  return lazyIlpackXrefsResolver?.(ref) ?? diskFullXrefs?.[ref] ?? rbBundle?.xrefs[ref];
+}
+
+function appendChapterEchoFallbacks(
+  chapKey: string,
+  out: SuggestedXref[],
+  seen: Set<string>,
+  coveredSet?: ReadonlySet<string>,
+  maxTotal = 16,
+): void {
+  if (!rbBundle) return;
+  const echo = rbBundle.complements[chapKey];
+  if (echo && !seen.has(echo) && !coveredSet?.has(echo) && out.length < maxTotal) {
+    seen.add(echo);
+    out.push({ ref: echo, source: "OT/NT echo" });
+  }
+  for (const ct of rbBundle.crossTestament?.[chapKey] ?? []) {
+    if (out.length >= maxTotal) break;
+    if (seen.has(ct) || coveredSet?.has(ct)) continue;
+    seen.add(ct);
+    out.push({ ref: ct, source: "Cross-testament" });
+  }
+}
+
 function suggestXrefsForRef(ref: string): readonly SuggestedXref[] {
-  if (!rbBundle) return [];
+  if (!rbBundle && !lazyIlpackXrefsResolver && !diskFullXrefs) return [];
   const parsed = parseRef(ref);
   if (!parsed) return [];
 
@@ -634,42 +694,60 @@ function suggestXrefsForRef(ref: string): readonly SuggestedXref[] {
     const chapKey = `${parsed.book}.${parsed.chapter}`;
     const out: SuggestedXref[] = [];
     const seen = new Set<string>();
-    const echo = rbBundle.complements[chapKey];
-    if (echo) {
-      seen.add(echo);
-      out.push({ ref: echo, source: "OT/NT echo" });
-    }
-    const keyV = rbBundle.keyVerses[chapKey];
-    if (keyV && rbBundle.xrefs[keyV]) {
-      for (const [to, votes] of rbBundle.xrefs[keyV]) {
+    appendChapterEchoFallbacks(chapKey, out, seen, undefined, 16);
+    const keyV = rbBundle?.keyVerses[chapKey];
+    const keyRows = keyV ? lookupVerseXrefs(keyV) : undefined;
+    if (keyRows) {
+      for (const [to, votes] of keyRows) {
         if (seen.has(to)) continue;
         seen.add(to);
-        out.push({ ref: to, votes, source: "TSK" });
-        if (out.length >= 8) break;
+        out.push({ ref: to, votes, source: "TSK", verseHits: 1 });
+        if (out.length >= 16) break;
       }
     }
     return out;
   }
 
-  const direct = rbBundle.xrefs[parsed.canonical];
-  if (direct) {
-    return direct.map(([to, votes]) => ({ ref: to, votes, source: "TSK" }));
-  }
   const covered = expandRefToVerses(parsed.canonical);
   const coveredSet = new Set(covered);
-  const scoreByTarget = new Map<string, number>();
-  for (const vr of covered.slice(0, 12)) {
-    const rows = rbBundle.xrefs[vr];
-    if (!rows) continue;
-    for (const [to, votes] of rows) {
-      if (coveredSet.has(to)) continue;
-      scoreByTarget.set(to, Math.max(scoreByTarget.get(to) ?? 0, votes));
+  const direct = covered.length <= 1 ? lookupVerseXrefs(parsed.canonical) : undefined;
+  const out: SuggestedXref[] = [];
+  const seen = new Set<string>();
+
+  if (direct && direct.length > 0) {
+    for (const [to, votes] of direct) {
+      if (coveredSet.has(to) || seen.has(to)) continue;
+      seen.add(to);
+      out.push({ ref: to, votes, source: "TSK", verseHits: 1 });
+    }
+  } else {
+    const scoreByTarget = new Map<string, { votes: number; hits: number }>();
+    for (const vr of covered.slice(0, 16)) {
+      const rows = lookupVerseXrefs(vr);
+      if (!rows) continue;
+      for (const [to, votes] of rows) {
+        if (coveredSet.has(to)) continue;
+        const prev = scoreByTarget.get(to);
+        if (prev) {
+          prev.votes = Math.max(prev.votes, votes);
+          prev.hits += 1;
+        } else {
+          scoreByTarget.set(to, { votes, hits: 1 });
+        }
+      }
+    }
+    for (const [to, stats] of Array.from(scoreByTarget.entries())
+      .sort((a, b) => b[1].hits * 120 + b[1].votes - (a[1].hits * 120 + a[1].votes) || a[0].localeCompare(b[0]))
+      .slice(0, 16)) {
+      seen.add(to);
+      out.push({ ref: to, votes: stats.votes, source: "TSK", verseHits: stats.hits });
     }
   }
-  return Array.from(scoreByTarget.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 8)
-    .map(([to, votes]) => ({ ref: to, votes, source: "TSK" }));
+
+  if (parsed.chapter !== null && out.length < 6) {
+    appendChapterEchoFallbacks(`${parsed.book}.${parsed.chapter}`, out, seen, coveredSet, 16);
+  }
+  return out;
 }
 
 function suggestTopicsForRef(ref: string): readonly string[] {

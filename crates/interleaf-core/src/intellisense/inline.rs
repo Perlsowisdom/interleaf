@@ -38,9 +38,9 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
                     (6..=36).contains(&n)
                 })
         });
-        let xref_preview = if !req.provider.xrefs.is_empty() {
-            let top: Vec<&str> = req.provider.xrefs.iter().take(2).map(|x| x.ref_str.as_str()).collect();
-            format!("Link cross-ref (e.g. {})", top.join(", "))
+        let top_xrefs = top_reranked_xref_refs(Some(verse_ref), doc_source, &req.provider, 2);
+        let xref_preview = if !top_xrefs.is_empty() {
+            format!("Link cross-ref (e.g. {})", top_xrefs.join(", "))
         } else {
             "Link a cross-reference with passage autocomplete".to_string()
         };
@@ -164,6 +164,13 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
         if !after_wl.contains("]]") {
             let wl_start_u16 = byte_to_utf16(before, wl_pos);
             let rep_start = byte_to_utf16(before, wl_pos + 2);
+            let xref_ctx = XrefContext {
+                anchor: Some(verse_ref),
+                doc_source,
+                line_prefix: before,
+                skip_line_idx: None,
+                manual: req.manual,
+            };
             let (mut items, search_query) = suggest_refs_or_search(
                 after_wl,
                 rep_start,
@@ -173,6 +180,7 @@ pub(super) fn complete_inline_mode(req: &IntelliSenseRequest) -> IntelliSenseRes
                 &req.provider,
                 false,
                 suffix,
+                Some(&xref_ctx),
             );
             maybe_insert_wikilink_quote(
                 &mut items,

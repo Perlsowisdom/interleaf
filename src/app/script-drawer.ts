@@ -766,7 +766,7 @@ function buildScriptCompleteContext(
   primaryEnabled = true,
 ): ScriptCompleteContext {
   const ws = getDerivedWorkspace(source, layers, translation, primaryEnabled, [currentChapter]);
-  return { currentChapter, tags: ws.allTags, plans: ws.allPlans, activeActor };
+  return { currentChapter, tags: ws.allTags, plans: ws.allPlans, activeActor, source };
 }
 
 export function computeEditorIntelliSense(

@@ -17,6 +17,7 @@ for the native iOS app from the git-tracked datasets in src/data/:
 
 Every build runs a full decode round-trip assertion to guarantee zero data loss.
 """
+import gzip
 import json
 import lzma
 import os
@@ -28,6 +29,7 @@ CORPUS_JSON = os.path.join(ROOT, "src/data/corpus.json")
 SEED_JSON = os.path.join(ROOT, "src/data/corpus-seed.json")
 STRONGS_JSON = os.path.join(ROOT, "src/data/strongs-align.json")
 RB_JSON = os.path.join(ROOT, "src/data/route-bible-suggestions.json")
+XREFS_TSK_GZ = os.path.join(ROOT, "src/data/xrefs-tsk.tsv.gz")
 
 OUT_SEED = os.path.join(ROOT, "ios/Interleaf/Resources/seed.ilpack")
 OUT_FULL = os.path.join(ROOT, "public/data/corpus.ilpack")
@@ -614,6 +616,29 @@ def main() -> int:
     ]
     full_lex_by_code = {row[0]: row for row in full_lexicon}
 
+    # Load full-Bible TSK xrefs (all ~29k verses) for the full pack while keeping seed.ilpack compact
+    full_xrefs = dict(rb.get("xrefs", {}))
+    if os.path.exists(XREFS_TSK_GZ):
+        with gzip.open(XREFS_TSK_GZ, "rt", encoding="utf-8") as xf:
+            for line in xf:
+                line = line.strip()
+                if not line:
+                    continue
+                parts = line.split("\t", 1)
+                if len(parts) != 2:
+                    continue
+                ref, targets_raw = parts
+                rows = []
+                for item in targets_raw.split(","):
+                    if ":" not in item:
+                        continue
+                    to_ref, votes_s = item.rsplit(":", 1)
+                    rows.append([to_ref, int(votes_s)])
+                if rows:
+                    full_xrefs[ref] = rows
+    full_rb = dict(rb)
+    full_rb["xrefs"] = full_xrefs
+
     # --- Build FULL pack (100% lossless) ---
     full_bytes = encode_pack(
         is_full=True,
@@ -622,7 +647,7 @@ def main() -> int:
         curated_layouts=full_layouts,
         chapter_headings=full_headings,
         lexicon=full_lexicon,
-        rb=rb,
+        rb=full_rb,
     )
     decoded_full = decode_pack(full_bytes)
     assert decoded_full["is_full"] is True
@@ -637,7 +662,10 @@ def main() -> int:
     assert decoded_full["complements"] == rb["complements"]
     assert decoded_full["crossTestament"] == rb["crossTestament"]
     assert decoded_full["keyVerses"] == rb["keyVerses"]
-    assert len(decoded_full["xrefs"]) == len(rb["xrefs"])
+    assert len(decoded_full["xrefs"]) == len(full_xrefs)
+    if os.path.exists(XREFS_TSK_GZ):
+        assert len(decoded_full["xrefs"]) > 25_000, f"expected full-Bible xrefs, got {len(decoded_full['xrefs'])}"
+        assert any(r[0] == "PHP.4.6" for r in decoded_full["xrefs"].get("MAT.6.25", [])), "MAT.6.25 -> PHP.4.6 missing"
 
     os.makedirs(os.path.dirname(OUT_FULL), exist_ok=True)
     with open(OUT_FULL, "wb") as f:
@@ -690,7 +718,8 @@ def main() -> int:
     )
     print(
         f"Built corpus.ilpack ({len(full_bytes):,} bytes, {len(full_verses):,} verses, "
-        f"{len(full_lexicon):,} lexicon, {sum(len(v) for v in full_words.values()):,} alignments)"
+        f"{len(full_lexicon):,} lexicon, {sum(len(v) for v in full_words.values()):,} alignments, "
+        f"{len(full_xrefs):,} verse xrefs)"
     )
     return 0
 

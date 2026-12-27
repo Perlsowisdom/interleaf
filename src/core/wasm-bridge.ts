@@ -448,7 +448,12 @@ export interface IntelliSenseProviderPayload {
   readonly loadedChapters?: readonly string[];
   readonly sections?: readonly { readonly ref: string; readonly title: string }[];
   readonly keyVerses?: Readonly<Record<string, string>>;
-  readonly xrefs?: readonly { readonly ref: string; readonly votes?: number; readonly source?: string }[];
+  readonly xrefs?: readonly {
+    readonly ref: string;
+    readonly votes?: number;
+    readonly source?: string;
+    readonly verseHits?: number;
+  }[];
   readonly topics?: readonly string[];
   readonly canonicalTopics?: readonly string[];
   readonly strongs?: readonly {
