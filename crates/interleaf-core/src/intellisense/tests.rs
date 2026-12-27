@@ -1296,3 +1296,112 @@ fn passage_slots_fall_back_to_scripture_search_and_format_hits() {
     assert!(filled_json.contains("\"label\":\"PSA.23.4\""), "got {filled_json}");
     assert!(filled_json.contains("\"insertText\":\"PSA.23.4]] \""), "got {filled_json}");
 }
+
+#[test]
+fn unquoted_wikilink_triggers_scripture_search_at_col0_under_ref_and_in_drafts() {
+    let apply = |src: &str, item: &IntelliSenseItem| -> (String, usize) {
+        let u16s: Vec<u16> = src.encode_utf16().collect();
+        let mut out = String::from_utf16(&u16s[..item.replace_start]).unwrap();
+        out.push_str(&item.insert_text);
+        out.push_str(&String::from_utf16(&u16s[item.replace_end..]).unwrap());
+        (out, item.caret_offset)
+    };
+    let sample_hits = vec![ProviderSearchHit {
+        ref_str: "JAS.1.3".into(),
+        text: "because you know that the testing of your faith develops perseverance.".into(),
+    }];
+
+    // 1. Column-0 `[[testing ` right after a closed `:::` draft block must trigger
+    //    inline Scripture search rather than being hijacked as `[...]` metadata.
+    let after_draft = "::: 1 sam 18-21\nSaul envied David.\n:::\n\n[[testing ";
+    let res_col0 = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: after_draft.into(),
+        cursor_utf16: after_draft.encode_utf16().count(),
+        provider: IntelliSenseProvider {
+            search_hits: sample_hits.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert_eq!(res_col0.context, "wikilink");
+    assert_eq!(res_col0.label, "Search passage [[…]]");
+    assert_eq!(res_col0.search_query.as_deref(), Some("testing"));
+    assert_eq!(res_col0.items.len(), 1);
+    let (applied_col0, _) = apply(after_draft, &res_col0.items[0]);
+    assert_eq!(applied_col0, "::: 1 sam 18-21\nSaul envied David.\n:::\n\n[[JAS.1.3]] ");
+
+    // 2. Inside an open `:::` draft block, explicit `[[` triggers wikilink search without
+    //    auto-indenting draft lines (even if the line starts with a `.leaf` keyword like `note`),
+    //    while single `[` and normal prose stay 100% silent.
+    let in_draft_wl = "::: 1 sam 18-21\nnote on [[testing";
+    let res_draft = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: in_draft_wl.into(),
+        cursor_utf16: in_draft_wl.encode_utf16().count(),
+        provider: IntelliSenseProvider {
+            search_hits: sample_hits.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert_eq!(res_draft.context, "wikilink");
+    assert_eq!(res_draft.search_query.as_deref(), Some("testing"));
+    let (applied_draft, _) = apply(in_draft_wl, &res_draft.items[0]);
+    assert_eq!(applied_draft, "::: 1 sam 18-21\nnote on [[JAS.1.3]] ");
+
+    let in_draft_single_bracket = "::: 1 sam 18-21\nSee [link](https://example.com) and [date ";
+    let res_draft_silent = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: in_draft_single_bracket.into(),
+        cursor_utf16: in_draft_single_bracket.encode_utf16().count(),
+        manual: true,
+        ..Default::default()
+    });
+    assert!(res_draft_silent.items.is_empty(), "single [ inside ::: must remain silent");
+    assert_eq!(res_draft_silent.search_query, None);
+
+    // 3. Unquoted `[[` directly under `@REF` or after closed `[metadata]` triggers wikilink search,
+    //    while `[date ` after a closed `[[REF]]` still triggers metadata completion.
+    let under_ref = "@ROM.8.1\n  [[testing";
+    let res_under = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: under_ref.into(),
+        cursor_utf16: under_ref.encode_utf16().count(),
+        provider: IntelliSenseProvider {
+            search_hits: sample_hits.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert_eq!(res_under.context, "wikilink");
+    assert_eq!(res_under.search_query.as_deref(), Some("testing"));
+    let (applied_under, _) = apply(under_ref, &res_under.items[0]);
+    assert_eq!(applied_under, "@ROM.8.1\n  [[JAS.1.3]] ");
+
+    let after_meta = "@ROM.8.1\n  mark gold [date 2026-12-26] [[testing";
+    let res_after_meta = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: after_meta.into(),
+        cursor_utf16: after_meta.encode_utf16().count(),
+        provider: IntelliSenseProvider {
+            search_hits: sample_hits,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert_eq!(res_after_meta.context, "wikilink");
+    assert_eq!(res_after_meta.search_query.as_deref(), Some("testing"));
+
+    let meta_after_wl = "@ROM.8.1\n  note: see [[ROM.8.28]] [date ";
+    let res_meta = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: meta_after_wl.into(),
+        cursor_utf16: meta_after_wl.encode_utf16().count(),
+        today_iso: "2026-12-26".into(),
+        ..Default::default()
+    });
+    assert_eq!(res_meta.context, "metadata");
+    assert_eq!(res_meta.label, "Metadata [date]");
+    assert!(res_meta.items.iter().any(|i| i.label == "2026-12-26"));
+}

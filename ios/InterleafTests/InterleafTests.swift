@@ -3937,6 +3937,32 @@ by human:dylan
         XCTAssertEqual(wlFilled.items.first?.insertText, "PSA.23.4]] ")
         XCTAssertTrue(wlFilled.items.first?.detail.contains("Even though I walk") == true)
 
+        // 1b. Unquoted `[[...` at column 0 right after a closed `:::` draft block and inside
+        //     an open `:::` draft block both trigger Scripture search (never `[...]` metadata).
+        let col0WlSrc = ":::\nSaul envied David.\n:::\n\n[[valley of the shadow "
+        let col0Wl = InterleafFFI.completeLeaf(
+            mode: "script",
+            text: col0WlSrc,
+            cursor: col0WlSrc.utf16.count,
+            manual: false,
+            provider: ["searchHits": hits]
+        )
+        XCTAssertEqual(col0Wl.context, "wikilink")
+        XCTAssertEqual(col0Wl.searchQuery, "valley of the shadow")
+        XCTAssertEqual(col0Wl.items.first?.label, "PSA.23.4")
+
+        let draftWlSrc = ":::\nRemember [[valley of the shadow"
+        let draftWl = InterleafFFI.completeLeaf(
+            mode: "script",
+            text: draftWlSrc,
+            cursor: draftWlSrc.utf16.count,
+            manual: false,
+            provider: ["searchHits": hits]
+        )
+        XCTAssertEqual(draftWl.context, "wikilink")
+        XCTAssertEqual(draftWl.searchQuery, "valley of the shadow")
+        XCTAssertEqual(draftWl.items.first?.label, "PSA.23.4")
+
         let xrefSrc = "@ROM.8.28\n  xref -> even though I walk through the valley"
         let xrefFilled = InterleafFFI.completeLeaf(
             mode: "script",

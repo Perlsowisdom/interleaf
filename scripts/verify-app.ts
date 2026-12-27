@@ -4811,6 +4811,41 @@ date 2026-12-18
     `Accepting [[... search inserts single-source [[ROM.8.1]] with no duplicate xref (got: ${noteAccepted.source})`,
   );
 
+  // Column-0 `[[...` right after a closed `:::` draft block and inside an open `:::` draft block
+  // must both open Raw Scripture search instead of `[...]` metadata completion.
+  const col0AfterDraftSrc = "v11n eng\nby human:dylan\n\n:::\nSaul envied David.\n:::\n\n[[no condemnation ";
+  const col0AfterDraftStep = step(rawBase, {
+    _tag: "EditorInput",
+    value: col0AfterDraftSrc,
+    cursor: col0AfterDraftSrc.length,
+  });
+  const col0AfterDraftJson = JSON.stringify(App.view(col0AfterDraftStep.model, {}));
+  assert(
+    col0AfterDraftStep.model.editorCompleteOpen &&
+      col0AfterDraftJson.includes("Search passage") &&
+      col0AfterDraftJson.includes("Romans 8:1") &&
+      !col0AfterDraftJson.includes("Add metadata field"),
+    "Column-0 [[... after ::: must trigger Raw Scripture search instead of Metadata [...]",
+  );
+  const col0Accepted = step(col0AfterDraftStep.model, { _tag: "EditorCompleteAccept", index: 0 }).model;
+  assert(
+    col0Accepted.source.endsWith("\n\n[[ROM.8.1]] "),
+    `Accepting col-0 [[... search inserts [[ROM.8.1]] cleanly (got: ${col0Accepted.source})`,
+  );
+
+  const insideDraftWlSrc = "v11n eng\nby human:dylan\n\n:::\nRemember [[no condemnation";
+  const insideDraftWlStep = step(rawBase, {
+    _tag: "EditorInput",
+    value: insideDraftWlSrc,
+    cursor: insideDraftWlSrc.length,
+  });
+  const insideDraftAccepted = step(insideDraftWlStep.model, { _tag: "EditorCompleteAccept", index: 0 }).model;
+  assert(
+    insideDraftWlStep.model.editorCompleteOpen &&
+      insideDraftAccepted.source.includes("Remember [[ROM.8.1]] "),
+    `Typing [[... inside ::: draft block triggers Raw Scripture search (got: ${insideDraftAccepted.source})`,
+  );
+
   const xrefSearchSrc = "v11n eng\nby human:dylan\n\n@ROM.8.28\n  xref -> no condemnation for those";
   const xrefSearchStep = step(rawBase, {
     _tag: "EditorInput",

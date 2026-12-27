@@ -1558,8 +1558,13 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           }),
         ]
       : [];
-    if (searchQuery && !isSearchPackLoaded()) {
-      extraCmds.push(LoadSearchPack.make().pipe(Command.map(() => Msg.DataHydrated())));
+    if (searchQuery) {
+      if (!tools) {
+        extraCmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+      }
+      if (!isSearchPackLoaded()) {
+        extraCmds.push(LoadSearchPack.make().pipe(Command.map(() => Msg.DataHydrated())));
+      }
     }
     return $.evolve({
       ...targetPatch,
@@ -1703,9 +1708,16 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       editorCompleteManual: hasResults,
       editorCompleteIndex: 0,
     });
-    return searchQuery && !isSearchPackLoaded()
-      ? step.run(LoadSearchPack.make().pipe(Command.map(() => Msg.DataHydrated())))
-      : step;
+    const triggerCmds: AppCmd[] = [];
+    if (searchQuery) {
+      if (!tools) {
+        triggerCmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+      }
+      if (!isSearchPackLoaded()) {
+        triggerCmds.push(LoadSearchPack.make().pipe(Command.map(() => Msg.DataHydrated())));
+      }
+    }
+    return triggerCmds.length > 0 ? step.run(...triggerCmds) : step;
   },
   EditorCompleteMove: ($, { delta }) => {
     const tools = getStudyTools();

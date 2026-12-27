@@ -87,7 +87,7 @@ pub(super) fn auto_indent_script_result(
     trimmed: &str,
     blk: &BlockContext,
 ) -> IntelliSenseResult {
-    if current_indent > 0 || res.items.is_empty() {
+    if current_indent > 0 || res.items.is_empty() || blk.draft_fence.is_some() {
         return res;
     }
 
@@ -236,6 +236,59 @@ fn immediate_prev_trimmed(before_line: &str) -> &str {
     without_cr[prev_start..].trim()
 }
 
+/// Completes an unclosed inline `[[...` passage link (progressive BCV refs, quote
+/// expansion, or offline `urim-search` fallback) whenever the cursor sits after `[[`
+/// with no closing `]]` between `[[` and the cursor.
+fn try_complete_open_wikilink(
+    line_prefix: &str,
+    line_suffix: &str,
+    line_start_u16: usize,
+    cursor_u16: usize,
+    req: &IntelliSenseRequest,
+    in_double_quote: bool,
+) -> Option<IntelliSenseResult> {
+    let wl_pos = line_prefix.rfind("[[")?;
+    let after_wl = &line_prefix[wl_pos + 2..];
+    if after_wl.contains("]]") {
+        return None;
+    }
+    let wl_start_u16 = line_start_u16 + byte_to_utf16(line_prefix, wl_pos);
+    let rep_start = line_start_u16 + byte_to_utf16(line_prefix, wl_pos + 2);
+    let (mut items, search_query) = suggest_refs_or_search(
+        after_wl,
+        rep_start,
+        cursor_u16,
+        RefMode::Wikilink,
+        req.current_chapter.as_deref(),
+        &req.provider,
+        false,
+        line_suffix,
+    );
+    maybe_insert_wikilink_quote(
+        &mut items,
+        after_wl,
+        wl_start_u16,
+        cursor_u16,
+        line_suffix,
+        &req.provider,
+        in_double_quote,
+    );
+    if req.manual && items.len() < 8 {
+        items.push(close_wikilink_item(cursor_u16, line_suffix));
+    }
+    let label = if search_query.is_some() {
+        "Search passage [[…]]"
+    } else {
+        "Inline link [[…]]"
+    };
+    Some(IntelliSenseResult {
+        context: "wikilink",
+        label: label.to_string(),
+        items,
+        search_query,
+    })
+}
+
 pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
     let source = &req.text;
     let doc_for_collect = req.source.as_deref().unwrap_or(source.as_str());
@@ -257,11 +310,23 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
     let before_line = &source[..line_start_byte];
 
     let blk = scan_block_context(before_line);
-    // 0. Completely silent inside fenced draft blocks (::: ... :::) so users can write
-    //    arbitrary rough notes, markdown, or code with zero autocomplete interference.
-    if blk.draft_fence.is_some()
-        || (blk.open_note_indent.is_none() && crate::parser::draft_fence_open(line_prefix).is_some())
-    {
+    // 0. Inside fenced draft blocks (::: ... :::), stay silent for general prose, markdown,
+    //    or code so users can draft freely — except explicit `[[...` passage links, which
+    //    trigger ref autocomplete & offline Scripture search (and are honored by `convert`).
+    if blk.draft_fence.is_some() {
+        if let Some(res) = try_complete_open_wikilink(
+            line_prefix,
+            line_suffix,
+            line_start_u16,
+            cursor_u16,
+            req,
+            false,
+        ) {
+            return res;
+        }
+        return IntelliSenseResult::empty();
+    }
+    if blk.open_note_indent.is_none() && crate::parser::draft_fence_open(line_prefix).is_some() {
         return IntelliSenseResult::empty();
     }
     let (partial_word, word_start_u16, word_end_u16) =
@@ -328,45 +393,15 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
     // 2. Inside multi-line `note:` prose body (including col-0 `- ` / `[[` continuations that auto-indent)
     if let Some(ni) = blk.open_note_indent {
         if current_indent > ni || (current_indent == 0 && (trimmed.starts_with("- ") || trimmed.starts_with("[["))) {
-            if let Some(wl_pos) = line_prefix.rfind("[[") {
-                let after_wl = &line_prefix[wl_pos + 2..];
-                if !after_wl.contains("]]") {
-                    let wl_start_u16 = line_start_u16 + byte_to_utf16(line_prefix, wl_pos);
-                    let rep_start = line_start_u16 + byte_to_utf16(line_prefix, wl_pos + 2);
-                    let (mut items, search_query) = suggest_refs_or_search(
-                        after_wl,
-                        rep_start,
-                        cursor_u16,
-                        RefMode::Wikilink,
-                        req.current_chapter.as_deref(),
-                        &req.provider,
-                        false,
-                        line_suffix,
-                    );
-                    maybe_insert_wikilink_quote(
-                        &mut items,
-                        after_wl,
-                        wl_start_u16,
-                        cursor_u16,
-                        line_suffix,
-                        &req.provider,
-                        false,
-                    );
-                    if req.manual && items.len() < 8 {
-                        items.push(close_wikilink_item(cursor_u16, line_suffix));
-                    }
-                    let label = if search_query.is_some() {
-                        "Search passage [[…]]"
-                    } else {
-                        "Inline link [[…]]"
-                    };
-                    return IntelliSenseResult {
-                        context: "wikilink",
-                        label: label.to_string(),
-                        items,
-                        search_query,
-                    };
-                }
+            if let Some(res) = try_complete_open_wikilink(
+                line_prefix,
+                line_suffix,
+                line_start_u16,
+                cursor_u16,
+                req,
+                false,
+            ) {
+                return res;
             }
             if let Some((start_byte, parsed)) = detect_trailing_grab_bcv(line_prefix) {
                 let rep_start = line_start_u16 + byte_to_utf16(line_prefix, start_byte);
@@ -408,45 +443,15 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
     // 3. Inside `"..."` quoted string
     if in_quote {
         // 3a. Inline `[[...` passage wikilink inside quotes
-        if let Some(wl_pos) = line_prefix.rfind("[[") {
-            let after_wl = &line_prefix[wl_pos + 2..];
-            if !after_wl.contains("]]") {
-                let wl_start_u16 = line_start_u16 + byte_to_utf16(line_prefix, wl_pos);
-                let rep_start = line_start_u16 + byte_to_utf16(line_prefix, wl_pos + 2);
-                let (mut items, search_query) = suggest_refs_or_search(
-                    after_wl,
-                    rep_start,
-                    cursor_u16,
-                    RefMode::Wikilink,
-                    req.current_chapter.as_deref(),
-                    &req.provider,
-                    false,
-                    line_suffix,
-                );
-                maybe_insert_wikilink_quote(
-                    &mut items,
-                    after_wl,
-                    wl_start_u16,
-                    cursor_u16,
-                    line_suffix,
-                    &req.provider,
-                    true,
-                );
-                if req.manual && items.len() < 8 {
-                    items.push(close_wikilink_item(cursor_u16, line_suffix));
-                }
-                let label = if search_query.is_some() {
-                    "Search passage [[…]]"
-                } else {
-                    "Inline link [[…]]"
-                };
-                return IntelliSenseResult {
-                    context: "wikilink",
-                    label: label.to_string(),
-                    items,
-                    search_query,
-                };
-            }
+        if let Some(res) = try_complete_open_wikilink(
+            line_prefix,
+            line_suffix,
+            line_start_u16,
+            cursor_u16,
+            req,
+            true,
+        ) {
+            return res;
         }
 
         // 3b. Inside `[plan "...` inside bracket!
@@ -544,6 +549,21 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
             ],
             search_query: None,
         };
+    }
+
+    // 4a. Unquoted inline `[[...` wikilink anywhere outside `[...]` metadata
+    //     (e.g. col 0 after `:::`, directly under `@REF`, or on a `note:` header line)
+    if open_bracket.is_none() {
+        if let Some(res) = try_complete_open_wikilink(
+            line_prefix,
+            line_suffix,
+            line_start_u16,
+            cursor_u16,
+            req,
+            false,
+        ) {
+            return res;
+        }
     }
 
     // 4. Inside `[...]` metadata bracket
@@ -878,35 +898,7 @@ pub(super) fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSe
         }
     }
 
-    // 11. Cross-reference & inline `[[` wikilink triggers
-    if let Some(wl_pos) = line_prefix.rfind("[[") {
-        let after_wl = &line_prefix[wl_pos + 2..];
-        if !after_wl.contains("]]") {
-            let rep_start = line_start_u16 + byte_to_utf16(line_prefix, wl_pos + 2);
-            let (items, search_query) = suggest_refs_or_search(
-                after_wl,
-                rep_start,
-                cursor_u16,
-                RefMode::Wikilink,
-                req.current_chapter.as_deref(),
-                &req.provider,
-                false,
-                line_suffix,
-            );
-            let label = if search_query.is_some() {
-                "Search passage [[…]]"
-            } else {
-                "Inline link [[…]]"
-            };
-            return IntelliSenseResult {
-                context: "wikilink",
-                label: label.to_string(),
-                items,
-                search_query,
-            };
-        }
-    }
-
+    // 11. Cross-reference target triggers (`->`, `<->`, `,`)
     let is_xref_line = tokens.first() == Some(&"xref") || blk.in_chain_block;
     let allow_arrow_target =
         is_indented || is_xref_line || trimmed.starts_with("->") || trimmed.starts_with("<->");

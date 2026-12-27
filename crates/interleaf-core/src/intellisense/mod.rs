@@ -642,6 +642,7 @@ fn scan_block_context(before_line: &str) -> BlockContext {
 fn scan_delimiters(line_prefix: &str) -> (bool, Option<usize>) {
     let bytes = line_prefix.as_bytes();
     let mut in_quote = false;
+    let mut in_wikilink = false;
     let mut open_bracket: Option<usize> = None;
     let mut i = 0;
     while i < bytes.len() {
@@ -654,9 +655,20 @@ fn scan_delimiters(line_prefix: &str) -> (bool, Option<usize>) {
             if b == b'"' {
                 in_quote = false;
             }
+        } else if in_wikilink {
+            if b == b']' && bytes.get(i + 1) == Some(&b']') {
+                in_wikilink = false;
+                i += 2;
+                continue;
+            }
         } else {
             match b {
                 b'"' => in_quote = true,
+                b'[' if open_bracket.is_none() && bytes.get(i + 1) == Some(&b'[') => {
+                    in_wikilink = true;
+                    i += 2;
+                    continue;
+                }
                 b'[' => open_bracket = Some(i),
                 b']' => open_bracket = None,
                 _ => {}
@@ -713,6 +725,7 @@ fn find_first_unquoted_byte(s: &str, needle: u8) -> Option<usize> {
 fn scan_full_line_brackets(s: &str) -> (bool, Option<usize>, Option<usize>) {
     let bytes = s.as_bytes();
     let mut in_quote = false;
+    let mut in_wikilink = false;
     let mut last_open: Option<usize> = None;
     let mut last_close: Option<usize> = None;
     let mut i = 0;
@@ -726,9 +739,22 @@ fn scan_full_line_brackets(s: &str) -> (bool, Option<usize>, Option<usize>) {
             if b == b'"' {
                 in_quote = false;
             }
+        } else if in_wikilink {
+            if b == b']' && bytes.get(i + 1) == Some(&b']') {
+                in_wikilink = false;
+                i += 2;
+                continue;
+            }
         } else {
             match b {
                 b'"' => in_quote = true,
+                b'[' if (last_open.is_none() || last_close.is_some())
+                    && bytes.get(i + 1) == Some(&b'[') =>
+                {
+                    in_wikilink = true;
+                    i += 2;
+                    continue;
+                }
                 b'[' => {
                     last_open = Some(i);
                     last_close = None;
