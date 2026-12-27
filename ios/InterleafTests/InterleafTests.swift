@@ -1167,6 +1167,58 @@ rule "Auto"
         // Statement inside `rule` block must NOT be stamped
         XCTAssertEqual(LeafMutations.stampStatementLineDate(source: s2, lineNum: 10, date: "2026-12-18"), s2)
 
+        // One-tap batchApplyLines("stampDate") stamps undated mark, note body -> header, and @REF block while preserving dated lines
+        let oneTapSrc = """
+by human:dylan
+
+@1PE.4.7-9
+  mark gold #passage-memory
+  xref -> COL.3.12 [date 2026-12-23]
+  note: #compassion
+    Compassion follows prayer.
+"""
+        let stampedMark = LeafMutations.batchApplyLines(
+            source: oneTapSrc,
+            lines: [4],
+            action: "stampDate",
+            value: "2026-12-26",
+            actor: "human:dylan",
+            date: "2026-12-26"
+        )
+        XCTAssertTrue(stampedMark.contains("  mark gold #passage-memory [date 2026-12-26]"))
+        XCTAssertEqual(
+            LeafMutations.batchApplyLines(
+                source: stampedMark,
+                lines: [4],
+                action: "stampDate",
+                value: "2026-12-26",
+                actor: "human:dylan",
+                date: "2026-12-26"
+            ),
+            stampedMark,
+            "Already-dated mark line must be a no-op"
+        )
+        let stampedNoteFromProse = LeafMutations.batchApplyLines(
+            source: oneTapSrc,
+            lines: [7],
+            action: "stampDate",
+            value: "2026-12-26",
+            actor: "human:dylan",
+            date: "2026-12-26"
+        )
+        XCTAssertTrue(stampedNoteFromProse.contains("  note: #compassion [date 2026-12-26]"))
+        let stampedBlock = LeafMutations.batchApplyLines(
+            source: oneTapSrc,
+            lines: [3],
+            action: "stampDate",
+            value: "2026-12-26",
+            actor: "human:dylan",
+            date: "2026-12-26"
+        )
+        XCTAssertTrue(stampedBlock.contains("  mark gold #passage-memory [date 2026-12-26]"))
+        XCTAssertTrue(stampedBlock.contains("  xref -> COL.3.12 [date 2026-12-23]"))
+        XCTAssertTrue(stampedBlock.contains("  note: #compassion [date 2026-12-26]"))
+
         // GUI mark stamps date and appends new @REF block at bottom, preserving same-day Recent order (most recent at bottom)
         let base = "v11n eng\nby human:dylan\n\n@REV.22.20\n  note \"Earlier today\" [date 2026-12-18]\n"
         let withGen = LeafMutations.applyGuiMark(source: base, ref: "GEN.1.1", style: .gold, actor: "human:dylan", date: "2026-12-18")

@@ -43,6 +43,26 @@ enum LeafMutations {
         ])
     }
 
+    static func batchApplyLines(
+        source: String,
+        lines: [Int],
+        action: String,
+        value: String = "",
+        actor: String = "human:reader",
+        date: String? = todayISO()
+    ) -> String {
+        var payload: [String: Any] = [
+            "op": "batchApplyLines",
+            "source": source,
+            "lines": lines,
+            "action": action,
+            "value": value,
+            "actor": actor,
+        ]
+        if let date { payload["date"] = date }
+        return InterleafFFI.applyMutation(payload)
+    }
+
     static func applyGuiMark(
         source: String,
         ref: String,

@@ -132,6 +132,41 @@
   outline-offset: -2px;
 }
 
+.raw-stamp-btn {
+  min-width: 32px;
+  padding: 0 9px;
+  flex-shrink: 0;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  transition:
+    background var(--dur-base) var(--ease),
+    color var(--dur-base) var(--ease),
+    opacity var(--dur-base) var(--ease);
+}
+
+.raw-stamp-btn .ico {
+  opacity: 1;
+}
+
+.raw-stamp-btn.is-clean,
+.raw-stamp-btn:disabled {
+  color: var(--ink-soft);
+  background: transparent;
+  opacity: 0.38;
+  cursor: default;
+}
+
+.raw-stamp-btn.is-ready {
+  color: var(--ok);
+  background: var(--ok-soft);
+  opacity: 1;
+}
+
+.raw-stamp-btn.is-ready:hover {
+  background: color-mix(in srgb, var(--ok) 20%, transparent);
+  color: var(--ok);
+}
+
 .raw-fmt-btn {
   width: auto;
   min-width: 32px;
@@ -6466,6 +6501,7 @@
     max-width: 112px;
   }
 
+  .raw-stamp-btn,
   .raw-fmt-btn {
     padding: 0 10px;
     gap: 0;

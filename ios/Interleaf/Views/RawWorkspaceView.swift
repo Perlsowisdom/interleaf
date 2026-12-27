@@ -524,6 +524,25 @@ struct RawWorkspaceView: View {
                     provider: providerPayload
                 )
             }()
+            let todayIso = Self.isoDayFormatter.string(from: Date())
+            let canStampToday: Bool = {
+                guard !isReadOnly && isEditing && activeFindField == nil,
+                      !activeText.isEmpty,
+                      !intelliSense.items.contains(where: { $0.label == "today" }) else {
+                    return false
+                }
+                let ns = activeText as NSString
+                let clamped = max(0, min(cursorUTF16, ns.length))
+                let activeSliceLine = ns.substring(to: clamped).reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
+                return LeafMutations.batchApplyLines(
+                    source: activeText,
+                    lines: [activeSliceLine],
+                    action: "stampDate",
+                    value: todayIso,
+                    actor: store.activeHumanActor,
+                    date: todayIso
+                ) != activeText
+            }()
             let cursorRef: String? = isEditing
                 ? LeafHighlighter.refAtUTF16Offset(cursorUTF16, in: activeText)
                 : nil
@@ -660,8 +679,8 @@ struct RawWorkspaceView: View {
                 }
             }
 
-            // While typing in the editor (not in Find/Replace), dock the tappable IntelliSense + Open Ref/URL chips above the keyboard.
-            if isEditing && activeFindField == nil && (cursorRef != nil || cursorURL != nil || !intelliSense.items.isEmpty) {
+            // While typing in the editor (not in Find/Replace), dock the tappable IntelliSense + Open Ref/URL + Today chips above the keyboard.
+            if isEditing && activeFindField == nil && (cursorRef != nil || cursorURL != nil || canStampToday || !intelliSense.items.isEmpty) {
                 ScriptKeywordLegendBar(
                     result: intelliSense,
                     palette: p,
@@ -676,6 +695,11 @@ struct RawWorkspaceView: View {
                     onOpenURL: { url in
                         InterleafHaptics.tap()
                         UIApplication.shared.open(url)
+                    },
+                    showStampToday: canStampToday,
+                    onStampToday: {
+                        InterleafHaptics.detent()
+                        editorBridge.stampActiveLineToday(actor: store.activeHumanActor, date: todayIso)
                     },
                     onTapItem: { item in
                         InterleafHaptics.detent()
@@ -2453,6 +2477,11 @@ final class LeafEditorBridge {
         coordinator.applyIntelliSenseInsert(item, in: tv)
     }
 
+    func stampActiveLineToday(actor: String, date: String) {
+        guard let coordinator, let tv = coordinator.textView else { return }
+        coordinator.stampActiveLineToday(actor: actor, date: date, in: tv)
+    }
+
     func scrollToRange(_ range: NSRange, select: Bool = false, animated: Bool = true) {
         guard let coordinator, let tv = coordinator.textView else { return }
         let len = (tv.text as NSString).length
@@ -2912,6 +2941,8 @@ private struct ScriptKeywordLegendBar: View {
     var onOpenRef: ((String) -> Void)? = nil
     var openURL: URL? = nil
     var onOpenURL: ((URL) -> Void)? = nil
+    var showStampToday: Bool = false
+    var onStampToday: (() -> Void)? = nil
     let onTapItem: (LeafIntelliSenseItem) -> Void
 
     var body: some View {
@@ -2945,7 +2976,7 @@ private struct ScriptKeywordLegendBar: View {
                         .buttonStyle(WashiRailSegmentButtonStyle(pressedFill: palette.accentSoft))
                         .accessibilityLabel("Open \(BibleCanon.humanRefLabel(openRef)) in Reader")
 
-                        if !result.items.isEmpty {
+                        if showStampToday || !result.items.isEmpty {
                             Rectangle()
                                 .fill(palette.borderStrong.opacity(0.55))
                                 .frame(width: 0.75, height: 18)
@@ -2974,6 +3005,37 @@ private struct ScriptKeywordLegendBar: View {
                         }
                         .buttonStyle(WashiRailSegmentButtonStyle(pressedFill: palette.accentSoft))
                         .accessibilityLabel("Open \(hostLabel) in browser")
+
+                        if showStampToday || !result.items.isEmpty {
+                            Rectangle()
+                                .fill(palette.borderStrong.opacity(0.55))
+                                .frame(width: 0.75, height: 18)
+                        }
+                    }
+
+                    if showStampToday, let onStampToday {
+                        Button {
+                            onStampToday()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "calendar")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text("today")
+                                    .font(InterleafFonts.ui(14.5, weight: .semibold))
+                            }
+                            .foregroundStyle(palette.ok)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(palette.okSoft)
+                            )
+                            .padding(.horizontal, 10)
+                            .frame(minWidth: 48, minHeight: 46)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(WashiRailSegmentButtonStyle(pressedFill: palette.okSoft))
+                        .accessibilityLabel("Stamp today's date on current line")
 
                         if !result.items.isEmpty {
                             Rectangle()
@@ -4211,6 +4273,57 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             parent.cursorUTF16 = clampedCaret
         }
 
+        func stampActiveLineToday(actor: String, date: String, in tv: UITextView) {
+            let raw = tv.text ?? ""
+            let ns = raw as NSString
+            let sel = tv.selectedRange
+            let clamped = max(0, min(sel.location, ns.length))
+            let lineNum = ns.substring(to: clamped).reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
+            let updated = LeafMutations.batchApplyLines(
+                source: raw,
+                lines: [lineNum],
+                action: "stampDate",
+                value: date,
+                actor: actor,
+                date: date
+            )
+            guard updated != raw else { return }
+
+            let updatedLines = updated.components(separatedBy: "\n")
+            let targetIdx = max(0, min(lineNum - 1, updatedLines.count - 1))
+            var lineEndUTF16 = 0
+            for i in 0...targetIdx {
+                lineEndUTF16 += (updatedLines[i] as NSString).length
+                if i < targetIdx { lineEndUTF16 += 1 }
+            }
+
+            isUpdating = true
+            if !tv.isFirstResponder {
+                tv.becomeFirstResponder()
+            }
+            let savedOffset = tv.contentOffset
+            if let fullRange = tv.textRange(from: tv.beginningOfDocument, to: tv.endOfDocument) {
+                tv.replace(fullRange, withText: updated)
+            } else {
+                tv.text = updated
+            }
+            LeafHighlighter.applyHighlightingInPlace(
+                to: tv.textStorage,
+                range: nil,
+                palette: parent.palette,
+                fontSize: 14.5
+            )
+            tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: parent.palette, fontSize: 14.5)
+            let clampedCaret = max(0, min(lineEndUTF16, (tv.text as NSString).length))
+            tv.selectedRange = NSRange(location: clampedCaret, length: 0)
+            tv.contentOffset = savedOffset
+            lastSyncedText = tv.text ?? updated
+            isUpdating = false
+
+            parent.text = lastSyncedText
+            parent.cursorUTF16 = clampedCaret
+        }
+
         func handleKeyAction(_ action: LeafTextView.EditorKeyAction, in tv: UITextView) {
             switch action {
             case .format:
@@ -4245,7 +4358,27 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             case .toggleComment:
                 res = LeafLineEditor.toggleComment(in: raw, selection: sel)
             case .insertLineBelow:
-                res = LeafLineEditor.insertLine(in: raw, selection: sel, above: false)
+                let ns = raw as NSString
+                let endLoc = max(0, min(sel.location + sel.length, ns.length))
+                let lineRange = ns.lineRange(for: NSRange(location: endLoc, length: 0))
+                let lineText = ns.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
+                let lineNum = ns.substring(to: lineRange.location).reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
+                var baseRaw = raw
+                var baseSel = sel
+                if !lineText.isEmpty && !userClearedDateLines.contains("\(lineNum):\(lineText)") {
+                    let stamped = LeafMutations.stampStatementLineDate(source: raw, lineNum: lineNum)
+                    if stamped != raw {
+                        let delta = (stamped as NSString).length - ns.length
+                        let stampedNS = stamped as NSString
+                        let stampedLineEnd = max(0, min(lineRange.location + lineRange.length + delta, stampedNS.length))
+                        let targetLoc = stampedLineEnd > 0 && stampedNS.character(at: stampedLineEnd - 1) == 10
+                            ? stampedLineEnd - 1
+                            : stampedLineEnd
+                        baseRaw = stamped
+                        baseSel = NSRange(location: targetLoc, length: 0)
+                    }
+                }
+                res = LeafLineEditor.insertLine(in: baseRaw, selection: baseSel, above: false)
             case .insertLineAbove:
                 res = LeafLineEditor.insertLine(in: raw, selection: sel, above: true)
             case .indent(let outdent, let forceLine):

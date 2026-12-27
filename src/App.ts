@@ -985,7 +985,14 @@ export const App = AppDef.make({
       model.openPanel !== "shortcuts" &&
       model.openPanel !== "spaces-sheet" &&
       !isFullScreenScriptPanel(model)
-        ? renderRawTopPill(h, model, scriptState.needsCanonicalFormat, scriptState.hasConvertDrafts)
+        ? renderRawTopPill(
+            h,
+            model,
+            scriptState.needsCanonicalFormat,
+            scriptState.hasConvertDrafts,
+            scriptState.canStampToday,
+            todayIso,
+          )
         : null,
 
       // =====================================================================

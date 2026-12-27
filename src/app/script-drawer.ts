@@ -17,7 +17,7 @@ import {
 } from "../storage";
 import { expandRefToVerses, humanRefLabel, type Translation } from "../core/bible";
 import { findAllMatches } from "../core/find-replace";
-import { buildLineCursorMap } from "../core/multi-cursor";
+import { buildLineCursorMap, cursorsToDistinctLines } from "../core/multi-cursor";
 import { formatShortcutCombo } from "../core/shortcuts";
 import { formatDocument } from "../core/format";
 import { tokenizeScript } from "../core/highlight";
@@ -25,6 +25,7 @@ import { completeLeaf, convertDraftBlocksWasm, findPhraseSpan, isWasmReady } fro
 import { orderDocument } from "../core/workspace";
 import { demoStudyProvider, isSearchPackLoaded, VERSE_BY_REF } from "../demo-provider";
 import {
+  batchApplyLinesInSource,
   deleteLinesFromSource,
   formatScopedScript,
   type ParsedDocument,
@@ -235,6 +236,42 @@ function computeScopedFormat(
   cachedScopedFmtMode = mode;
   cachedScopedFmtRes = res;
   return res;
+}
+
+let cachedStampText = "";
+let cachedStampLinesKey = "";
+let cachedStampActor = "";
+let cachedStampToday = "";
+let cachedCanStampToday = false;
+
+function computeCanStampToday(
+  activeText: string,
+  lines: readonly number[],
+  actor: string,
+  todayIso: string,
+): boolean {
+  if (!activeText || lines.length === 0 || !isWasmReady()) return false;
+  const linesKey = lines.join(",");
+  if (
+    activeText === cachedStampText &&
+    linesKey === cachedStampLinesKey &&
+    actor === cachedStampActor &&
+    todayIso === cachedStampToday
+  ) {
+    return cachedCanStampToday;
+  }
+  let stampable = false;
+  try {
+    stampable = batchApplyLinesInSource(activeText, lines, "stampDate", todayIso, actor, todayIso) !== activeText;
+  } catch {
+    stampable = false;
+  }
+  cachedStampText = activeText;
+  cachedStampLinesKey = linesKey;
+  cachedStampActor = actor;
+  cachedStampToday = todayIso;
+  cachedCanStampToday = stampable;
+  return stampable;
 }
 
 function scopedViewDisplayLabel(model: Model): string | null {
@@ -2325,6 +2362,7 @@ export interface ScriptDrawerState {
   readonly editorIntelliSense: CompletionResult;
   readonly needsCanonicalFormat: boolean;
   readonly hasConvertDrafts: boolean;
+  readonly canStampToday: boolean;
 }
 
 export function computeScriptDrawerState(
@@ -2351,6 +2389,7 @@ export function computeScriptDrawerState(
       editorIntelliSense: { context: "none", label: "", items: [] },
       needsCanonicalFormat: false,
       hasConvertDrafts: false,
+      canStampToday: false,
     };
   }
   const targetSource = editTarget?.source ?? model.source;
@@ -2415,6 +2454,16 @@ export function computeScriptDrawerState(
       ? scopedFmt.hasConvertDrafts || targetDoc.drafts.some((d) => !d.ownerRef && !d.hint)
       : targetDoc.drafts.length > 0 || targetDoc.diagnostics.some((d) => d.code === "W007")
     : false;
+  const canStampToday = (() => {
+    if (!isScriptSourceOpen || activeEditorText.length === 0) return false;
+    const stampLines =
+      model.editorCursors.length > 1
+        ? cursorsToDistinctLines(activeEditorText, model.editorCursors)
+        : activeSliceLine !== undefined
+          ? [activeSliceLine]
+          : [];
+    return computeCanStampToday(activeEditorText, stampLines, meActor, todayIso);
+  })();
   return {
     isScriptSourceOpen,
     isReadOnly: false,
@@ -2427,6 +2476,7 @@ export function computeScriptDrawerState(
     editorIntelliSense,
     needsCanonicalFormat,
     hasConvertDrafts,
+    canStampToday,
   };
 }
 
@@ -2435,6 +2485,8 @@ export function renderRawTopPill(
   model: Model,
   needsCanonicalFormat: boolean,
   hasConvertDrafts = false,
+  canStampToday = false,
+  todayIso = todayIsoDate(),
 ) {
   if (model.viewMode !== "raw") return null;
   const orderOpen = model.openPanel === "order";
@@ -2465,6 +2517,15 @@ export function renderRawTopPill(
         : scopeLabel
           ? `${scopeLabel} already formatted (${fmtShortcut})`
           : `Already formatted (${fmtShortcut})`;
+
+  const canStamp = !isReadOnly && canStampToday;
+  const stampTitle = isReadOnly
+    ? "Read-only view — switch to My notes solo to stamp dates"
+    : canStamp
+      ? model.editorCursors.length > 1
+        ? `Stamp [date ${todayIso}] on selected lines`
+        : `Stamp [date ${todayIso}] on current line`
+      : "Place cursor on an undated statement to stamp today's date";
 
   return h.div
     .class("raw-pill-dock", orderOpen && "has-popover")
@@ -2547,6 +2608,14 @@ export function renderRawTopPill(
               : Msg.OpenScriptFind({ withReplace: false }),
           )
           .children(icon(h, I.search, 14)),
+        h.button
+          .class("pill-ico-btn raw-stamp-btn", canStamp ? "is-ready" : "is-clean")
+          .attr("type", "button")
+          .attr("disabled", canStamp ? undefined : "true")
+          .attr("aria-label", stampTitle)
+          .attr("title", stampTitle)
+          .on("click", Msg.EditorStampToday())
+          .children(icon(h, I.calendar, 14)),
         h.button
           .class(
             "pill-ico-btn raw-fmt-btn",

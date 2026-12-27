@@ -142,6 +142,7 @@ export type ScriptFindMcMsgTag =
   | "EditorInsertLine"
   | "EditorIndent"
   | "EditorNewline"
+  | "EditorStampToday"
   | "EditorSelectAll"
   | "EditorUndo"
   | "EditorRedo"
@@ -801,7 +802,48 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
   EditorToggleComment: ($, { selStart, selEnd }) =>
     applyUnifiedLineEdit($, selStart, selEnd, (text, cursors) => applyToggleLineComment(text, cursors)),
   EditorInsertLine: ($, { above, selStart, selEnd }) =>
-    applyUnifiedLineEdit($, selStart, selEnd, (text, cursors) => applyInsertLine(text, cursors, above)),
+    applyUnifiedLineEdit($, selStart, selEnd, (text, cursors) => {
+      if (!above && cursors.length === 1) {
+        const end = rangeEnd(cursors[0]);
+        const lineEndRaw = text.indexOf("\n", end);
+        const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw;
+        const withNl = `${text.slice(0, lineEnd)}\n${text.slice(lineEnd)}`;
+        const stamped = stampLineBeforeNewlineIfEligible(withNl, text, lineEnd);
+        if (stamped.stamped) {
+          const nextEnd = lineEnd + stamped.delta;
+          const stampedText = `${stamped.text.slice(0, nextEnd)}${stamped.text.slice(nextEnd + 1)}`;
+          return applyInsertLine(stampedText, [{ anchor: nextEnd, head: nextEnd }], false);
+        }
+      }
+      return applyInsertLine(text, cursors, above);
+    }),
+  EditorStampToday: ($) => {
+    const editTarget = resolveRawEditTarget($.model);
+    if (!editTarget) return $.model;
+    const activeText = getActiveEditorText($.model);
+    const hasMulti = $.model.editorCursors.length > 1;
+    const clamped = Math.max(0, Math.min($.model.editorCursor, activeText.length));
+    const prevCursors: readonly CursorRange[] = hasMulti
+      ? $.model.editorCursors
+      : [{ anchor: clamped, head: clamped }];
+    const lines = cursorsToDistinctLines(activeText, prevCursors);
+    if (lines.length === 0) return $.model;
+    const today = todayIsoDate();
+    const nextActiveText = batchApplyLinesInSource(
+      activeText,
+      lines,
+      "stampDate",
+      today,
+      activeHumanActor($.model),
+      today,
+    );
+    if (nextActiveText === activeText) return $.model;
+    const nextCursors = reanchorLinesAfterBatch(activeText, nextActiveText, lines);
+    return commitMultiCursorTextEdit($, nextActiveText, nextCursors, {
+      prevCursors,
+      focusEditor: true,
+    });
+  },
   EditorIndent: ($, { outdent, forceLine, selStart, selEnd }) =>
     applyUnifiedLineEdit(
       $,

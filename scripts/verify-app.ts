@@ -2909,6 +2909,81 @@ assert(
     `EditorNewline must stamp date and inherit 2-space indent (got ${JSON.stringify(afterNl.source)})`,
   );
 
+  // Cmd+Enter below (EditorInsertLine above: false) stamps undated statement lines cleanly,
+  // while Cmd+Shift+Enter (above: true) leaves the current line unstamped
+  const insBelowSrc = "by human:dylan\n\n@1PE.4.7-9\n  mark gold #passage-memory";
+  const insBelowModel = { ...rawShortBase, source: insBelowSrc, editorCursor: insBelowSrc.length - 4 };
+  const afterInsBelow = step(insBelowModel, {
+    _tag: "EditorInsertLine",
+    above: false,
+    selStart: insBelowSrc.length - 4,
+    selEnd: insBelowSrc.length - 4,
+  }).model;
+  assert(
+    /  mark gold #passage-memory \[date \d{4}-\d{2}-\d{2}\]\n  $/.test(afterInsBelow.source),
+    `EditorInsertLine(above: false) must stamp undated statement line before opening line below (got ${JSON.stringify(afterInsBelow.source)})`,
+  );
+  const afterInsAbove = step(insBelowModel, {
+    _tag: "EditorInsertLine",
+    above: true,
+    selStart: insBelowSrc.length - 4,
+    selEnd: insBelowSrc.length - 4,
+  }).model;
+  assert(
+    !afterInsAbove.source.includes("[date "),
+    "EditorInsertLine(above: true) must not auto-stamp the line below",
+  );
+
+  // One-tap Stamp Today button (canStampToday + EditorStampToday + Undo) across mark, note body, and @REF
+  const stampSrc =
+    "by human:dylan\n\n@1PE.4.7-9\n  mark gold #passage-memory\n  xref -> COL.3.12 [date 2026-12-26]\n  note: #compassion\n    Compassion follows prayer.\n";
+  const markCursor = stampSrc.indexOf("#passage-memory") + 3;
+  const stampModel = { ...rawShortBase, source: stampSrc, editorCursor: markCursor };
+  const stampWs = getDerivedWorkspace(
+    stampModel.source,
+    stampModel.layers,
+    stampModel.translation,
+    stampModel.primaryEnabled,
+  );
+  const stampStateBefore = computeScriptDrawerState(stampModel, stampWs, "2026-12-26", null);
+  assert(stampStateBefore.canStampToday === true, "canStampToday must be true when caret is on undated mark");
+  const stampPillBeforeJson = JSON.stringify(App.view(stampModel, {}));
+  assert(
+    stampPillBeforeJson.includes("raw-stamp-btn is-ready"),
+    "Raw top pill must render enabled raw-stamp-btn when caret sits on an undated statement",
+  );
+  const afterStampMark = step(stampModel, { _tag: "EditorStampToday" }).model;
+  assert(
+    /  mark gold #passage-memory \[date \d{4}-\d{2}-\d{2}\]/.test(afterStampMark.source),
+    `EditorStampToday must stamp today's date onto undated mark (got ${JSON.stringify(afterStampMark.source)})`,
+  );
+  const stampStateAfter = computeScriptDrawerState(
+    afterStampMark,
+    getDerivedWorkspace(
+      afterStampMark.source,
+      afterStampMark.layers,
+      afterStampMark.translation,
+      afterStampMark.primaryEnabled,
+    ),
+    "2026-12-26",
+    null,
+  );
+  assert(
+    stampStateAfter.canStampToday === false,
+    "canStampToday must turn false once the active mark line has a date",
+  );
+  const undoneStamp = step(afterStampMark, { _tag: "EditorUndo" }).model;
+  assert(undoneStamp.source === stampSrc, "EditorUndo must revert EditorStampToday cleanly");
+
+  // EditorStampToday on a note prose line stamps its enclosing note: header
+  const proseCursor = stampSrc.indexOf("Compassion follows");
+  const proseModel = { ...rawShortBase, source: stampSrc, editorCursor: proseCursor };
+  const afterStampProse = step(proseModel, { _tag: "EditorStampToday" }).model;
+  assert(
+    /  note: #compassion \[date \d{4}-\d{2}-\d{2}\]/.test(afterStampProse.source),
+    `EditorStampToday on note body prose must stamp its note: header (got ${JSON.stringify(afterStampProse.source)})`,
+  );
+
   // EditorSelectAll clears active multi-cursors cleanly
   const mcBeforeSelectAll = step(rawShortBase, {
     _tag: "ToggleMultiCursorAt",
