@@ -53,12 +53,20 @@ build_target() {
   local target="$1"
   local remap="--remap-path-prefix=$(rustc --print sysroot)=/rustc --remap-path-prefix=$HOME=/home/build --remap-path-prefix=$ROOT_DIR=/interleaf"
   if [[ "$USE_NIGHTLY_BUILD_STD" -eq 1 ]]; then
-    echo "Building interleaf-ffi for $target (nightly -Z build-std + panic_immediate_abort + no unwind tables)..."
-    RUSTFLAGS="${RUSTFLAGS:-} $remap -C force-unwind-tables=no" \
-      cargo +nightly build --release \
-        -Z build-std=std,panic_abort \
-        -Z build-std-features=panic_immediate_abort \
-        --manifest-path "$CRATES_MANIFEST" -p interleaf-ffi --target "$target"
+    if rustc +nightly -Z unstable-options -C panic=immediate-abort --print cfg >/dev/null 2>&1; then
+      echo "Building interleaf-ffi for $target (nightly -Z build-std + -C panic=immediate-abort + no unwind tables)..."
+      RUSTFLAGS="${RUSTFLAGS:-} $remap -C force-unwind-tables=no -Z unstable-options -C panic=immediate-abort" \
+        cargo +nightly build --release \
+          -Z build-std=std,panic_abort \
+          --manifest-path "$CRATES_MANIFEST" -p interleaf-ffi --target "$target"
+    else
+      echo "Building interleaf-ffi for $target (nightly -Z build-std + panic_immediate_abort + no unwind tables)..."
+      RUSTFLAGS="${RUSTFLAGS:-} $remap -C force-unwind-tables=no" \
+        cargo +nightly build --release \
+          -Z build-std=std,panic_abort \
+          -Z build-std-features=panic_immediate_abort \
+          --manifest-path "$CRATES_MANIFEST" -p interleaf-ffi --target "$target"
+    fi
   else
     echo "Building interleaf-ffi for $target (stable)..."
     RUSTFLAGS="${RUSTFLAGS:-} $remap -C force-unwind-tables=no" \
