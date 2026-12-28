@@ -13,9 +13,10 @@ enum InterleafMotion {
 }
 
 /// Platform & regular-width layout classifier.
-/// Guarantees standard iPhones (`idiom == .phone`, non-Mac) ALWAYS remain untouched compact layouts,
-/// while Apple Silicon Macs ("Designed for iPad") and regular-width iPads get desktop-caliber
-/// floating form sheets, close chrome, pointer hover, and keyboard ergonomics.
+/// Keeps standard iPhones and folded iPhone Duo outer screens as compact bottom sheets,
+/// while Apple Silicon Macs ("Designed for iPad"), regular-width iPads, and unfolded
+/// iPhone Duo inner screens (`.regular` × `.regular`) get desktop-caliber floating form
+/// sheets, close chrome, pointer hover, and keyboard ergonomics.
 @MainActor
 enum InterleafPlatform {
     static var isMac: Bool {
@@ -24,20 +25,24 @@ enum InterleafPlatform {
 
     static func isDesktopSheet(
         horizontalSizeClass: UserInterfaceSizeClass?,
+        verticalSizeClass: UserInterfaceSizeClass? = nil,
         idiom: UIUserInterfaceIdiom = UIDevice.current.userInterfaceIdiom,
         isMac: Bool = ProcessInfo.processInfo.isiOSAppOnMac
     ) -> Bool {
         if isMac { return true }
-        return idiom == .pad && horizontalSizeClass == .regular
+        guard horizontalSizeClass == .regular else { return false }
+        return idiom == .pad || verticalSizeClass == .regular
     }
 
     static func isDesktopSheet(
         uiHorizontalSizeClass: UIUserInterfaceSizeClass,
+        uiVerticalSizeClass: UIUserInterfaceSizeClass = .unspecified,
         idiom: UIUserInterfaceIdiom = UIDevice.current.userInterfaceIdiom,
         isMac: Bool = ProcessInfo.processInfo.isiOSAppOnMac
     ) -> Bool {
         if isMac { return true }
-        return idiom == .pad && uiHorizontalSizeClass == .regular
+        guard uiHorizontalSizeClass == .regular else { return false }
+        return idiom == .pad || uiVerticalSizeClass == .regular
     }
 
     /// True on Apple Silicon Macs, iPads, or any iOS device with a paired hardware keyboard.

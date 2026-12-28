@@ -1391,7 +1391,8 @@ private struct FastSheetHost: UIViewControllerRepresentable {
         private func resolvePresentationMode(for sheetKind: RootSheetKind, host: FastSheetAnchorController) -> FastSheetPresentationMode {
             let activePresenter = presenter(for: host)
             let isDesktop = InterleafPlatform.isDesktopSheet(
-                uiHorizontalSizeClass: activePresenter.traitCollection.horizontalSizeClass
+                uiHorizontalSizeClass: activePresenter.traitCollection.horizontalSizeClass,
+                uiVerticalSizeClass: activePresenter.traitCollection.verticalSizeClass
             )
             return FastSheetLayoutSpec.resolve(
                 kind: sheetKind,

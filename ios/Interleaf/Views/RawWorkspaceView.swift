@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 /// whole-editor file drop zone, preview-before-apply Convert sheet, and live diagnostics tray with 1-tap repairs.
 struct RawWorkspaceView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Bindable var store: ReaderStore
     @Binding var dockHidden: Bool
     var keyboardVisible: Bool = false
@@ -378,7 +379,7 @@ struct RawWorkspaceView: View {
             }
             .padding(.horizontal, isDuoMode ? 12 : 16)
             .padding(.vertical, 8)
-            .frame(maxWidth: isDuoMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass) ? 760 : .infinity))
+            .frame(maxWidth: isDuoMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity))
             .frame(maxWidth: .infinity)
             .background(p.bg)
             .zIndex(10)
@@ -725,7 +726,7 @@ struct RawWorkspaceView: View {
                         .padding(.horizontal, 21)
                         .padding(.top, 16)
                         .frame(
-                            maxWidth: isDuoMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass) ? 760 : .infinity),
+                            maxWidth: isDuoMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity),
                             alignment: .leading
                         )
                         .frame(maxWidth: .infinity)

@@ -3388,11 +3388,15 @@ by human:dylan
 
     @MainActor
     func testMacAndIPadSheetLayoutAndKeyboardNavigation() {
-        // 1. Standard iPhones NEVER enter desktop sheet mode (even in landscape regular width)
-        XCTAssertFalse(InterleafPlatform.isDesktopSheet(horizontalSizeClass: .compact, idiom: .phone, isMac: false))
+        // 1. Standard iPhones (portrait & landscape) and folded iPhone Duo stay compact; unfolded iPhone Duo (regular x regular) uses desktop sheets
+        XCTAssertFalse(InterleafPlatform.isDesktopSheet(horizontalSizeClass: .compact, verticalSizeClass: .regular, idiom: .phone, isMac: false))
+        XCTAssertFalse(InterleafPlatform.isDesktopSheet(horizontalSizeClass: .regular, verticalSizeClass: .compact, idiom: .phone, isMac: false))
         XCTAssertFalse(InterleafPlatform.isDesktopSheet(horizontalSizeClass: .regular, idiom: .phone, isMac: false))
-        XCTAssertFalse(InterleafPlatform.isDesktopSheet(uiHorizontalSizeClass: .compact, idiom: .phone, isMac: false))
+        XCTAssertTrue(InterleafPlatform.isDesktopSheet(horizontalSizeClass: .regular, verticalSizeClass: .regular, idiom: .phone, isMac: false))
+        XCTAssertFalse(InterleafPlatform.isDesktopSheet(uiHorizontalSizeClass: .compact, uiVerticalSizeClass: .regular, idiom: .phone, isMac: false))
+        XCTAssertFalse(InterleafPlatform.isDesktopSheet(uiHorizontalSizeClass: .regular, uiVerticalSizeClass: .compact, idiom: .phone, isMac: false))
         XCTAssertFalse(InterleafPlatform.isDesktopSheet(uiHorizontalSizeClass: .regular, idiom: .phone, isMac: false))
+        XCTAssertTrue(InterleafPlatform.isDesktopSheet(uiHorizontalSizeClass: .regular, uiVerticalSizeClass: .regular, idiom: .phone, isMac: false))
 
         // iPad Slide Over (compact) stays compact bottom sheet; regular iPad & Mac use desktop form sheets
         XCTAssertFalse(InterleafPlatform.isDesktopSheet(horizontalSizeClass: .compact, idiom: .pad, isMac: false))
