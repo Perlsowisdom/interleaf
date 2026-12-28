@@ -140,12 +140,15 @@ struct SpacesSheetView: View {
                     .accessibilityLabel("Import .leaf file")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        InterleafHaptics.tap()
+                    Button {
+                        InterleafHaptics.soft()
                         store.openPanel = .none
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
                     }
-                    .font(InterleafFonts.ui(14, weight: .semibold))
-                    .foregroundStyle(p.accentInk)
+                    .accessibilityLabel("Close Spaces")
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     if newSpaceFocused {

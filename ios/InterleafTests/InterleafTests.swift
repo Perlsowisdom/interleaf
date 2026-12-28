@@ -5047,5 +5047,43 @@ by human:dylan
         let mapped = RawWorkspaceView.mapCursorAcrossFormat(from: before, cursorUTF16: needle.location, to: after)
         let afterNeedle = (after as NSString).range(of: "Working")
         XCTAssertEqual(mapped, afterNeedle.location, "Cursor must stay pinned to exact character even across >50-line shifts")
+
+        // 6. FastSheetLayoutSpec clamps desktop form sheets safely inside unfolded Apple iPhone Duo (780x720)
+        // and routes ConvertPreviewSheet through unified FastSheetHost on all form factors.
+        let duoBounds = CGSize(width: 780, height: 720)
+        if case .desktopFormSheet(let engraveSize) = FastSheetLayoutSpec.resolve(
+            kind: .engraver(EngraveRequest(initialMode: .passage, chapterKey: "ROM.8")),
+            isDesktop: true,
+            chapterBookChapters: nil,
+            compareOpen: false,
+            containerSize: duoBounds
+        ) {
+            XCTAssertLessThanOrEqual(engraveSize.width, duoBounds.width - 48)
+            XCTAssertLessThanOrEqual(engraveSize.height, duoBounds.height - 64)
+        } else {
+            XCTFail("Expected desktopFormSheet on unfolded Apple iPhone Duo")
+        }
+        if case .desktopFormSheet(let convertSize) = FastSheetLayoutSpec.resolve(
+            kind: .convert,
+            isDesktop: true,
+            chapterBookChapters: nil,
+            compareOpen: false,
+            containerSize: duoBounds
+        ) {
+            XCTAssertEqual(convertSize.width, 600)
+            XCTAssertEqual(convertSize.height, 640)
+        } else {
+            XCTFail("ConvertPreviewSheet must resolve to desktopFormSheet on unfolded iPhone Duo / iPad / Mac")
+        }
+        XCTAssertEqual(
+            FastSheetLayoutSpec.resolve(
+                kind: .convert,
+                isDesktop: false,
+                chapterBookChapters: nil,
+                compareOpen: false,
+                containerSize: CGSize(width: 375, height: 812)
+            ),
+            .compactBottomSheet
+        )
     }
 }

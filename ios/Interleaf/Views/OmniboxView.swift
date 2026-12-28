@@ -47,11 +47,10 @@ struct OmniboxView: View {
         let showCompletions = !cachedCompletions.isEmpty && !isCompletedQuery && !isCommandMode && !store.omniInput.trimmingCharacters(in: .whitespaces).hasPrefix("#")
 
         VStack(spacing: 0) {
-            // Single elevated Fold-White search bar anchored cleanly below the native sheet grabber (compact)
-            // or flush inside the floating dialog (Mac / regular iPad)
+            // Single elevated Fold-White search bar anchored cleanly inside the sheet
             searchBar(palette: p, isStructured: structured != nil, results: results)
                 .padding(.horizontal, 16)
-                .padding(.top, isDesktopSheet ? 16 : 24)
+                .padding(.top, isDesktopSheet ? 16 : 14)
                 .padding(.bottom, 10)
 
             // Interactive QL Token Bar (structured clauses, live completions, Pin as Rule, Save view)

@@ -107,8 +107,12 @@ struct ProposalTriageSheetView: View {
                             }
                         }
                 )
-
-                // Icon-first decision bar
+            } else {
+                completionView(palette: p, doneCount: doneCount)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if current != nil {
                 footerBar(
                     palette: p,
                     canSkip: remaining > 1,
@@ -116,8 +120,6 @@ struct ProposalTriageSheetView: View {
                     doneCount: doneCount,
                     verifierName: verifierName
                 )
-            } else {
-                completionView(palette: p, doneCount: doneCount)
             }
         }
         .background(p.bg.ignoresSafeArea())
@@ -621,7 +623,7 @@ struct ProposalTriageSheetView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Verify AI proposal as \(verifierName)")
             }
-            .background(p.bg)
+            .background(p.bg.ignoresSafeArea(edges: .bottom))
         }
     }
 

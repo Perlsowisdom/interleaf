@@ -215,11 +215,17 @@ struct StudyControlsSheet: View {
         )) {
             if let cfg = mergeSheetConfig {
                 mergeLeafSheet(initial: cfg, palette: p)
+                    .presentationBackground(p.sheetBg)
+                    .preferredColorScheme(store.theme.colorScheme)
+                    .tint(p.accent)
             }
         }
         .sheet(isPresented: $importPickerPresented) {
             if let pending = store.pendingImport {
                 importPickSheet(pending: pending, palette: p)
+                    .presentationBackground(p.sheetBg)
+                    .preferredColorScheme(store.theme.colorScheme)
+                    .tint(p.accent)
             }
         }
         .sheet(item: $exportSharePayload, onDismiss: {

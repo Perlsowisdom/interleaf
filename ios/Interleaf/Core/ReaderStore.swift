@@ -928,7 +928,7 @@ final class ReaderStore {
     }
 
     var hasPresentedSheet: Bool {
-        openPanel != .none || selection != nil || engraveRequest != nil
+        openPanel != .none || selection != nil || engraveRequest != nil || pendingConvert != nil
     }
 
     var pendingJumpAfterTriage: String?

@@ -23,7 +23,7 @@ struct RootReaderView: View {
 
     var body: some View {
         let p = store.palette
-        let isDockHidden = dockHiddenByScroll || keyboardVisible || store.selection != nil || store.openPanel != .none || store.engraveRequest != nil
+        let isDockHidden = dockHiddenByScroll || keyboardVisible || store.selection != nil || store.openPanel != .none || store.engraveRequest != nil || store.pendingConvert != nil
 
         GeometryReader { geo in
             let canSplit = SplitLayoutSpec.supportsSplit(containerWidth: geo.size.width)
@@ -247,7 +247,7 @@ struct RootReaderView: View {
         .onChange(of: store.corpus.revision) { _, _ in
             store.syncCorpusRevisionIfNeeded()
         }
-        // Layer 1 — Unified <=85ms Native UISheetPresentationController Host (replaces 8 stock ~400ms .sheet modals)
+        // Layer 1 — Unified <=85ms Native UISheetPresentationController Host (all root sheets)
         .background(
             FastSheetHost(
                 activeSheet: activeSheet,
@@ -270,15 +270,6 @@ struct RootReaderView: View {
             )
             .allowsHitTesting(false)
         )
-        .sheet(item: $store.pendingConvert) { pending in
-            ConvertPreviewSheet(
-                store: store,
-                pending: pending,
-                onApplied: {}
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
         // Native iOS Files Importer (supports .leaf, stamped .png/.pdf, photos for offline Vision OCR, .txt, .md, .html, .csv, .json)
         .fileImporter(
             isPresented: $fileImporterPresented,
@@ -477,6 +468,7 @@ struct RootReaderView: View {
     #endif
 
     private var activeSheet: RootSheetKind? {
+        if store.pendingConvert != nil { return .convert }
         if let sel = store.selection { return .passage(sel) }
         if let req = store.engraveRequest { return .engraver(req) }
         switch store.openPanel {
@@ -507,10 +499,10 @@ struct RootReaderView: View {
             )
         case .display:
             let baseH: CGFloat = canSplitNow ? (store.viewMode == .split ? 571 : 523) : 475
-            return FastSheetDetentSpec(
-                detents: [.height(baseH), .large],
-                selected: FastDetent.fromSwiftUI(displayDetent, fallback: .height(baseH))
-            )
+            let detents: [FastDetent] = [.height(baseH), .large]
+            let candidate = FastDetent.fromSwiftUI(displayDetent, fallback: .height(baseH))
+            let selected = detents.contains(candidate) ? candidate : .height(baseH)
+            return FastSheetDetentSpec(detents: detents, selected: selected)
         case .passage:
             return FastSheetDetentSpec(
                 detents: [.medium, .fraction(0.76), .large],
@@ -521,7 +513,7 @@ struct RootReaderView: View {
                 detents: [.medium, .large],
                 selected: FastDetent.fromSwiftUI(spacesDetent, fallback: .medium)
             )
-        case .controls, .omnibox, .docs, .triage, .engraver:
+        case .convert, .controls, .omnibox, .docs, .triage, .engraver:
             return FastSheetDetentSpec(detents: [.large], selected: .large)
         }
     }
@@ -561,6 +553,16 @@ struct RootReaderView: View {
             EngraverSheetView(store: store, request: req)
         case .triage:
             ProposalTriageSheetView(store: store)
+        case .convert:
+            if let pending = store.pendingConvert {
+                ConvertPreviewSheet(
+                    store: store,
+                    pending: pending,
+                    onApplied: {}
+                )
+            } else {
+                Color.clear
+            }
         }
     }
 
@@ -580,7 +582,7 @@ struct RootReaderView: View {
             passageDetent = swiftDetent
         case .spaces:
             spacesDetent = swiftDetent
-        case .controls, .omnibox, .docs, .triage, .engraver:
+        case .convert, .controls, .omnibox, .docs, .triage, .engraver:
             break
         }
     }
@@ -594,7 +596,8 @@ struct RootReaderView: View {
             chapterLargeBookDetent = .large
         case .display:
             if store.openPanel == .display { store.openPanel = .none }
-            displayDetent = .height(475)
+            let baseH: CGFloat = canSplitNow ? (store.viewMode == .split ? 571 : 523) : 475
+            displayDetent = .height(baseH)
         case .passage:
             if store.selection != nil { store.clearSelection() }
             passageDetent = .medium
@@ -613,6 +616,8 @@ struct RootReaderView: View {
         case .triage:
             store.closeProposalTriage()
             store.flushPendingTriageJump()
+        case .convert:
+            if store.pendingConvert != nil { store.pendingConvert = nil }
         }
         handleSheetDismissed()
     }
@@ -781,6 +786,10 @@ struct RootReaderView: View {
 
     @discardableResult
     private func handleEscapeCommand() -> Bool {
+        if store.pendingConvert != nil {
+            store.pendingConvert = nil
+            return true
+        }
         if store.selection != nil {
             if store.xrefCompare != nil {
                 store.xrefCompare = nil
@@ -882,6 +891,7 @@ enum RootSheetKind: Equatable {
     case spaces
     case triage
     case engraver(EngraveRequest)
+    case convert
 }
 
 enum ReaderBareKeyAction: Equatable {
@@ -906,40 +916,52 @@ enum FastSheetPresentationMode: Equatable {
 }
 
 enum FastSheetLayoutSpec {
-    /// Resolves compact iPhone bottom-sheet vs centered Mac/iPad form-sheet geometry.
-    /// Standard iPhones ALWAYS resolve to `.compactBottomSheet` (zero visual change).
+    /// Resolves compact iPhone bottom-sheet vs centered Mac/iPad/unfolded Apple iPhone Duo form-sheet geometry.
+    /// Clamps centered sheet size within `containerSize` (when known) so sheets on compact regular×regular
+    /// canvases (e.g., 7.6" unfolded Apple iPhone Duo) always maintain symmetrical Apple HIG breathing margins.
     @MainActor
     static func resolve(
         kind: RootSheetKind,
         isDesktop: Bool,
         chapterBookChapters: Int?,
-        compareOpen: Bool
+        compareOpen: Bool,
+        containerSize: CGSize? = nil
     ) -> FastSheetPresentationMode {
         guard isDesktop else { return .compactBottomSheet }
+        let ideal: CGSize
         switch kind {
         case .omnibox:
-            return .desktopFormSheet(CGSize(width: 640, height: 580))
+            ideal = CGSize(width: 640, height: 580)
         case .chapter:
             if let ch = chapterBookChapters,
                let fitted = ChapterPickerSheetView.fittedDetentHeight(forChapters: ch) {
-                return .desktopFormSheet(CGSize(width: 540, height: min(560, max(320, fitted + 24))))
+                ideal = CGSize(width: 540, height: min(560, max(320, fitted + 24)))
+            } else {
+                ideal = CGSize(width: 560, height: 580)
             }
-            return .desktopFormSheet(CGSize(width: 560, height: 580))
         case .display:
-            return .desktopFormSheet(CGSize(width: 460, height: 490))
+            ideal = CGSize(width: 460, height: 540)
         case .passage:
-            return .desktopFormSheet(CGSize(width: 560, height: compareOpen ? 640 : 600))
+            ideal = CGSize(width: 560, height: compareOpen ? 640 : 600)
         case .spaces:
-            return .desktopFormSheet(CGSize(width: 600, height: 640))
+            ideal = CGSize(width: 600, height: 640)
         case .controls:
-            return .desktopFormSheet(CGSize(width: 620, height: 660))
+            ideal = CGSize(width: 620, height: 660)
         case .docs:
-            return .desktopFormSheet(CGSize(width: 640, height: 680))
+            ideal = CGSize(width: 640, height: 680)
         case .triage:
-            return .desktopFormSheet(CGSize(width: 600, height: 640))
+            ideal = CGSize(width: 600, height: 640)
         case .engraver:
-            return .desktopFormSheet(CGSize(width: 660, height: 700))
+            ideal = CGSize(width: 660, height: 700)
+        case .convert:
+            ideal = CGSize(width: 600, height: 640)
         }
+        guard let bounds = containerSize, bounds.width > 0, bounds.height > 0 else {
+            return .desktopFormSheet(ideal)
+        }
+        let maxW = max(340, bounds.width - 48)
+        let maxH = max(360, bounds.height - 64)
+        return .desktopFormSheet(CGSize(width: min(ideal.width, maxW), height: min(ideal.height, maxH)))
     }
 }
 
@@ -986,6 +1008,8 @@ private enum FastDetent: Equatable {
         if d == .large { return .large }
         if d == .fraction(0.76) { return .fraction(0.76) }
         if d == .height(475) { return .height(475) }
+        if d == .height(523) { return .height(523) }
+        if d == .height(571) { return .height(571) }
         return fallback
     }
 }
@@ -1300,6 +1324,16 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             host.view.window?.rootViewController ?? host
         }
 
+        private func sheetBackgroundUIColor(for sheetKind: RootSheetKind) -> UIColor {
+            let palette = parent.isDark ? ThemePalette.ink : ThemePalette.paper
+            switch sheetKind {
+            case .triage:
+                return UIColor(palette.bg)
+            default:
+                return UIColor(palette.sheetBg)
+            }
+        }
+
         private func resolvePresentationMode(for sheetKind: RootSheetKind, host: FastSheetAnchorController) -> FastSheetPresentationMode {
             let activePresenter = presenter(for: host)
             let isDesktop = InterleafPlatform.isDesktopSheet(
@@ -1310,7 +1344,8 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                 kind: sheetKind,
                 isDesktop: isDesktop,
                 chapterBookChapters: parent.chapterBookChapters,
-                compareOpen: parent.compareOpen
+                compareOpen: parent.compareOpen,
+                containerSize: activePresenter.view.bounds.size
             )
         }
 
@@ -1329,20 +1364,38 @@ private struct FastSheetHost: UIViewControllerRepresentable {
 
             let target = parent.activeSheet
 
-            // 1. Same sheet still active -> update theme & detents (iPhone) or preferredContentSize (Mac/iPad) in place (<= 80ms)
+            // 1. Same sheet still active -> update theme, dynamic fold/unfold environment & detents/size in place (<= 80ms)
             if let target, target == presentedSheet, let hc = presentedHC {
                 let style: UIUserInterfaceStyle = parent.isDark ? .dark : .light
                 if hc.overrideUserInterfaceStyle != style {
                     hc.overrideUserInterfaceStyle = style
                 }
+                let bgColor = sheetBackgroundUIColor(for: target)
+                if hc.view.backgroundColor != bgColor {
+                    hc.view.backgroundColor = bgColor
+                }
                 hc.onEscapeKey = parent.onEscapeKey
                 hc.onToggleOmniboxKey = parent.onToggleOmniboxKey
 
                 let mode = resolvePresentationMode(for: target, host: host)
+                let wasDesktop: Bool = if case .desktopFormSheet = appliedPresentationMode { true } else { false }
+                let isDesktop: Bool = if case .desktopFormSheet = mode { true } else { false }
+                if wasDesktop != isDesktop {
+                    UIView.performWithoutAnimation {
+                        hc.rootView = AnyView(
+                            parent.makeContent(target)
+                                .environment(\.interleafDesktopSheet, isDesktop)
+                        )
+                    }
+                }
+
                 switch mode {
                 case .desktopFormSheet(let size):
                     if appliedPresentationMode != mode {
                         appliedPresentationMode = mode
+                        if let sheet = hc.sheetPresentationController {
+                            sheet.prefersGrabberVisible = false
+                        }
                         UIView.animate(
                             withDuration: InterleafMotion.snapDuration,
                             delay: 0,
@@ -1354,10 +1407,11 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                     }
                 case .compactBottomSheet:
                     appliedPresentationMode = mode
-                    if appliedDetentSpec != parent.detentSpec, let sheet = hc.sheetPresentationController {
+                    if (appliedDetentSpec != parent.detentSpec || wasDesktop != isDesktop), let sheet = hc.sheetPresentationController {
                         let prev = appliedDetentSpec
                         appliedDetentSpec = parent.detentSpec
-                        let detentsChanged = prev?.detents != parent.detentSpec.detents
+                        let detentsChanged = prev?.detents != parent.detentSpec.detents || wasDesktop != isDesktop
+                        sheet.prefersGrabberVisible = parent.detentSpec.detents.count > 1
                         UIView.animate(
                             withDuration: InterleafMotion.snapDuration,
                             delay: 0,
@@ -1382,6 +1436,7 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                 let isDesktop: Bool = if case .desktopFormSheet = mode { true } else { false }
                 appliedPresentationMode = mode
                 hc.overrideUserInterfaceStyle = parent.isDark ? .dark : .light
+                hc.view.backgroundColor = sheetBackgroundUIColor(for: target)
                 hc.onEscapeKey = parent.onEscapeKey
                 hc.onToggleOmniboxKey = parent.onToggleOmniboxKey
                 UIView.performWithoutAnimation {
@@ -1393,6 +1448,9 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                 }
                 switch mode {
                 case .desktopFormSheet(let size):
+                    if let sheet = hc.sheetPresentationController {
+                        sheet.prefersGrabberVisible = false
+                    }
                     UIView.animate(
                         withDuration: InterleafMotion.snapDuration,
                         delay: 0,
@@ -1403,6 +1461,7 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                     }
                 case .compactBottomSheet:
                     if let sheet = hc.sheetPresentationController {
+                        sheet.prefersGrabberVisible = self.parent.detentSpec.detents.count > 1
                         UIView.animate(
                             withDuration: InterleafMotion.snapDuration,
                             delay: 0,
@@ -1452,6 +1511,7 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                 )
             )
             hc.overrideUserInterfaceStyle = parent.isDark ? .dark : .light
+            hc.view.backgroundColor = sheetBackgroundUIColor(for: sheetKind)
             hc.isModalInPresentation = false
             hc.onEscapeKey = parent.onEscapeKey
             hc.onToggleOmniboxKey = parent.onToggleOmniboxKey
@@ -1462,7 +1522,7 @@ private struct FastSheetHost: UIViewControllerRepresentable {
                 hc.preferredContentSize = size
                 if let sheet = hc.sheetPresentationController {
                     sheet.prefersGrabberVisible = false
-                    sheet.preferredCornerRadius = 18
+                    sheet.preferredCornerRadius = nil
                     sheet.prefersEdgeAttachedInCompactHeight = true
                     sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = true
                     sheet.delegate = self
@@ -1470,8 +1530,10 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             case .compactBottomSheet:
                 hc.modalPresentationStyle = .pageSheet
                 if let sheet = hc.sheetPresentationController {
-                    sheet.prefersGrabberVisible = true
-                    sheet.preferredCornerRadius = 22
+                    sheet.prefersGrabberVisible = parent.detentSpec.detents.count > 1
+                    sheet.preferredCornerRadius = nil
+                    sheet.prefersEdgeAttachedInCompactHeight = true
+                    sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = true
                     sheet.detents = parent.detentSpec.detents.map { $0.uiDetent() }
                     sheet.selectedDetentIdentifier = parent.detentSpec.selected.identifier
                     sheet.delegate = self

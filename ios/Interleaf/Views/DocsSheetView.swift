@@ -41,12 +41,15 @@ struct DocsSheetView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
-                            Button("Done") {
+                            Button {
                                 InterleafHaptics.soft()
                                 store.openPanel = .none
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(p.inkSoft)
                             }
-                            .font(InterleafFonts.ui(15, weight: .semibold))
-                            .foregroundStyle(p.accent)
+                            .accessibilityLabel("Close Docs & Help")
                         }
                     }
             }
