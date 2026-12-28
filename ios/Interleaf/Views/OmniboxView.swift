@@ -18,7 +18,6 @@ struct OmniboxView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.interleafDesktopSheet) private var isDesktopSheet
     @Bindable var store: ReaderStore
-    var duoAxis: DuoSplitAxis = .horizontal
     @State private var inputFocused: Bool = true
     @State private var blurToken: Int = 0
     @State private var selectedIndex: Int = 0
@@ -1197,8 +1196,6 @@ struct OmniboxView: View {
         case setTranslation(BibleTranslation)
         case toggleLayout
         case toggleRaw
-        case toggleDuo
-        case flipDuoSide
         case format
         case markRead
         case routeBibleAuth
@@ -1694,10 +1691,6 @@ struct OmniboxView: View {
     private func buildCommandCatalog(query cmdQuery: String, brainstormSeed: String = "") -> [CommandCatalogEntry] {
         let wantsLabel = ScriptureLabelOmniboxParser.matchesBareCommand(cmdQuery)
         let proposalCount = store.primaryProposals.count
-        let isVerticalDuo = duoAxis == .vertical
-        let nextSideLabel = isVerticalDuo
-            ? (store.duoRawSide == .trailing ? "top" : "bottom")
-            : (store.duoRawSide == .trailing ? "left" : "right")
         let seedTrim = brainstormSeed.trimmingCharacters(in: .whitespacesAndNewlines)
         let seedPreview = seedTrim.count > 56 ? "\(seedTrim.prefix(55).trimmingCharacters(in: .whitespaces))…" : seedTrim
         var list: [CommandCatalogEntry] = []
@@ -1844,36 +1837,6 @@ struct OmniboxView: View {
             match: ["raw", "leaf", "source", "code", "view"],
             directMatch: ["raw", ".leaf"],
             entry: OmniEntry(id: "act:raw", section: "View", icon: "chevron.left.forwardslash.chevron.right", title: "Toggle Raw .leaf editor", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleRaw)
-        ))
-        list.append(CommandCatalogEntry(
-            match: ["duo", "split", "dual", "single", "side", "stack", "pane", "raw", "view"],
-            directMatch: ["duo", "split view", "dual screen"],
-            entry: OmniEntry(
-                id: "act:duo",
-                section: "View",
-                icon: isVerticalDuo ? "rectangle.split.1x2" : "rectangle.split.2x1",
-                title: store.viewMode == .duo ? "Exit Duo split view" : "Open Duo split view",
-                subtitle: isVerticalDuo ? "Reader + Raw .leaf stacked" : "Reader + Raw .leaf side by side",
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .toggleDuo
-            )
-        ))
-        list.append(CommandCatalogEntry(
-            match: ["duo", "flip", "swap", "left", "right", "top", "bottom", "side", "view"],
-            directMatch: ["flip duo", "swap duo"],
-            entry: OmniEntry(
-                id: "act:duo-flip",
-                section: "View",
-                icon: isVerticalDuo ? "arrow.up.arrow.down" : "arrow.left.arrow.right",
-                title: "Move Raw .leaf to \(nextSideLabel) (Duo)",
-                subtitle: nil,
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .flipDuoSide
-            )
         ))
         list.append(CommandCatalogEntry(
             match: ["kjv", "king james", "translation", "view"],
@@ -2702,20 +2665,6 @@ struct OmniboxView: View {
             closeOmnibox()
         case .toggleRaw:
             store.viewMode = store.viewMode == .raw ? .reader : .raw
-            closeOmnibox()
-        case .toggleDuo:
-            if let onToggleDuo = InterleafCommandHub.shared.onToggleDuo {
-                onToggleDuo()
-            } else {
-                store.toggleDuo()
-            }
-            closeOmnibox()
-        case .flipDuoSide:
-            if let onFlipDuoSide = InterleafCommandHub.shared.onFlipDuoSide {
-                onFlipDuoSide()
-            } else {
-                store.flipDuoSide()
-            }
             closeOmnibox()
         case .format:
             store.formatSource()

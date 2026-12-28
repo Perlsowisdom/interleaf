@@ -11,13 +11,7 @@ struct RawWorkspaceView: View {
     @Bindable var store: ReaderStore
     @Binding var dockHidden: Bool
     var keyboardVisible: Bool = false
-    var isDuoMode: Bool = false
-    var duoAxis: DuoSplitAxis = .horizontal
-    var canSplitDuo: Bool = false
-    var suppressBottomVeil: Bool = false
-    var commandHub: InterleafCommandHub = .shared
     var onRequestImportFile: (() -> Void)? = nil
-    var onEditorFocusChanged: ((Bool) -> Void)? = nil
     @State private var isDropTargeted: Bool = false
     @State private var editorIsFocused: Bool = false
     @State private var chapterDraft: String = ""
@@ -44,9 +38,6 @@ struct RawWorkspaceView: View {
     @State private var guideShowAll: Bool = false
     @State private var needsFormat: Bool = false
     @State private var formatCheckTask: Task<Void, Never>? = nil
-    @State private var duoCursorSyncTask: Task<Void, Never>? = nil
-    @State private var lastSyncedDuoCursorRef: String? = nil
-    @State private var suppressCursorSyncUntil: CFTimeInterval = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var rawScopeNS
 
@@ -185,138 +176,7 @@ struct RawWorkspaceView: View {
                     .help(findOpen ? "Close find (Esc)" : "Find and replace (⌘F)")
                     .accessibilityLabel(findOpen ? "Close find and replace" : "Find and replace in script")
 
-                    if isDuoMode {
-                        let isVertical = duoAxis == .vertical
-                        let swapIcon = isVertical ? "arrow.up.arrow.down" : "arrow.left.arrow.right"
-                        let swapLabel: String = {
-                            if isVertical {
-                                return store.duoRawSide == .trailing ? "Move Raw .leaf to top" : "Move Raw .leaf to bottom"
-                            }
-                            return store.duoRawSide == .trailing ? "Move Raw .leaf to left" : "Move Raw .leaf to right"
-                        }()
-                        Button {
-                            InterleafHaptics.select()
-                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                store.flipDuoSide(supportsSplit: true)
-                            }
-                        } label: {
-                            Image(systemName: swapIcon)
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(p.inkSoft)
-                                .frame(width: 32, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
-                        .hoverEffect(.highlight)
-                        .help("\(swapLabel) (⌥⌘\\)")
-                        .accessibilityLabel(swapLabel)
-                    }
-
-                    // 1-tap Duo <-> Single Raw toggle on full-width Raw and iPhone portrait stacked Duo
-                    // (horizontal Duo keeps this toggle in the bottom pill so narrow panes stay uncrowded)
-                    if canSplitDuo && (!isDuoMode || duoAxis == .vertical) {
-                        let isVertical = duoAxis == .vertical
-                        let splitIcon = isVertical ? "rectangle.split.1x2" : "rectangle.split.2x1"
-                        Button {
-                            InterleafHaptics.medium()
-                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                if isDuoMode {
-                                    store.viewMode = .raw
-                                } else {
-                                    store.setDuo(side: store.duoRawSide, supportsSplit: canSplitDuo)
-                                }
-                            }
-                        } label: {
-                            Image(systemName: splitIcon)
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(isDuoMode ? p.accent : p.inkSoft)
-                                .frame(width: 32, height: 32)
-                                .background(
-                                    isDuoMode ? p.accentSoft : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
-                        .hoverEffect(.highlight)
-                        .help(isDuoMode ? "Expand to single-screen Raw .leaf" : "Open Duo split view (⌘\\)")
-                        .accessibilityLabel(isDuoMode ? "Switch to single-screen Raw .leaf" : "Open Duo split view")
-                    }
-
                     Menu {
-                        if canSplitDuo {
-                            let isVertical = duoAxis == .vertical
-                            Section("Duo View") {
-                                if isDuoMode {
-                                    Button {
-                                        InterleafHaptics.select()
-                                        withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                            store.flipDuoSide(supportsSplit: true)
-                                        }
-                                    } label: {
-                                        Label(
-                                            isVertical
-                                                ? (store.duoRawSide == .trailing ? "Move Raw to Top" : "Move Raw to Bottom")
-                                                : (store.duoRawSide == .trailing ? "Move Raw to Left" : "Move Raw to Right"),
-                                            systemImage: isVertical ? "arrow.up.arrow.down" : "arrow.left.arrow.right"
-                                        )
-                                    }
-
-                                    if abs(store.duoSplitRatio - DuoLayoutSpec.defaultSplitRatio) > DuoLayoutSpec.centerSnapTolerance {
-                                        Button {
-                                            InterleafHaptics.soft()
-                                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                                store.resetDuoSplitRatio()
-                                            }
-                                        } label: {
-                                            Label(
-                                                "Reset 50/50 Split",
-                                                systemImage: isVertical ? "rectangle.split.1x2" : "rectangle.split.2x1"
-                                            )
-                                        }
-                                    }
-
-                                    Button {
-                                        InterleafHaptics.medium()
-                                        store.viewMode = .raw
-                                    } label: {
-                                        Label("Full-Screen Raw", systemImage: "arrow.up.left.and.arrow.down.right")
-                                    }
-
-                                    Button {
-                                        InterleafHaptics.medium()
-                                        store.viewMode = .reader
-                                    } label: {
-                                        Label("Close Duo", systemImage: "book")
-                                    }
-                                } else {
-                                    Button {
-                                        InterleafHaptics.medium()
-                                        withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                            store.setDuo(side: .trailing, supportsSplit: true)
-                                        }
-                                    } label: {
-                                        Label(
-                                            isVertical ? "Duo: Raw on Bottom" : "Duo: Raw on Right",
-                                            systemImage: isVertical ? "rectangle.bottomhalf.inset.filled" : "sidebar.right"
-                                        )
-                                    }
-
-                                    Button {
-                                        InterleafHaptics.medium()
-                                        withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                                            store.setDuo(side: .leading, supportsSplit: true)
-                                        }
-                                    } label: {
-                                        Label(
-                                            isVertical ? "Duo: Raw on Top" : "Duo: Raw on Left",
-                                            systemImage: isVertical ? "rectangle.tophalf.inset.filled" : "sidebar.left"
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
                         Section("Order") {
                             ForEach(OrderMode.allCases) { mode in
                                 Button {
@@ -377,9 +237,9 @@ struct RawWorkspaceView: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, isDuoMode ? 12 : 16)
+            .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .frame(maxWidth: isDuoMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity))
+            .frame(maxWidth: InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity)
             .frame(maxWidth: .infinity)
             .background(p.bg)
             .zIndex(10)
@@ -641,7 +501,7 @@ struct RawWorkspaceView: View {
                 }
             }()
 
-            let showEditorBottomBleed = !suppressBottomVeil && !keyboardVisible && visibleDiags.isEmpty
+            let showEditorBottomBleed = !keyboardVisible && visibleDiags.isEmpty
 
             let initialLanding = store.resolveRawLanding(
                 scope: store.rawScope,
@@ -659,7 +519,6 @@ struct RawWorkspaceView: View {
                     palette: p,
                     placeholder: editorPlaceholder,
                     keyboardVisible: keyboardVisible,
-                    compactBottomInset: suppressBottomVeil,
                     isEditable: !isReadOnly,
                     initialLanding: initialLanding,
                     bridge: editorBridge,
@@ -706,14 +565,12 @@ struct RawWorkspaceView: View {
                     },
                     onEditorBeginEditing: {
                         editorIsFocused = true
-                        onEditorFocusChanged?(true)
                         if activeFindField != nil {
                             activeFindField = nil
                         }
                     },
                     onEditorEndEditing: {
                         editorIsFocused = false
-                        onEditorFocusChanged?(false)
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -726,7 +583,7 @@ struct RawWorkspaceView: View {
                         .padding(.horizontal, 21)
                         .padding(.top, 16)
                         .frame(
-                            maxWidth: isDuoMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity),
+                            maxWidth: InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity,
                             alignment: .leading
                         )
                         .frame(maxWidth: .infinity)
@@ -821,11 +678,8 @@ struct RawWorkspaceView: View {
             }
         }
         .onAppear {
-            suppressCursorSyncUntil = CACurrentMediaTime() + 0.45
             syncChapterDraft(force: true)
-            if store.pendingRawJumpRef != nil {
-                performPendingRawJumpIfNeeded()
-            } else if store.isRawEditable {
+            if store.isRawEditable {
                 jumpForOrderMode(store.orderMode)
                 if store.activeRawDocument.diagnostics.contains(where: { $0.code == "W007" }) {
                     store.corpus.loadFullCorpusIfNeeded()
@@ -833,45 +687,31 @@ struct RawWorkspaceView: View {
                 }
             }
             scheduleFormatCheck(immediate: true)
-            commandHub.onRawOpenFind = { withReplace in
+            InterleafCommandHub.shared.onRawOpenFind = { withReplace in
                 openFindBar(withReplace: withReplace)
             }
-            commandHub.onRawCloseFind = {
+            InterleafCommandHub.shared.onRawCloseFind = {
                 guard findOpen else { return false }
                 closeFindBar()
                 return true
             }
-            commandHub.onRawFormat = {
+            InterleafCommandHub.shared.onRawFormat = {
                 guard store.isRawEditable else { return }
                 applyFormatPreservingPosition()
             }
-            commandHub.onRawFocus = {
-                editorBridge.focusEditor()
-            }
         }
         .onDisappear {
-            onEditorFocusChanged?(false)
             store.recordCanonicalCursorIfActive(liveCursorUTF16)
             formatCheckTask?.cancel()
             formatCheckTask = nil
-            duoCursorSyncTask?.cancel()
-            duoCursorSyncTask = nil
-            commandHub.onRawOpenFind = nil
-            commandHub.onRawCloseFind = nil
-            commandHub.onRawFormat = nil
-            commandHub.onRawFocus = nil
+            InterleafCommandHub.shared.onRawOpenFind = nil
+            InterleafCommandHub.shared.onRawCloseFind = nil
+            InterleafCommandHub.shared.onRawFormat = nil
         }
         .onChange(of: cursorUTF16) { _, newCursor in
             store.recordCanonicalCursorIfActive(newCursor)
-            if isDuoMode && editorIsFocused && CACurrentMediaTime() >= suppressCursorSyncUntil {
-                scheduleDuoCursorSync(at: newCursor)
-            }
-        }
-        .onChange(of: store.rawJumpEpoch) { _, _ in
-            performPendingRawJumpIfNeeded()
         }
         .onChange(of: store.currentChapter) { _, _ in
-            suppressCursorSyncUntil = CACurrentMediaTime() + 0.35
             syncChapterDraft(force: true)
             scheduleFormatCheck(immediate: true)
         }
@@ -1415,7 +1255,6 @@ struct RawWorkspaceView: View {
     }
 
     private func jumpForOrderMode(_ mode: OrderMode) {
-        suppressCursorSyncUntil = CACurrentMediaTime() + 0.35
         let text = currentActiveText()
         let landing = store.resolveRawLanding(
             scope: store.rawScope,
@@ -1432,133 +1271,6 @@ struct RawWorkspaceView: View {
         case .top:
             cursorUTF16 = 0
             editorBridge.requestScrollToTop()
-        }
-    }
-
-    /// Resolves the best-matching `@REF` header line range for `canonicalRef` in `.leaf` text
-    /// using the single-source Rust FFI reference parser (`InterleafFFI.parseRef` + `BibleCanon.refInScope`).
-    /// Priority: exact ref match > containing verse range > chapter header fallback.
-    static func anchorRange(for canonicalRef: String, in text: String) -> NSRange? {
-        guard let target = InterleafFFI.parseRef(canonicalRef) else { return nil }
-        let targetCanon = target.canonical
-        let targetChapter = target.chapter.map { "\(target.book).\($0)" }
-        let ns = text as NSString
-        let totalLen = ns.length
-        guard totalLen > 0 else { return nil }
-
-        var firstContaining: NSRange? = nil
-        var firstChapter: NSRange? = nil
-        var offset = 0
-
-        while offset < totalLen {
-            let lineRange = ns.lineRange(for: NSRange(location: offset, length: 0))
-            let rawLine = ns.substring(with: lineRange)
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.hasPrefix("@") {
-                let token = extractHeaderRefToken(from: trimmed)
-                if !token.isEmpty, let parsed = InterleafFFI.parseRef(token) {
-                    let cleanRange = NSRange(location: lineRange.location, length: min(lineRange.length, max(1, (trimmed as NSString).length)))
-                    if parsed.canonical == targetCanon {
-                        return cleanRange
-                    }
-                    if firstContaining == nil && parsed.verseStart != nil && BibleCanon.refInScope(targetCanon, scope: parsed.canonical) {
-                        firstContaining = cleanRange
-                    }
-                    if firstChapter == nil, let tc = targetChapter, parsed.canonical == tc {
-                        firstChapter = cleanRange
-                    }
-                }
-            }
-            let next = NSMaxRange(lineRange)
-            if next <= offset { break }
-            offset = next
-        }
-        return firstContaining ?? firstChapter
-    }
-
-    /// Resolves the enclosing `@REF` block header above `offset` in `.leaf` text via single-source Rust FFI.
-    /// Returns `nil` when the caret is in the document header or inside a top-level `chain`/`rule` block.
-    static func enclosingBlockRef(atUTF16Offset offset: Int, in text: String) -> String? {
-        let ns = text as NSString
-        let totalLen = ns.length
-        guard totalLen > 0 else { return nil }
-        let clamped = max(0, min(offset, totalLen))
-        let targetLineStart = ns.lineRange(for: NSRange(location: clamped == totalLen ? max(0, totalLen - 1) : clamped, length: 0)).location
-
-        var currentRef: String? = nil
-        var pos = 0
-        while pos <= targetLineStart && pos < totalLen {
-            let lineRange = ns.lineRange(for: NSRange(location: pos, length: 0))
-            let rawLine = ns.substring(with: lineRange)
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                let startsIndented = rawLine.first == " " || rawLine.first == "\t"
-                if !startsIndented {
-                    if trimmed.hasPrefix("@") {
-                        let token = extractHeaderRefToken(from: trimmed)
-                        currentRef = token.isEmpty ? nil : InterleafFFI.parseRef(token)?.canonical
-                    } else if !trimmed.hasPrefix("//") {
-                        // Top-level non-@ directive (`title`, `chain`, `rule`, `:::`, etc.) ends any prior @REF block.
-                        currentRef = nil
-                    }
-                }
-            }
-            let next = NSMaxRange(lineRange)
-            if next <= pos { break }
-            pos = next
-        }
-        return currentRef
-    }
-
-    private static func extractHeaderRefToken(from trimmedAtLine: String) -> String {
-        guard trimmedAtLine.hasPrefix("@") else { return "" }
-        let afterAt = trimmedAtLine.dropFirst()
-        var out = ""
-        for ch in afterAt {
-            if ch == " " || ch == "\t" || ch == "[" || ch == "#" || ch == "/" || ch == "," {
-                break
-            }
-            out.append(ch)
-        }
-        return out
-    }
-
-    private func performPendingRawJumpIfNeeded() {
-        guard let targetRef = store.pendingRawJumpRef else { return }
-        let shouldFocus = store.pendingRawJumpFocus
-        store.pendingRawJumpRef = nil
-        store.pendingRawJumpFocus = false
-
-        suppressCursorSyncUntil = CACurrentMediaTime() + 0.45
-        syncChapterDraft(force: true)
-        let activeText = currentActiveText()
-        if let anchor = Self.anchorRange(for: targetRef, in: activeText) {
-            let caret = NSRange(location: anchor.location, length: 0)
-            cursorUTF16 = anchor.location
-            if editorBridge.coordinator?.textView != nil {
-                editorBridge.scrollToRange(caret, select: true, animated: true)
-            } else {
-                editorBridge.pendingScrollSelect = true
-                editorBridge.pendingScrollRange = caret
-            }
-        }
-        if shouldFocus {
-            DispatchQueue.main.async {
-                editorBridge.focusEditor()
-            }
-        }
-    }
-
-    private func scheduleDuoCursorSync(at offset: Int) {
-        duoCursorSyncTask?.cancel()
-        duoCursorSyncTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled, isDuoMode else { return }
-            let text = currentActiveText()
-            guard let blockRef = Self.enclosingBlockRef(atUTF16Offset: offset, in: text) else { return }
-            guard blockRef != lastSyncedDuoCursorRef else { return }
-            lastSyncedDuoCursorRef = blockRef
-            store.syncReaderToRawCursorRef(blockRef, allowChapterSwitch: store.rawScope != .chapter)
         }
     }
 
@@ -1891,7 +1603,7 @@ struct RawWorkspaceView: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 10)
-        .padding(.bottom, (keyboardVisible || suppressBottomVeil) ? 10 : 86)
+        .padding(.bottom, keyboardVisible ? 10 : 86)
         .background(p.subtle)
         .overlay(alignment: .top) {
             Rectangle().fill(p.border).frame(height: 1)
@@ -2127,7 +1839,7 @@ struct RawWorkspaceView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .frame(maxWidth: isDuoMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass) ? 760 : .infinity))
+        .frame(maxWidth: InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity)
         .frame(maxWidth: .infinity)
         .background(p.subtle)
         .onAppear {
@@ -2334,12 +2046,6 @@ final class LeafEditorBridge {
     func resignFirstResponder() {
         if let tv = coordinator?.textView, tv.isFirstResponder {
             tv.resignFirstResponder()
-        }
-    }
-
-    func focusEditor() {
-        if let tv = coordinator?.textView, tv.isEditable, !tv.isFirstResponder {
-            tv.becomeFirstResponder()
         }
     }
 
@@ -3671,7 +3377,6 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     let palette: ThemePalette
     let placeholder: String
     let keyboardVisible: Bool
-    var compactBottomInset: Bool = false
     var isEditable: Bool = true
     var initialLanding: ReaderStore.RawLandingTarget = .top
     var bridge: LeafEditorBridge? = nil
@@ -3777,9 +3482,8 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         tv.isEditable = isEditable
         tv.isSelectable = true
         tv.contentInsetAdjustmentBehavior = .never
-        let useCompactBottom = keyboardVisible || compactBottomInset
-        tv.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: useCompactBottom ? 20 : 148, right: 16)
-        tv.verticalScrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: useCompactBottom ? 0 : 96, right: 0)
+        tv.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 148, right: 16)
+        tv.verticalScrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: 96, right: 0)
         tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
         tv.text = text
         let nsLen = (text as NSString).length
@@ -3857,12 +3561,11 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         }
 
         let sideInset: CGFloat = tv.bounds.width > 760 ? max(16, floor((tv.bounds.width - 728) / 2)) : 16
-        let useCompactBottom = keyboardVisible || compactBottomInset
-        let desiredInset = UIEdgeInsets(top: 16, left: sideInset, bottom: useCompactBottom ? 20 : 148, right: sideInset)
+        let desiredInset = UIEdgeInsets(top: 16, left: sideInset, bottom: keyboardVisible ? 20 : 148, right: sideInset)
         if tv.textContainerInset != desiredInset {
             tv.textContainerInset = desiredInset
         }
-        let desiredIndicatorInset = UIEdgeInsets(top: 0, left: 0, bottom: useCompactBottom ? 0 : 96, right: 0)
+        let desiredIndicatorInset = UIEdgeInsets(top: 0, left: 0, bottom: keyboardVisible ? 0 : 96, right: 0)
         if tv.verticalScrollIndicatorInsets != desiredIndicatorInset {
             tv.verticalScrollIndicatorInsets = desiredIndicatorInset
         }
