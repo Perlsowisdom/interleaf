@@ -30,11 +30,12 @@ struct RootReaderView: View {
         GeometryReader { geo in
             let canSideBySide = DuoLayoutSpec.supportsSideBySide(containerWidth: geo.size.width)
             let canSplitDuo = DuoLayoutSpec.supportsSplit(containerSize: geo.size)
+            let effectiveCompactFallback: ViewMode = rawEditorFocused ? .raw : store.duoCompactPane
             let layout = DuoLayoutSpec.resolve(
                 viewMode: store.viewMode,
                 rawSide: store.duoRawSide,
                 readerRatio: store.duoSplitRatio,
-                compactFallbackPane: store.duoCompactPane,
+                compactFallbackPane: effectiveCompactFallback,
                 containerSize: geo.size
             )
             let isVerticalDuo = layout.isDuoActive && layout.axis == .vertical
@@ -53,26 +54,21 @@ struct RootReaderView: View {
             ZStack(alignment: .bottom) {
                 // Layer 0 / 0B — Book Reader (always kept mounted at stable identity to preserve scroll position & 0ms swaps)
                 // + Raw `.leaf` (full-screen, side-by-side horizontal Duo, or stacked vertical Duo across a 1px architectural crease).
-                ZStack(alignment: .topLeading) {
-                    Color.clear
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .allowsHitTesting(false)
-
+                // Placed via `DuoSplitLayout` so bottom-positioned panes receive true layout bounds & bottom safe-area edges.
+                DuoSplitLayout(
+                    geometry: layout,
+                    dividerHitThickness: layout.axis == .vertical ? 28 : 16
+                ) {
                     ReaderStreamView(
                         store: store,
                         dockHidden: readerDockHidden,
                         suppressBottomVeil: readerOnTopInVerticalDuo
                     )
-                    .frame(
-                        width: layout.readerFrame.width,
-                        height: isVerticalDuo ? layout.readerFrame.height : nil
-                    )
-                    .frame(maxHeight: isVerticalDuo ? nil : .infinity)
                     .clipped()
-                    .offset(x: layout.readerFrame.minX, y: layout.readerFrame.minY)
                     .opacity(layout.showsReader ? 1 : 0)
                     .allowsHitTesting(layout.showsReader)
                     .accessibilityHidden(!layout.showsReader)
+                    .layoutValue(key: DuoPaneSlotKey.self, value: .reader)
                     .zIndex(0)
 
                     if layout.showsRaw {
@@ -90,16 +86,14 @@ struct RootReaderView: View {
                                 if rawEditorFocused != focused {
                                     rawEditorFocused = focused
                                 }
+                                if focused && store.viewMode == .duo {
+                                    store.duoCompactPane = .raw
+                                }
                             }
                         )
-                        .frame(
-                            width: layout.rawFrame.width,
-                            height: isVerticalDuo ? layout.rawFrame.height : nil
-                        )
-                        .frame(maxHeight: isVerticalDuo ? nil : .infinity)
                         .clipped()
-                        .offset(x: layout.rawFrame.minX, y: layout.rawFrame.minY)
                         .transition(.identity)
+                        .layoutValue(key: DuoPaneSlotKey.self, value: .raw)
                         .zIndex(1)
                     }
 
@@ -139,20 +133,12 @@ struct RootReaderView: View {
                                 store.duoSplitRatio = clamped
                             }
                         )
-                        .frame(
-                            width: layout.axis == .horizontal ? 16 : geo.size.width,
-                            height: layout.axis == .vertical ? 16 : nil
-                        )
-                        .frame(maxHeight: layout.axis == .horizontal ? .infinity : nil)
                         .ignoresSafeArea(.container, edges: layout.axis == .horizontal ? .bottom : [])
-                        .offset(
-                            x: layout.axis == .horizontal ? (dividerPos - 7.5) : 0,
-                            y: layout.axis == .vertical ? (dividerPos - 7.5) : 0
-                        )
+                        .layoutValue(key: DuoPaneSlotKey.self, value: .divider)
                         .zIndex(5)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(p.bg.ignoresSafeArea())
                 .zIndex(0)
 
@@ -596,7 +582,10 @@ struct RootReaderView: View {
                 store.openPanel = .none
             }
         case .omnibox:
-            OmniboxView(store: store)
+            OmniboxView(
+                store: store,
+                duoAxis: DuoLayoutSpec.preferredAxis(for: containerSize) ?? .horizontal
+            )
         case .docs:
             DocsSheetView(store: store)
         case .spaces:
@@ -1716,6 +1705,72 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             else { return }
             appliedDetentSpec = FastSheetDetentSpec(detents: parent.detentSpec.detents, selected: matched)
             parent.onDetentChanged(matched)
+        }
+    }
+}
+
+// MARK: - Structural-Identity Duo Split Layout
+
+private enum DuoPaneSlot: Equatable {
+    case reader
+    case raw
+    case divider
+}
+
+private struct DuoPaneSlotKey: LayoutValueKey {
+    static let defaultValue: DuoPaneSlot = .reader
+}
+
+/// Custom SwiftUI `Layout` placing Reader, Raw `.leaf`, and the architectural crease divider
+/// at their exact resolved frames while keeping structural identity stable across single <-> Duo
+/// and horizontal <-> vertical transitions (so `ScrollView` never remounts and bottom-placed panes
+/// receive true bottom safe-area edges without spurious top-safe-area bleed).
+private struct DuoSplitLayout: Layout {
+    let geometry: DuoLayoutSpec.Geometry
+    let dividerHitThickness: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(
+            width: proposal.width ?? max(geometry.readerFrame.maxX, geometry.rawFrame.maxX),
+            height: proposal.height ?? max(geometry.readerFrame.maxY, geometry.rawFrame.maxY)
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+            switch subview[DuoPaneSlotKey.self] {
+            case .reader:
+                let f = geometry.readerFrame
+                subview.place(
+                    at: CGPoint(x: bounds.minX + f.minX, y: bounds.minY + f.minY),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: f.width, height: f.height)
+                )
+            case .raw:
+                let f = geometry.rawFrame
+                subview.place(
+                    at: CGPoint(x: bounds.minX + f.minX, y: bounds.minY + f.minY),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: f.width, height: f.height)
+                )
+            case .divider:
+                guard let pos = geometry.dividerPosition else { continue }
+                let half = (dividerHitThickness - DuoLayoutSpec.dividerWidth) / 2
+                switch geometry.axis {
+                case .horizontal:
+                    subview.place(
+                        at: CGPoint(x: bounds.minX + pos - half, y: bounds.minY),
+                        anchor: .topLeading,
+                        proposal: ProposedViewSize(width: dividerHitThickness, height: bounds.height)
+                    )
+                case .vertical:
+                    subview.place(
+                        at: CGPoint(x: bounds.minX, y: bounds.minY + pos - half),
+                        anchor: .topLeading,
+                        proposal: ProposedViewSize(width: bounds.width, height: dividerHitThickness)
+                    )
+                }
+            }
         }
     }
 }

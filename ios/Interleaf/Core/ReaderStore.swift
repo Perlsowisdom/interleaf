@@ -100,14 +100,14 @@ enum DuoSplitAxis: String, Equatable, Sendable {
 
 /// Pure, testable split-pane geometry resolver for Duo view (Reader + Raw `.leaf`).
 /// Adapts natively across all Apple form factors:
-/// - Side-by-side (`.horizontal`) when usable width >= `minSplitWidth` (`640pt`: iPad, Mac, iPhone landscape).
+/// - Side-by-side (`.horizontal`) when usable width >= `minSplitWidth` (`560pt`: iPad, Mac, iPhone landscape incl. Display Zoom).
 /// - Stacked top/bottom (`.vertical`) when narrow width has height >= `minStackedHeight` (`320pt`: iPhone portrait,
 ///   even with the software keyboard open).
-/// - Graceful single-pane fallback only when both width < `640pt` and height < `320pt`.
+/// - Graceful single-pane fallback only when both width < `560pt` and height < `320pt`.
 enum DuoLayoutSpec {
-    static let minSplitWidth: CGFloat = 640
+    static let minSplitWidth: CGFloat = 560
     static let minStackedHeight: CGFloat = 320
-    static let minPaneWidth: CGFloat = 280
+    static let minPaneWidth: CGFloat = 260
     static let minPaneHeight: CGFloat = 140
     static let dividerWidth: CGFloat = 1
     static let defaultSplitRatio: Double = 0.5

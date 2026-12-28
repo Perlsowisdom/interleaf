@@ -4476,13 +4476,56 @@ by human:dylan
         // 1. DuoLayoutSpec responsive horizontal (side-by-side) & vertical (stacked portrait) frame math
         XCTAssertFalse(DuoLayoutSpec.supportsSideBySide(containerWidth: 393))
         XCTAssertFalse(DuoLayoutSpec.supportsSideBySide(containerWidth: 440))
+        XCTAssertTrue(DuoLayoutSpec.supportsSideBySide(containerWidth: 560))
+        XCTAssertTrue(DuoLayoutSpec.supportsSideBySide(containerWidth: 575)) // iPhone Display Zoom landscape
         XCTAssertTrue(DuoLayoutSpec.supportsSideBySide(containerWidth: 640))
         XCTAssertTrue(DuoLayoutSpec.supportsSideBySide(containerWidth: 756))
         XCTAssertTrue(DuoLayoutSpec.supportsSideBySide(containerWidth: 1024))
         XCTAssertEqual(DuoLayoutSpec.preferredAxis(for: CGSize(width: 393, height: 852)), .vertical)
+        XCTAssertEqual(DuoLayoutSpec.preferredAxis(for: CGSize(width: 575, height: 299)), .horizontal)
         XCTAssertEqual(DuoLayoutSpec.preferredAxis(for: CGSize(width: 756, height: 393)), .horizontal)
         XCTAssertEqual(DuoLayoutSpec.preferredAxis(for: CGSize(width: 1024, height: 768)), .horizontal)
         XCTAssertNil(DuoLayoutSpec.preferredAxis(for: CGSize(width: 320, height: 260)))
+
+        // Single-screen modes (.reader / .raw) always render full-frame on iPhone portrait & landscape
+        let singlePortraitReader = DuoLayoutSpec.resolve(
+            viewMode: .reader,
+            rawSide: .trailing,
+            readerRatio: 0.5,
+            compactFallbackPane: .reader,
+            containerSize: CGSize(width: 393, height: 852)
+        )
+        XCTAssertFalse(singlePortraitReader.isDuoActive)
+        XCTAssertTrue(singlePortraitReader.showsReader)
+        XCTAssertFalse(singlePortraitReader.showsRaw)
+        XCTAssertEqual(singlePortraitReader.readerFrame, CGRect(x: 0, y: 0, width: 393, height: 852))
+        XCTAssertNil(singlePortraitReader.dividerPosition)
+
+        let singleLandscapeRaw = DuoLayoutSpec.resolve(
+            viewMode: .raw,
+            rawSide: .trailing,
+            readerRatio: 0.5,
+            compactFallbackPane: .raw,
+            containerSize: CGSize(width: 756, height: 393)
+        )
+        XCTAssertFalse(singleLandscapeRaw.isDuoActive)
+        XCTAssertFalse(singleLandscapeRaw.showsReader)
+        XCTAssertTrue(singleLandscapeRaw.showsRaw)
+        XCTAssertEqual(singleLandscapeRaw.rawFrame, CGRect(x: 0, y: 0, width: 756, height: 393))
+        XCTAssertNil(singleLandscapeRaw.dividerPosition)
+
+        // iPhone Display Zoom landscape resolves cleanly to side-by-side horizontal Duo
+        let zoomLandscapeDuo = DuoLayoutSpec.resolve(
+            viewMode: .duo,
+            rawSide: .trailing,
+            readerRatio: 0.5,
+            compactFallbackPane: .reader,
+            containerSize: CGSize(width: 575, height: 299)
+        )
+        XCTAssertTrue(zoomLandscapeDuo.isDuoActive)
+        XCTAssertEqual(zoomLandscapeDuo.axis, .horizontal)
+        XCTAssertGreaterThanOrEqual(zoomLandscapeDuo.readerFrame.width, DuoLayoutSpec.minPaneWidth - 1)
+        XCTAssertGreaterThanOrEqual(zoomLandscapeDuo.rawFrame.width, DuoLayoutSpec.minPaneWidth - 1)
 
         // iPhone portrait resolves cleanly to native stacked top/bottom Duo split
         let portraitBottomRaw = DuoLayoutSpec.resolve(

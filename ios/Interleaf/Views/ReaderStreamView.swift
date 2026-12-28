@@ -210,6 +210,7 @@ private final class ChapterScrollMetricsBox {
     var scrollingDown: Bool { dockTracker.scrollingDown }
     var isUserScrolling: Bool = false
     var isDecelerating: Bool = false
+    var hasUserScrolledSinceEpoch: Bool = false
     var suppressEdgeLoadsUntil: CFTimeInterval = 0
     var lastEdgeLoadAt: CFTimeInterval = 0
     var prependAnchor: (chapter: String, lastTopY: CGFloat, expiresAt: CFTimeInterval)?
@@ -361,7 +362,7 @@ struct ReaderStreamView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
-                .padding(.bottom, 120)
+                .padding(.bottom, suppressBottomVeil ? 24 : 120)
                 .frame(maxWidth: 660)
                 .frame(maxWidth: .infinity)
                 .coordinateSpace(name: "readerStreamContent")
@@ -380,6 +381,7 @@ struct ReaderStreamView: View {
             .scrollIndicators(.hidden)
             .onAppear {
                 scrollMetrics.visibleChapters = store.visibleChapters
+                scrollMetrics.hasUserScrolledSinceEpoch = false
                 scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.55
                 alignInitialScrollPosition(proxy: proxy)
             }
@@ -389,8 +391,8 @@ struct ReaderStreamView: View {
             .onChange(of: store.corpus.isFullCorpusLoaded) { _, loaded in
                 guard loaded,
                       !scrollMetrics.isUserScrolling,
-                      store.visibleChapters.first != store.currentChapter,
-                      scrollMetrics.lastOffsetY < 160
+                      !scrollMetrics.hasUserScrolledSinceEpoch,
+                      store.visibleChapters.first != store.currentChapter
                 else { return }
                 alignInitialScrollPosition(proxy: proxy)
             }
@@ -402,6 +404,7 @@ struct ReaderStreamView: View {
                 scrollMetrics.dockTracker.reset(at: 0)
                 scrollMetrics.isUserScrolling = false
                 scrollMetrics.isDecelerating = false
+                scrollMetrics.hasUserScrolledSinceEpoch = false
                 scrollMetrics.prependAnchor = nil
                 scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.55
                 scrollMetrics.visibleChapters = store.visibleChapters
@@ -409,6 +412,7 @@ struct ReaderStreamView: View {
             }
             .onScrollPhaseChange { _, newPhase in
                 if newPhase == .interacting {
+                    scrollMetrics.hasUserScrolledSinceEpoch = true
                     scrollMetrics.dockTracker.beginDrag(at: scrollMetrics.lastOffsetY)
                 }
                 scrollMetrics.isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
@@ -1140,8 +1144,9 @@ struct ReaderStreamView: View {
                 scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.45
                 performScroll()
             }
-            if let prev = store.visibleChapters.first, !store.corpus.isChapterHydrated(prev) {
-                let initialTop = scrollMetrics.chapterTopY[targetChap] ?? 14
+            if let prev = store.visibleChapters.first,
+               !store.corpus.isChapterHydrated(prev),
+               let initialTop = scrollMetrics.chapterTopY[targetChap] {
                 scrollMetrics.prependAnchor = (chapter: targetChap, lastTopY: initialTop, expiresAt: CACurrentMediaTime() + 1.5)
             }
         }

@@ -211,6 +211,37 @@ struct RawWorkspaceView: View {
                         .accessibilityLabel(swapLabel)
                     }
 
+                    // 1-tap Duo <-> Single Raw toggle on full-width Raw and iPhone portrait stacked Duo
+                    // (horizontal Duo keeps this toggle in the bottom pill so narrow panes stay uncrowded)
+                    if canSplitDuo && (!isDuoMode || duoAxis == .vertical) {
+                        let isVertical = duoAxis == .vertical
+                        let splitIcon = isVertical ? "rectangle.split.1x2" : "rectangle.split.2x1"
+                        Button {
+                            InterleafHaptics.medium()
+                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                if isDuoMode {
+                                    store.viewMode = .raw
+                                } else {
+                                    store.setDuo(side: store.duoRawSide, supportsSplit: canSplitDuo)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: splitIcon)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(isDuoMode ? p.accent : p.inkSoft)
+                                .frame(width: 32, height: 32)
+                                .background(
+                                    isDuoMode ? p.accentSoft : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+                        .hoverEffect(.highlight)
+                        .help(isDuoMode ? "Expand to single-screen Raw .leaf" : "Open Duo split view (⌘\\)")
+                        .accessibilityLabel(isDuoMode ? "Switch to single-screen Raw .leaf" : "Open Duo split view")
+                    }
+
                     Menu {
                         if canSplitDuo {
                             let isVertical = duoAxis == .vertical
@@ -627,6 +658,7 @@ struct RawWorkspaceView: View {
                     palette: p,
                     placeholder: editorPlaceholder,
                     keyboardVisible: keyboardVisible,
+                    compactBottomInset: suppressBottomVeil,
                     isEditable: !isReadOnly,
                     initialLanding: initialLanding,
                     bridge: editorBridge,
@@ -1858,7 +1890,7 @@ struct RawWorkspaceView: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 10)
-        .padding(.bottom, keyboardVisible ? 10 : 86)
+        .padding(.bottom, (keyboardVisible || suppressBottomVeil) ? 10 : 86)
         .background(p.subtle)
         .overlay(alignment: .top) {
             Rectangle().fill(p.border).frame(height: 1)
@@ -3638,6 +3670,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     let palette: ThemePalette
     let placeholder: String
     let keyboardVisible: Bool
+    var compactBottomInset: Bool = false
     var isEditable: Bool = true
     var initialLanding: ReaderStore.RawLandingTarget = .top
     var bridge: LeafEditorBridge? = nil
@@ -3743,8 +3776,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         tv.isEditable = isEditable
         tv.isSelectable = true
         tv.contentInsetAdjustmentBehavior = .never
-        tv.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 148, right: 16)
-        tv.verticalScrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: 96, right: 0)
+        let useCompactBottom = keyboardVisible || compactBottomInset
+        tv.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: useCompactBottom ? 20 : 148, right: 16)
+        tv.verticalScrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: useCompactBottom ? 0 : 96, right: 0)
         tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
         tv.text = text
         let nsLen = (text as NSString).length
@@ -3822,11 +3856,12 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         }
 
         let sideInset: CGFloat = tv.bounds.width > 760 ? max(16, floor((tv.bounds.width - 728) / 2)) : 16
-        let desiredInset = UIEdgeInsets(top: 16, left: sideInset, bottom: keyboardVisible ? 20 : 148, right: sideInset)
+        let useCompactBottom = keyboardVisible || compactBottomInset
+        let desiredInset = UIEdgeInsets(top: 16, left: sideInset, bottom: useCompactBottom ? 20 : 148, right: sideInset)
         if tv.textContainerInset != desiredInset {
             tv.textContainerInset = desiredInset
         }
-        let desiredIndicatorInset = UIEdgeInsets(top: 0, left: 0, bottom: keyboardVisible ? 0 : 96, right: 0)
+        let desiredIndicatorInset = UIEdgeInsets(top: 0, left: 0, bottom: useCompactBottom ? 0 : 96, right: 0)
         if tv.verticalScrollIndicatorInsets != desiredIndicatorInset {
             tv.verticalScrollIndicatorInsets = desiredIndicatorInset
         }
