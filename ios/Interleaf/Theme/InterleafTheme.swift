@@ -78,6 +78,9 @@ final class InterleafCommandHub {
     var onToggleOmnibox: (() -> Void)?
     var onOpenPanel: ((ActivePanel) -> Void)?
     var onToggleRaw: ((Bool) -> Void)?
+    var onToggleSplit: (() -> Void)?
+    var onFlipSplitSide: (() -> Void)?
+    var onToggleSplitSync: (() -> Void)?
     var onTriggerFind: (() -> Void)?
     var onStepChapter: ((Int) -> Void)?
     var onNavigateHistory: ((Int) -> Void)?

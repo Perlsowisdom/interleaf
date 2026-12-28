@@ -63,9 +63,132 @@ enum SpacesTab: String, CaseIterable, Identifiable, Equatable, Sendable {
     var id: String { rawValue }
 }
 
-enum ViewMode: String, Equatable, Sendable {
+enum ViewMode: String, Codable, Equatable, Sendable {
     case reader
     case raw
+    case split
+
+    var showsReader: Bool { self == .reader || self == .split }
+    var showsRaw: Bool { self == .raw || self == .split }
+}
+
+enum SplitRawSide: String, CaseIterable, Codable, Equatable, Identifiable, Sendable {
+    /// Raw `.leaf` on the left, Scripture Reader on the right.
+    case leading
+    /// Scripture Reader on the left, Raw `.leaf` on the right (default).
+    case trailing
+
+    var id: String { rawValue }
+
+    var flipped: SplitRawSide {
+        self == .leading ? .trailing : .leading
+    }
+}
+
+enum SplitDisplayOption: Hashable, Sendable {
+    case off
+    case rawLeft
+    case rawRight
+}
+
+/// Pure, testable side-by-side split-pane geometry resolver for wide/unfolded displays
+/// (unfolded Apple iPhone Duo inner display, iPad, Mac, and wide landscape).
+/// Narrow/folded displays (`< 600pt`) automatically show clean single-pane Reader or Raw
+/// while preserving armed split state for seamless fold/unfold transitions.
+enum SplitLayoutSpec {
+    static let minSplitWidth: CGFloat = 600
+    static let minPaneWidth: CGFloat = 260
+    static let dividerWidth: CGFloat = 1
+    static let defaultSplitRatio: Double = 0.5
+    static let minSplitRatio: Double = 0.28
+    static let maxSplitRatio: Double = 0.72
+    static let centerSnapTolerance: Double = 0.015
+
+    struct Geometry: Equatable, Sendable {
+        let isSplitActive: Bool
+        let effectiveSingleMode: ViewMode
+        let showsReader: Bool
+        let showsRaw: Bool
+        let readerFrame: CGRect
+        let rawFrame: CGRect
+        let dividerX: CGFloat?
+        let clampedReaderRatio: Double
+    }
+
+    static func supportsSplit(containerWidth: CGFloat) -> Bool {
+        containerWidth >= minSplitWidth
+    }
+
+    static func clampReaderRatio(_ ratio: Double, containerWidth: CGFloat) -> Double {
+        guard containerWidth > dividerWidth else { return defaultSplitRatio }
+        let usable = Double(containerWidth - dividerWidth)
+        let minFromWidth = Double(minPaneWidth) / usable
+        let lower = min(0.5, max(minSplitRatio, minFromWidth))
+        let upper = max(0.5, min(maxSplitRatio, 1.0 - minFromWidth))
+        return min(upper, max(lower, ratio))
+    }
+
+    static func readerRatio(
+        forDividerX x: CGFloat,
+        rawSide: SplitRawSide,
+        containerWidth: CGFloat,
+        snapToCenter: Bool = true
+    ) -> Double {
+        let usable = max(1, containerWidth - dividerWidth)
+        let leftFraction = Double(x) / Double(usable)
+        let rawReaderFraction = rawSide == .trailing ? leftFraction : (1.0 - leftFraction)
+        let clamped = clampReaderRatio(rawReaderFraction, containerWidth: containerWidth)
+        if snapToCenter && abs(clamped - defaultSplitRatio) <= centerSnapTolerance {
+            return defaultSplitRatio
+        }
+        return clamped
+    }
+
+    static func resolve(
+        viewMode: ViewMode,
+        rawSide: SplitRawSide,
+        readerRatio: Double,
+        compactFallbackPane: ViewMode,
+        containerSize: CGSize
+    ) -> Geometry {
+        let w = max(0, containerSize.width)
+        let h = max(0, containerSize.height)
+        let full = CGRect(x: 0, y: 0, width: w, height: h)
+        let normalizedFallback: ViewMode = compactFallbackPane == .raw ? .raw : .reader
+
+        guard viewMode == .split, supportsSplit(containerWidth: w) else {
+            let effective: ViewMode = viewMode == .split ? normalizedFallback : viewMode
+            let clamped = clampReaderRatio(readerRatio, containerWidth: max(w, minSplitWidth))
+            return Geometry(
+                isSplitActive: false,
+                effectiveSingleMode: effective,
+                showsReader: effective == .reader,
+                showsRaw: effective == .raw,
+                readerFrame: full,
+                rawFrame: full,
+                dividerX: nil,
+                clampedReaderRatio: clamped
+            )
+        }
+
+        let clamped = clampReaderRatio(readerRatio, containerWidth: w)
+        let leftRatio = rawSide == .trailing ? clamped : (1.0 - clamped)
+        let usable = max(0, w - dividerWidth)
+        let leftW = (usable * leftRatio).rounded()
+        let rightW = max(0, usable - leftW)
+        let leftFrame = CGRect(x: 0, y: 0, width: leftW, height: h)
+        let rightFrame = CGRect(x: leftW + dividerWidth, y: 0, width: rightW, height: h)
+        return Geometry(
+            isSplitActive: true,
+            effectiveSingleMode: normalizedFallback,
+            showsReader: true,
+            showsRaw: true,
+            readerFrame: rawSide == .trailing ? leftFrame : rightFrame,
+            rawFrame: rawSide == .trailing ? rightFrame : leftFrame,
+            dividerX: leftW,
+            clampedReaderRatio: clamped
+        )
+    }
 }
 
 enum ControlsTab: String, CaseIterable, Identifiable, Sendable {
@@ -129,7 +252,14 @@ final class ReaderStore {
                     // and defer Reader-only rule/index derivation until returning to Reader or opening a panel.
                     self.primaryDoc = InterleafFFI.parseDocument(source)
                     self.readerWorkspaceDirty = true
+                } else if viewMode == .split && isPrimarySolo && openPanel == .none && selection == nil && engraveRequest == nil {
+                    // In Split view, parse immediately for 0ms Raw diagnostics and lightly debounce Reader recompute.
+                    self.primaryDoc = InterleafFFI.parseDocument(source)
+                    self.readerWorkspaceDirty = true
+                    scheduleSplitWorkspaceRecompute()
                 } else {
+                    splitLiveRecomputeTask?.cancel()
+                    splitLiveRecomputeTask = nil
                     recomputeWorkspace()
                 }
                 persistState()
@@ -423,7 +553,9 @@ final class ReaderStore {
 
     /// Dismisses any selection/panel and opens Raw `.leaf` scoped specifically to `chapterRef`.
     func openChapterInRaw(_ chapterRef: String) {
-        if currentChapter != chapterRef {
+        if viewMode == .split && !splitSyncedToReader {
+            splitRawChapter = chapterRef
+        } else if currentChapter != chapterRef {
             if visibleChapters.contains(chapterRef) {
                 currentChapter = chapterRef
             } else {
@@ -433,7 +565,9 @@ final class ReaderStore {
         rawScope = .chapter
         clearSelection()
         openPanel = .none
-        viewMode = .raw
+        if viewMode != .split {
+            viewMode = .raw
+        }
     }
 
     /// Dismisses the passage sheet and opens Raw `.leaf` workspace framed on the passage's chapter/book.
@@ -441,7 +575,9 @@ final class ReaderStore {
         let parts = canonicalRef.split(separator: ".")
         if parts.count >= 2 {
             let chap = "\(parts[0]).\(parts[1])"
-            if currentChapter != chap {
+            if viewMode == .split && !splitSyncedToReader {
+                splitRawChapter = chap
+            } else if currentChapter != chap {
                 selectChapter(chap, recordHistory: false)
             }
             if rawScope == .view {
@@ -452,7 +588,9 @@ final class ReaderStore {
         }
         clearSelection()
         openPanel = .none
-        viewMode = .raw
+        if viewMode != .split {
+            viewMode = .raw
+        }
     }
     var commits: [StudyCommit] = []
 
@@ -486,12 +624,198 @@ final class ReaderStore {
     }
     var viewMode: ViewMode = .reader {
         didSet {
-            if viewMode == .raw && oldValue != .raw {
+            guard viewMode != oldValue else { return }
+            if oldValue == .reader || oldValue == .raw {
+                lastSingleViewMode = oldValue
+                splitCompactPane = oldValue
+            }
+            if viewMode == .raw {
                 clearArrivalSpotlight()
-                syncRawOrderIfClean()
-            } else if viewMode == .reader && oldValue != .reader {
+                if oldValue == .reader {
+                    syncRawOrderIfClean()
+                }
+            } else if viewMode == .split {
+                if oldValue == .reader {
+                    syncRawOrderIfClean()
+                }
+                ensureReaderWorkspaceFresh()
+            } else {
                 ensureReaderWorkspaceFresh()
             }
+            if !isHydratingPersistedState && (viewMode == .split || oldValue == .split) {
+                persistPrefsDebounced()
+            }
+        }
+    }
+    var splitRawSide: SplitRawSide = .trailing {
+        didSet {
+            if !isHydratingPersistedState && splitRawSide != oldValue {
+                persistPrefsDebounced()
+            }
+        }
+    }
+    var splitRatio: Double = SplitLayoutSpec.defaultSplitRatio {
+        didSet {
+            let clamped = min(SplitLayoutSpec.maxSplitRatio, max(SplitLayoutSpec.minSplitRatio, splitRatio))
+            if clamped != splitRatio {
+                splitRatio = clamped
+                return
+            }
+            if !isHydratingPersistedState && splitRatio != oldValue {
+                persistPrefsDebounced()
+            }
+        }
+    }
+    /// Single-pane fallback shown when `viewMode == .split` on folded/narrow screens (`< 600pt`).
+    var splitCompactPane: ViewMode = .reader
+    /// When `true` (default), Raw `.leaf` in Split view follows `currentChapter` as the Reader navigates.
+    /// When `false`, Raw `.leaf` stays pinned to `splitRawChapter` (or its current full-file scroll position)
+    /// while the Reader freely browses other passages.
+    var splitSyncedToReader: Bool = true {
+        didSet {
+            if !isHydratingPersistedState && splitSyncedToReader != oldValue {
+                persistPrefsDebounced()
+            }
+        }
+    }
+    /// Independent chapter scoped in Raw `.leaf` while Split view is unsynced (`splitSyncedToReader == false`).
+    var splitRawChapter: String? = nil {
+        didSet {
+            if !isHydratingPersistedState && splitRawChapter != oldValue {
+                persistPrefsDebounced()
+            }
+        }
+    }
+    private var lastSingleViewMode: ViewMode = .reader
+    @ObservationIgnored private var splitLiveRecomputeTask: Task<Void, Never>?
+
+    /// Effective chapter displayed by Raw `.leaf` (respects independent `splitRawChapter` when unsynced in Split view).
+    var effectiveRawChapter: String {
+        if viewMode == .split && !splitSyncedToReader,
+           let pinned = splitRawChapter,
+           !pinned.isEmpty {
+            return pinned
+        }
+        return currentChapter
+    }
+
+    /// Distinct canonical chapters that already have annotations in the active Raw `.leaf` document,
+    /// sorted in canonical Bible order for quick independent chapter jumping in unsynced Split view.
+    var annotatedChaptersInActiveRaw: [String] {
+        var seen = Set<String>()
+        func addChapter(from ref: String) {
+            if let parsed = BibleCanon.parseRef(ref), let ch = parsed.chapter {
+                seen.insert("\(parsed.book).\(ch)")
+            }
+        }
+        for artifact in activeRawDocument.artifacts {
+            switch artifact {
+            case .mark(let m): addChapter(from: m.ref)
+            case .note(let n): addChapter(from: n.ref)
+            case .xref(let x): addChapter(from: x.from)
+            case .read(let r): addChapter(from: r.ref)
+            }
+        }
+        for chain in activeRawDocument.chains {
+            for ref in chain.refs {
+                addChapter(from: ref)
+            }
+        }
+        return seen.sorted { lhs, rhs in
+            let li = BibleCanon.chapterIndex[lhs] ?? Int.max
+            let ri = BibleCanon.chapterIndex[rhs] ?? Int.max
+            return li != ri ? li < ri : lhs < rhs
+        }
+    }
+
+    var splitDisplayOption: SplitDisplayOption {
+        get {
+            guard viewMode == .split else { return .off }
+            return splitRawSide == .leading ? .rawLeft : .rawRight
+        }
+        set {
+            switch newValue {
+            case .off:
+                if viewMode == .split {
+                    viewMode = lastSingleViewMode == .raw ? .raw : .reader
+                }
+            case .rawLeft:
+                splitRawSide = .leading
+                viewMode = .split
+            case .rawRight:
+                splitRawSide = .trailing
+                viewMode = .split
+            }
+        }
+    }
+
+    func toggleSplit() {
+        if viewMode == .split {
+            viewMode = lastSingleViewMode == .raw ? .raw : .reader
+        } else {
+            viewMode = .split
+        }
+    }
+
+    func setSplit(side: SplitRawSide) {
+        splitRawSide = side
+        viewMode = .split
+    }
+
+    func flipSplitSide() {
+        splitRawSide = splitRawSide.flipped
+        if viewMode != .split {
+            viewMode = .split
+        }
+    }
+
+    func setSplitSynced(_ synced: Bool) {
+        if synced {
+            splitRawChapter = nil
+            splitSyncedToReader = true
+        } else {
+            if splitRawChapter == nil || splitRawChapter?.isEmpty == true {
+                splitRawChapter = currentChapter
+            }
+            splitSyncedToReader = false
+        }
+    }
+
+    func toggleSplitSync() {
+        setSplitSynced(!splitSyncedToReader)
+    }
+
+    func selectRawChapter(_ chapter: String) {
+        guard !chapter.isEmpty else { return }
+        splitRawChapter = chapter
+        splitSyncedToReader = false
+    }
+
+    @discardableResult
+    func stepRawChapter(delta: Int) -> Bool {
+        let cur = effectiveRawChapter
+        let target = delta > 0
+            ? BibleCanon.nextChapter(after: cur)
+            : BibleCanon.prevChapter(before: cur)
+        guard let target else { return false }
+        selectRawChapter(target)
+        return true
+    }
+
+    func syncRawChapterToReaderOnce() {
+        splitRawChapter = currentChapter
+    }
+
+    func resetSplitRatio() {
+        splitRatio = SplitLayoutSpec.defaultSplitRatio
+    }
+
+    private func scheduleSplitWorkspaceRecompute() {
+        splitLiveRecomputeTask?.cancel()
+        splitLiveRecomputeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            self?.ensureReaderWorkspaceFresh()
         }
     }
     var controlsTab: ControlsTab = .files
@@ -1097,7 +1421,9 @@ final class ReaderStore {
         if chapChanged {
             streamEpoch += 1
         }
-        viewMode = .reader
+        if viewMode != .split {
+            viewMode = .reader
+        }
         openPanel = .none
         chapterPickerBook = nil
         selection = nil
@@ -1210,7 +1536,9 @@ final class ReaderStore {
         if chapChanged {
             streamEpoch += 1
         }
-        viewMode = .reader
+        if viewMode != .split {
+            viewMode = .reader
+        }
         openPanel = .none
         chapterPickerBook = nil
         xrefCompare = nil
@@ -1246,7 +1574,9 @@ final class ReaderStore {
         if chapChanged {
             streamEpoch += 1
         }
-        viewMode = .reader
+        if viewMode != .split {
+            viewMode = .reader
+        }
         openPanel = .none
         selection = nil
         xrefCompare = nil
@@ -1289,7 +1619,7 @@ final class ReaderStore {
             if let labelQuery {
                 return labelQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            if viewMode == .raw && rawScope == .view, let view = activeSavedView {
+            if viewMode.showsRaw && rawScope == .view, let view = activeSavedView {
                 return view.query.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             return nil
@@ -2230,16 +2560,17 @@ final class ReaderStore {
     }
 
     private func activeRawScopeDescriptor() -> (kind: String, ref: String, label: String)? {
-        guard viewMode == .raw else { return nil }
+        guard viewMode.showsRaw else { return nil }
+        let rawChapter = effectiveRawChapter
         switch rawScope {
         case .all:
             return nil
         case .chapter:
-            return ("chapter", currentChapter, BibleCanon.humanRefLabel(currentChapter))
+            return ("chapter", rawChapter, BibleCanon.humanRefLabel(rawChapter))
         case .book:
-            let bookCode = String(currentChapter.split(separator: ".").first ?? "")
+            let bookCode = String(rawChapter.split(separator: ".").first ?? "")
             let bookName = BibleCanon.bookByCode[bookCode]?.name ?? (bookCode.isEmpty ? "Book" : bookCode)
-            return ("book", currentChapter, bookName)
+            return ("book", rawChapter, bookName)
         case .view:
             guard let view = activeSavedView else { return nil }
             let q = view.query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4756,6 +5087,11 @@ final class ReaderStore {
         var orderMode: OrderMode?
         var rawCanonicalCursor: Int?
         var primaryEnabled: Bool?
+        var splitEnabled: Bool?
+        var splitRawSide: SplitRawSide?
+        var splitRatio: Double?
+        var splitSyncedToReader: Bool?
+        var splitRawChapter: String?
     }
 
     func flushPendingPersistence() {
@@ -4812,7 +5148,12 @@ final class ReaderStore {
             isAccountWorkspace: isAccountWorkspace,
             orderMode: orderMode,
             rawCanonicalCursor: rawCanonicalCursor,
-            primaryEnabled: primaryEnabled
+            primaryEnabled: primaryEnabled,
+            splitEnabled: viewMode == .split,
+            splitRawSide: splitRawSide,
+            splitRatio: splitRatio,
+            splitSyncedToReader: splitSyncedToReader,
+            splitRawChapter: splitRawChapter
         )
         let key = Self.prefsKey
         let genBox = persistGen
@@ -4882,6 +5223,21 @@ final class ReaderStore {
             self.rawCanonicalCursor = prefs.rawCanonicalCursor.map { max(0, $0) }
             if let savedPrimaryEnabled = prefs.primaryEnabled {
                 self.primaryEnabled = savedPrimaryEnabled || !self.layers.contains(where: \.enabled)
+            }
+            if let savedSide = prefs.splitRawSide {
+                self.splitRawSide = savedSide
+            }
+            if let savedRatio = prefs.splitRatio {
+                self.splitRatio = min(SplitLayoutSpec.maxSplitRatio, max(SplitLayoutSpec.minSplitRatio, savedRatio))
+            }
+            if let savedSynced = prefs.splitSyncedToReader {
+                self.splitSyncedToReader = savedSynced
+            }
+            if let savedRawChapter = prefs.splitRawChapter, !savedRawChapter.isEmpty {
+                self.splitRawChapter = savedRawChapter
+            }
+            if prefs.splitEnabled == true {
+                self.viewMode = .split
             }
 
             // Migrate any legacy unedited sample study preset to a clean personal `.leaf` study

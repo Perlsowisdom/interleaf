@@ -7,6 +7,11 @@ on:
         description: "Optional monotonic CFBundleVersion override (defaults to git commit count)"
         required: false
         default: ""
+      export_ota:
+        description: "Also export cloud-signed Ad-Hoc OTA IPA artifact"
+        type: boolean
+        required: false
+        default: true
 
 permissions: {}
 
@@ -144,6 +149,65 @@ jobs:
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
           echo "==> Uploaded Interleaf v${VERSION} (${BUILD_NUM}) [${GIT_SHA}] to TestFlight."
+
+          if [ "${{ inputs.export_ota }}" != "false" ]; then
+            OTA_DIR="${RUNNER_TEMP}/ota"
+            OTA_PLIST="${RUNNER_TEMP}/ExportOptions-ota.plist"
+            mkdir -p "$OTA_DIR"
+            cat > "$OTA_PLIST" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>release-testing</string>
+            <key>destination</key>
+            <string>export</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${IOS_TEAM_ID}</string>
+            <key>stripSwiftSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+            echo "==> Cloud-signing & exporting Ad-Hoc OTA IPA..."
+            xcodebuild -exportArchive \
+              -archivePath "$ARCHIVE_PATH" \
+              -exportPath "$OTA_DIR" \
+              -exportOptionsPlist "$OTA_PLIST" \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$KEY_PATH" \
+              -authenticationKeyID "$ASC_KEY_ID" \
+              -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+            IPA_FILE="$(find "$OTA_DIR" -maxdepth 1 -name '*.ipa' | head -n 1)"
+            if [ -z "$IPA_FILE" ] || [ ! -f "$IPA_FILE" ]; then
+              echo "Error: Ad-Hoc OTA export produced no .ipa" >&2
+              exit 1
+            fi
+            if [ "$IPA_FILE" != "${OTA_DIR}/Interleaf.ipa" ]; then
+              mv "$IPA_FILE" "${OTA_DIR}/Interleaf.ipa"
+            fi
+            SDK_NAME="$(unzip -p "${OTA_DIR}/Interleaf.ipa" "Payload/Interleaf.app/Info.plist" | plutil -extract DTSDKName raw -)"
+            echo "==> Verified Ad-Hoc OTA IPA: DTSDKName=${SDK_NAME}"
+            cat > "${OTA_DIR}/build-meta.json" <<EOF
+          {"version":"${VERSION}","build":${BUILD_NUM},"sha":"${GIT_SHA}","sdk":"${SDK_NAME}"}
+          EOF
+          fi
+
+      - name: Upload Xcode 27 Ad-Hoc OTA IPA artifact
+        if: ${{ inputs.export_ota != false }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: interleaf-ios-ota
+          path: |
+            ${{ runner.temp }}/ota/Interleaf.ipa
+            ${{ runner.temp }}/ota/build-meta.json
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Remove temporary ASC private key
         if: always()

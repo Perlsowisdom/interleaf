@@ -86,6 +86,21 @@ private struct InterleafAppCommands: Commands {
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
 
+            Button("Toggle Split View") {
+                InterleafCommandHub.shared.onToggleSplit?()
+            }
+            .keyboardShortcut("\\", modifiers: .command)
+
+            Button("Flip Split Side") {
+                InterleafCommandHub.shared.onFlipSplitSide?()
+            }
+            .keyboardShortcut("\\", modifiers: [.command, .option])
+
+            Button("Toggle Sync with Reader") {
+                InterleafCommandHub.shared.onToggleSplitSync?()
+            }
+            .keyboardShortcut("\\", modifiers: [.command, .shift])
+
             Button("Find…") {
                 InterleafCommandHub.shared.onTriggerFind?()
             }

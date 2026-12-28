@@ -4792,4 +4792,157 @@ by human:dylan
         store.authorId = "Grandpa Joe"
         XCTAssertEqual(store.activeHumanActor, "human:\"Grandpa Joe\"")
     }
+
+    @MainActor
+    func testSideBySideSplitLayoutFoldUnfoldAndLiveSync() async throws {
+        // 1. Wide/unfolded Apple iPhone Duo inner screen & iPad split side-by-side; folded outer screen stays single-pane
+        XCTAssertFalse(SplitLayoutSpec.supportsSplit(containerWidth: 375))
+        XCTAssertFalse(SplitLayoutSpec.supportsSplit(containerWidth: 440))
+        XCTAssertTrue(SplitLayoutSpec.supportsSplit(containerWidth: 600))
+        XCTAssertTrue(SplitLayoutSpec.supportsSplit(containerWidth: 780))
+        XCTAssertTrue(SplitLayoutSpec.supportsSplit(containerWidth: 1024))
+
+        let folded = SplitLayoutSpec.resolve(
+            viewMode: .split,
+            rawSide: .trailing,
+            readerRatio: 0.5,
+            compactFallbackPane: .reader,
+            containerSize: CGSize(width: 375, height: 812)
+        )
+        XCTAssertFalse(folded.isSplitActive)
+        XCTAssertTrue(folded.showsReader)
+        XCTAssertFalse(folded.showsRaw)
+        XCTAssertNil(folded.dividerX)
+
+        // Unfolded iPhone Duo inner screen (~780x720) renders exact 50/50 side-by-side panes across the center spine
+        let unfoldedRight = SplitLayoutSpec.resolve(
+            viewMode: .split,
+            rawSide: .trailing,
+            readerRatio: 0.5,
+            compactFallbackPane: .reader,
+            containerSize: CGSize(width: 780, height: 720)
+        )
+        XCTAssertTrue(unfoldedRight.isSplitActive)
+        XCTAssertTrue(unfoldedRight.showsReader)
+        XCTAssertTrue(unfoldedRight.showsRaw)
+        XCTAssertEqual(unfoldedRight.readerFrame.minX, 0)
+        XCTAssertEqual(unfoldedRight.dividerX, unfoldedRight.readerFrame.maxX)
+        XCTAssertEqual(unfoldedRight.rawFrame.minX, unfoldedRight.readerFrame.maxX + SplitLayoutSpec.dividerWidth)
+        XCTAssertEqual(unfoldedRight.readerFrame.width + SplitLayoutSpec.dividerWidth + unfoldedRight.rawFrame.width, 780)
+
+        // Symmetric side flip preserves Reader proportion cleanly
+        let unfoldedLeft = SplitLayoutSpec.resolve(
+            viewMode: .split,
+            rawSide: .leading,
+            readerRatio: 0.62,
+            compactFallbackPane: .reader,
+            containerSize: CGSize(width: 1024, height: 768)
+        )
+        XCTAssertTrue(unfoldedLeft.isSplitActive)
+        XCTAssertEqual(unfoldedLeft.rawFrame.minX, 0)
+        XCTAssertGreaterThan(unfoldedLeft.readerFrame.width, unfoldedLeft.rawFrame.width)
+
+        // Center magnetic snap and minPaneWidth clamping
+        XCTAssertEqual(
+            SplitLayoutSpec.readerRatio(forDividerX: 393, rawSide: .trailing, containerWidth: 780, snapToCenter: true),
+            0.5,
+            accuracy: 0.0001
+        )
+        let minRatio = SplitLayoutSpec.readerRatio(forDividerX: 10, rawSide: .trailing, containerWidth: 780, snapToCenter: true)
+        let minGeo = SplitLayoutSpec.resolve(
+            viewMode: .split,
+            rawSide: .trailing,
+            readerRatio: minRatio,
+            compactFallbackPane: .reader,
+            containerSize: CGSize(width: 780, height: 720)
+        )
+        XCTAssertGreaterThanOrEqual(minGeo.readerFrame.width, SplitLayoutSpec.minPaneWidth - 1)
+        XCTAssertGreaterThanOrEqual(minGeo.rawFrame.width, SplitLayoutSpec.minPaneWidth - 1)
+
+        // 2. Store toggle, side flip, synced & unsynced navigation, and live Raw -> Reader sync
+        let store = ReaderStore(corpus: BibleCorpus.shared)
+        let origMode = store.viewMode
+        let origSide = store.splitRawSide
+        let origRatio = store.splitRatio
+        let origSynced = store.splitSyncedToReader
+        let origRawChapter = store.splitRawChapter
+        let origSource = store.source
+        defer {
+            store.viewMode = origMode
+            store.splitRawSide = origSide
+            store.splitRatio = origRatio
+            store.splitSyncedToReader = origSynced
+            store.splitRawChapter = origRawChapter
+            store.source = origSource
+            store.flushPendingPersistence()
+        }
+
+        store.viewMode = .reader
+        store.splitRawSide = .trailing
+        store.setSplitSynced(true)
+        store.resetSplitRatio()
+        store.source = "title \"Split Test\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n\n@ISA.53.5\n  note \"Suffering servant.\"\n"
+        store.selectChapter("ROM.8")
+
+        store.splitDisplayOption = .rawRight
+        XCTAssertEqual(store.viewMode, .split)
+        XCTAssertTrue(store.splitSyncedToReader)
+        XCTAssertEqual(store.effectiveRawChapter, "ROM.8")
+        store.flipSplitSide()
+        XCTAssertEqual(store.splitRawSide, .leading)
+
+        // Synced mode: opening a ref in Raw moves Reader AND Raw follows it
+        store.openRefFromRaw("JHN.3.16")
+        XCTAssertEqual(store.viewMode, .split)
+        XCTAssertEqual(store.currentChapter, "JHN.3")
+        XCTAssertEqual(store.effectiveRawChapter, "JHN.3")
+
+        // Unsynced mode: unlinking pins Raw to ROM.8 while Reader browses other chapters freely
+        store.selectChapter("ROM.8")
+        store.toggleSplitSync()
+        XCTAssertFalse(store.splitSyncedToReader)
+        XCTAssertEqual(store.effectiveRawChapter, "ROM.8")
+
+        store.selectChapter("ISA.53")
+        XCTAssertEqual(store.currentChapter, "ISA.53")
+        XCTAssertEqual(store.effectiveRawChapter, "ROM.8", "Unsynced Raw pane must stay pinned when Reader navigates")
+
+        store.openRefFromRaw("GEN.1.1")
+        XCTAssertEqual(store.currentChapter, "GEN.1")
+        XCTAssertEqual(store.effectiveRawChapter, "ROM.8", "Tapping a ref in unsynced Raw opens in Reader without moving Raw")
+
+        // Independent Raw chapter navigation does not touch Reader
+        XCTAssertTrue(store.stepRawChapter(delta: 1))
+        XCTAssertEqual(store.effectiveRawChapter, "ROM.9")
+        XCTAssertEqual(store.currentChapter, "GEN.1")
+        store.selectRawChapter("ISA.53")
+        XCTAssertEqual(store.effectiveRawChapter, "ISA.53")
+        XCTAssertEqual(store.currentChapter, "GEN.1")
+        XCTAssertEqual(store.annotatedChaptersInActiveRaw, ["ISA.53", "ROM.8"])
+
+        // Explicit openChapterInRaw updates Raw pin without altering Reader while unsynced
+        store.openChapterInRaw("ROM.8")
+        XCTAssertEqual(store.effectiveRawChapter, "ROM.8")
+        XCTAssertEqual(store.currentChapter, "GEN.1")
+
+        // Re-syncing immediately snaps Raw back to Reader's current chapter
+        store.toggleSplitSync()
+        XCTAssertTrue(store.splitSyncedToReader)
+        XCTAssertEqual(store.effectiveRawChapter, "GEN.1")
+
+        // All-scope synced anchor lookup finds exact chapter headers without matching ROM.80
+        let sampleScript = "by human:dylan\n\n@ROM.8.1\n  mark gold\n\n@ISA.53.5\n  note \"Servant\"\n"
+        XCTAssertEqual(RawWorkspaceView.firstChapterAnchorLine(forChapter: "ROM.8", in: sampleScript), 3)
+        XCTAssertEqual(RawWorkspaceView.firstChapterAnchorLine(forChapter: "ISA.53", in: sampleScript), 6)
+        XCTAssertNil(RawWorkspaceView.firstChapterAnchorLine(forChapter: "JHN.3", in: sampleScript))
+
+        // Live Raw -> Reader recompute
+        store.selectChapter("ROM.8")
+        store.clearSelection()
+        store.openPanel = .none
+        store.source = "title \"Split Test\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n@ROM.8.2\n  mark blue \"law of the Spirit\"\n  note \"Live edited side by side.\"\n"
+        try await Task.sleep(for: .milliseconds(220))
+        XCTAssertEqual(store.marksByVerse["ROM.8.2"]?.first?.style, .blue)
+        XCTAssertEqual(store.notesByVerse["ROM.8.2"]?.first?.text, "Live edited side by side.")
+    }
 }

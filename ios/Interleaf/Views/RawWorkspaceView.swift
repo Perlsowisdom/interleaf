@@ -11,7 +11,9 @@ struct RawWorkspaceView: View {
     @Bindable var store: ReaderStore
     @Binding var dockHidden: Bool
     var keyboardVisible: Bool = false
+    var isSplitMode: Bool = false
     var onRequestImportFile: (() -> Void)? = nil
+    var onEditorFocusChanged: ((Bool) -> Void)? = nil
     @State private var isDropTargeted: Bool = false
     @State private var editorIsFocused: Bool = false
     @State private var chapterDraft: String = ""
@@ -63,8 +65,9 @@ struct RawWorkspaceView: View {
 
         VStack(spacing: 0) {
             // Top Raw Toolbar — flat Paper & Ink hairline controls matching DESIGN.md (no glossy glass on opaque bars)
-            let chapterLabel = BibleCanon.humanRefLabel(store.currentChapter)
-            let bookCode = String(store.currentChapter.split(separator: ".").first ?? "")
+            let rawChapter = store.effectiveRawChapter
+            let chapterLabel = BibleCanon.humanRefLabel(rawChapter)
+            let bookCode = String(rawChapter.split(separator: ".").first ?? "")
             let bookLabel = BibleCanon.bookByCode[bookCode]?.name ?? (bookCode.isEmpty ? "Book" : bookCode)
             let activeView = store.rawScope == .view ? store.activeSavedView : nil
             let scopeTrackFill = p.isDark ? Color(hex: 0x0D0D12) : p.hover.opacity(0.85)
@@ -109,7 +112,11 @@ struct RawWorkspaceView: View {
                 .background(scopeTrackFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .fixedSize(horizontal: true, vertical: false)
 
-                Spacer(minLength: 8)
+                if isSplitMode && !store.splitSyncedToReader && store.rawScope == .chapter {
+                    unsyncedRawChapterMenu(chapterRef: rawChapter, chapterLabel: chapterLabel, palette: p)
+                }
+
+                Spacer(minLength: 6)
 
                 // Quiet borderless utility actions: conditional Convert / Format, Find, and overflow Menu (Order, Format, Import, Docs)
                 let activeTextForBadges = currentActiveText()
@@ -176,6 +183,52 @@ struct RawWorkspaceView: View {
                     .help(findOpen ? "Close find (Esc)" : "Find and replace (⌘F)")
                     .accessibilityLabel(findOpen ? "Close find and replace" : "Find and replace in script")
 
+                    if isSplitMode {
+                        let isSynced = store.splitSyncedToReader
+                        let syncLabel = isSynced
+                            ? "Synced with Reader — tap to unlink Raw pane"
+                            : "Unsynced from Reader — tap to sync Raw pane"
+                        Button {
+                            InterleafHaptics.select()
+                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                store.toggleSplitSync()
+                            }
+                        } label: {
+                            Image(systemName: "link")
+                                .font(.system(size: 13.5, weight: isSynced ? .semibold : .medium))
+                                .foregroundStyle(isSynced ? p.accent : p.inkFaint)
+                                .frame(width: 32, height: 32)
+                                .background(
+                                    isSynced ? p.accentSoft : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+                        .hoverEffect(.highlight)
+                        .help("\(syncLabel) (⇧⌘\\)")
+                        .accessibilityLabel(syncLabel)
+                        .accessibilityValue(isSynced ? "Synced" : "Unsynced")
+
+                        let flipLabel = store.splitRawSide == .trailing ? "Move Raw .leaf to left" : "Move Raw .leaf to right"
+                        Button {
+                            InterleafHaptics.select()
+                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                store.flipSplitSide()
+                            }
+                        } label: {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+                        .hoverEffect(.highlight)
+                        .help("\(flipLabel) (⌥⌘\\)")
+                        .accessibilityLabel(flipLabel)
+                    }
+
                     Menu {
                         Section("Order") {
                             ForEach(OrderMode.allCases) { mode in
@@ -237,9 +290,9 @@ struct RawWorkspaceView: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, isSplitMode ? 12 : 16)
             .padding(.vertical, 8)
-            .frame(maxWidth: InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity)
+            .frame(maxWidth: isSplitMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity))
             .frame(maxWidth: .infinity)
             .background(p.bg)
             .zIndex(10)
@@ -444,7 +497,7 @@ struct RawWorkspaceView: View {
                     cursor: cursorUTF16,
                     manual: isBlankActiveLine,
                     scope: store.rawScope == .view ? "all" : store.rawScope.rawValue,
-                    currentChapter: store.currentChapter,
+                    currentChapter: store.effectiveRawChapter,
                     todayIso: Self.isoDayFormatter.string(from: Date()),
                     activeActor: store.activeHumanActor,
                     source: store.activeRawSource,
@@ -491,7 +544,7 @@ struct RawWorkspaceView: View {
                 }
                 switch store.rawScope {
                 case .chapter:
-                    return "No annotations in \(chapterLabel) yet — tap to type @\(store.currentChapter).1 or switch to All"
+                    return "No annotations in \(chapterLabel) yet — tap to type @\(rawChapter).1 or switch to All"
                 case .book:
                     return "No annotations in \(bookLabel) yet — tap to type @\(bookCode) or switch to All"
                 case .view:
@@ -565,12 +618,14 @@ struct RawWorkspaceView: View {
                     },
                     onEditorBeginEditing: {
                         editorIsFocused = true
+                        onEditorFocusChanged?(true)
                         if activeFindField != nil {
                             activeFindField = nil
                         }
                     },
                     onEditorEndEditing: {
                         editorIsFocused = false
+                        onEditorFocusChanged?(false)
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -583,7 +638,7 @@ struct RawWorkspaceView: View {
                         .padding(.horizontal, 21)
                         .padding(.top, 16)
                         .frame(
-                            maxWidth: InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity,
+                            maxWidth: isSplitMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity),
                             alignment: .leading
                         )
                         .frame(maxWidth: .infinity)
@@ -711,9 +766,17 @@ struct RawWorkspaceView: View {
         .onChange(of: cursorUTF16) { _, newCursor in
             store.recordCanonicalCursorIfActive(newCursor)
         }
-        .onChange(of: store.currentChapter) { _, _ in
+        .onChange(of: store.effectiveRawChapter) { _, nextChapter in
             syncChapterDraft(force: true)
             scheduleFormatCheck(immediate: true)
+            scrollAllScopeToChapterIfSynced(nextChapter)
+        }
+        .onChange(of: store.splitSyncedToReader) { _, isSynced in
+            syncChapterDraft(force: true)
+            scheduleFormatCheck(immediate: true)
+            if isSynced {
+                scrollAllScopeToChapterIfSynced(store.effectiveRawChapter)
+            }
         }
         .onChange(of: store.rawScope) { oldScope, newScope in
             if oldScope == .all && store.orderMode == .canonical && store.isRawEditable {
@@ -831,19 +894,141 @@ struct RawWorkspaceView: View {
     }
 
     private func currentScopeDisplayLabel() -> String? {
+        let rawChapter = store.effectiveRawChapter
         switch store.rawScope {
         case .all:
             return nil
         case .chapter:
-            return BibleCanon.humanRefLabel(store.currentChapter)
+            return BibleCanon.humanRefLabel(rawChapter)
         case .book:
-            let bookCode = String(store.currentChapter.split(separator: ".").first ?? "")
+            let bookCode = String(rawChapter.split(separator: ".").first ?? "")
             return BibleCanon.bookByCode[bookCode]?.name ?? (bookCode.isEmpty ? "Book" : bookCode)
         case .view:
             guard let name = store.activeSavedView?.name.trimmingCharacters(in: .whitespacesAndNewlines),
                   !name.isEmpty else { return "current view" }
             return name
         }
+    }
+
+    @ViewBuilder
+    private func unsyncedRawChapterMenu(
+        chapterRef: String,
+        chapterLabel: String,
+        palette p: ThemePalette
+    ) -> some View {
+        let prevRef = BibleCanon.prevChapter(before: chapterRef)
+        let nextRef = BibleCanon.nextChapter(after: chapterRef)
+        let readerLabel = BibleCanon.humanRefLabel(store.currentChapter)
+        let annotated = store.annotatedChaptersInActiveRaw
+
+        Menu {
+            if let prevRef {
+                Button {
+                    InterleafHaptics.soft()
+                    store.selectRawChapter(prevRef)
+                } label: {
+                    Label("Previous (\(BibleCanon.humanRefLabel(prevRef)))", systemImage: "chevron.left")
+                }
+            }
+            if let nextRef {
+                Button {
+                    InterleafHaptics.soft()
+                    store.selectRawChapter(nextRef)
+                } label: {
+                    Label("Next (\(BibleCanon.humanRefLabel(nextRef)))", systemImage: "chevron.right")
+                }
+            }
+
+            if chapterRef != store.currentChapter {
+                Divider()
+                Button {
+                    InterleafHaptics.select()
+                    store.syncRawChapterToReaderOnce()
+                } label: {
+                    Label("Jump to Reader (\(readerLabel))", systemImage: "arrow.left.to.line")
+                }
+            }
+
+            Button {
+                InterleafHaptics.select()
+                withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                    store.setSplitSynced(true)
+                }
+            } label: {
+                Label("Sync with Reader", systemImage: "link")
+            }
+
+            if !annotated.isEmpty {
+                Section("Chapters in .leaf") {
+                    ForEach(annotated.prefix(16), id: \.self) { chap in
+                        Button {
+                            InterleafHaptics.select()
+                            store.selectRawChapter(chap)
+                        } label: {
+                            if chap == chapterRef {
+                                Label(BibleCanon.humanRefLabel(chap), systemImage: "checkmark")
+                            } else {
+                                Text(BibleCanon.humanRefLabel(chap))
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(chapterLabel)
+                    .font(InterleafFonts.ui(12, weight: .semibold))
+                    .foregroundStyle(p.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(p.inkFaint)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(p.subtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .hoverEffect(.highlight)
+        .help("Pinned Raw chapter — independent from Reader")
+        .accessibilityLabel("Raw pane pinned to \(chapterLabel), change Raw chapter")
+    }
+
+    /// Finds the 1-based line of the first `@<CHAPTER>` anchor in `.leaf` source so `All` scope
+    /// can smoothly follow the Reader when Split view is synced (and stay put when unsynced).
+    nonisolated static func firstChapterAnchorLine(forChapter chapterRef: String, in text: String) -> Int? {
+        let target = chapterRef.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !target.isEmpty else { return nil }
+        let prefix = "@\(target)"
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        for (idx, rawLine) in lines.enumerated() {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("@") else { continue }
+            let upper = trimmed.uppercased()
+            if upper == prefix {
+                return idx + 1
+            }
+            if upper.hasPrefix(prefix),
+               let nextChar = upper.dropFirst(prefix.count).first,
+               nextChar == "." || nextChar == " " || nextChar == "\t" || nextChar == "-" || nextChar == "#" || nextChar == "\r" {
+                return idx + 1
+            }
+        }
+        return nil
+    }
+
+    private func scrollAllScopeToChapterIfSynced(_ chapterRef: String) {
+        guard isSplitMode,
+              store.splitSyncedToReader,
+              store.rawScope == .all,
+              !editorIsFocused,
+              !editorBridge.isEditing,
+              !findOpen else { return }
+        let text = currentActiveText()
+        guard let line = Self.firstChapterAnchorLine(forChapter: chapterRef, in: text) else { return }
+        let range = Self.lineRange(forOneBasedLine: line, in: text)
+        editorBridge.scrollToRange(range, select: false)
     }
 
     private func applyConvertPreservingPosition() {
@@ -1089,13 +1274,14 @@ struct RawWorkspaceView: View {
     }
 
     private func activeScopeParams() -> (kind: String, ref: String)? {
+        let rawChapter = store.effectiveRawChapter
         switch store.rawScope {
         case .all:
             return nil
         case .chapter:
-            return ("chapter", store.currentChapter)
+            return ("chapter", rawChapter)
         case .book:
-            return ("book", store.currentChapter)
+            return ("book", rawChapter)
         case .view:
             guard let q = store.activeSavedView?.query.trimmingCharacters(in: .whitespacesAndNewlines),
                   !q.isEmpty else { return nil }
@@ -1839,7 +2025,7 @@ struct RawWorkspaceView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .frame(maxWidth: InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity)
+        .frame(maxWidth: isSplitMode ? .infinity : (InterleafPlatform.isDesktopSheet(horizontalSizeClass: horizontalSizeClass, verticalSizeClass: verticalSizeClass) ? 760 : .infinity))
         .frame(maxWidth: .infinity)
         .background(p.subtle)
         .onAppear {
@@ -4788,7 +4974,7 @@ struct ConvertPreviewSheet: View {
             if showHintBar {
                 HStack(spacing: 8) {
                     TextField(
-                        "Passage or #tag hint (e.g. \(BibleCanon.humanRefLabel(store.currentChapter)) #sermon)",
+                        "Passage or #tag hint (e.g. \(BibleCanon.humanRefLabel(store.effectiveRawChapter)) #sermon)",
                         text: $hintDraft
                     )
                     .font(InterleafFonts.ui(13.5))
@@ -5040,7 +5226,7 @@ struct ConvertPreviewSheet: View {
                         }
 
                         TextField(
-                            "Search Scripture or type a ref (e.g. \(BibleCanon.humanRefLabel(store.currentChapter)), pray for enemies)",
+                            "Search Scripture or type a ref (e.g. \(BibleCanon.humanRefLabel(store.effectiveRawChapter)), pray for enemies)",
                             text: $hintDraft
                         )
                         .font(InterleafFonts.ui(14))

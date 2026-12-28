@@ -5,6 +5,8 @@ import SwiftUI
 struct FloatingDockView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: ReaderStore
+    var canSplit: Bool = false
+    var isSplitActive: Bool = false
     @Namespace private var glassNamespace
 
     var body: some View {
@@ -276,6 +278,92 @@ struct FloatingDockView: View {
                     .hoverEffect(.highlight)
                     .help("Search & query (⌘K)")
                     .accessibilityLabel("Search passages, notes, and Strong's")
+
+                    // Side-by-side Split toggle (unfolded Apple iPhone Duo, iPad, Mac, wide landscape >= 600pt)
+                    if canSplit {
+                        Button {
+                            InterleafHaptics.medium()
+                            store.openPanel = .none
+                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                store.toggleSplit()
+                            }
+                        } label: {
+                            Image(systemName: "rectangle.split.2x1")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(isSplitActive ? p.accent : p.inkSoft)
+                                .frame(width: toolW, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .contextMenu {
+                            Button {
+                                InterleafHaptics.select()
+                                withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                    store.setSplit(side: .trailing)
+                                }
+                            } label: {
+                                if isSplitActive && store.splitRawSide == .trailing {
+                                    Label("Raw on Right", systemImage: "checkmark")
+                                } else {
+                                    Label("Raw on Right", systemImage: "sidebar.right")
+                                }
+                            }
+
+                            Button {
+                                InterleafHaptics.select()
+                                withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                    store.setSplit(side: .leading)
+                                }
+                            } label: {
+                                if isSplitActive && store.splitRawSide == .leading {
+                                    Label("Raw on Left", systemImage: "checkmark")
+                                } else {
+                                    Label("Raw on Left", systemImage: "sidebar.left")
+                                }
+                            }
+
+                            if isSplitActive {
+                                Divider()
+                                Button {
+                                    InterleafHaptics.select()
+                                    withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                        store.toggleSplitSync()
+                                    }
+                                } label: {
+                                    if store.splitSyncedToReader {
+                                        Label("Synced with Reader", systemImage: "checkmark")
+                                    } else {
+                                        Label("Sync with Reader", systemImage: "link")
+                                    }
+                                }
+                            }
+
+                            if isSplitActive && abs(store.splitRatio - SplitLayoutSpec.defaultSplitRatio) > SplitLayoutSpec.centerSnapTolerance {
+                                Divider()
+                                Button {
+                                    InterleafHaptics.soft()
+                                    withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                        store.resetSplitRatio()
+                                    }
+                                } label: {
+                                    Label("Reset 50/50 Split", systemImage: "rectangle.split.2x1")
+                                }
+                            }
+
+                            if isSplitActive {
+                                Divider()
+                                Button {
+                                    InterleafHaptics.medium()
+                                    store.viewMode = .reader
+                                } label: {
+                                    Label("Single Screen", systemImage: "book")
+                                }
+                            }
+                        }
+                        .help(isSplitActive ? "Close split view (⌘\\)" : "Split view — Reader + Raw .leaf (⌘\\)")
+                        .accessibilityLabel(isSplitActive ? "Close split view" : "Open side-by-side split view")
+                    }
                 }
                 .padding(.horizontal, compact ? 4 : 5)
                 .frame(height: 50)
@@ -284,14 +372,21 @@ struct FloatingDockView: View {
 
                 // Sibling Circular Native Liquid Glass FAB: Toggles Reader <-> Raw `.leaf`
                 // Instant non-animated mode flip keeps the Liquid Glass pill & FAB completely steady (zero flash).
+                let effectiveIsRaw = isSplitActive
+                    ? true
+                    : (store.viewMode == .split ? store.splitCompactPane == .raw : store.viewMode == .raw)
                 Button {
                     InterleafHaptics.medium()
                     store.openPanel = .none
-                    store.viewMode = store.viewMode == .raw ? .reader : .raw
+                    if store.viewMode == .split && !canSplit {
+                        store.splitCompactPane = store.splitCompactPane == .raw ? .reader : .raw
+                    } else {
+                        store.viewMode = store.viewMode == .reader ? .raw : .reader
+                    }
                 } label: {
-                    Image(systemName: store.viewMode == .raw ? "book" : "chevron.left.forwardslash.chevron.right")
+                    Image(systemName: effectiveIsRaw ? "book" : "chevron.left.forwardslash.chevron.right")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(store.viewMode == .raw ? p.accent : p.inkSoft)
+                        .foregroundStyle(effectiveIsRaw ? p.accent : p.inkSoft)
                         .frame(width: 50, height: 50)
                         .contentShape(Circle())
                         .animation(nil, value: store.viewMode)
@@ -299,8 +394,8 @@ struct FloatingDockView: View {
                 .buttonStyle(LiquidGlassCircleButtonStyle())
                 .glassEffectID("modeFab", in: glassNamespace)
                 .hoverEffect(.lift)
-                .help(store.viewMode == .raw ? "Switch to Reader (⌘E)" : "Switch to Raw .leaf (⌘E)")
-                .accessibilityLabel(store.viewMode == .raw ? "Switch to Reader view" : "Switch to Raw .leaf view")
+                .help(effectiveIsRaw ? "Switch to Reader (⌘E)" : "Switch to Raw .leaf (⌘E)")
+                .accessibilityLabel(effectiveIsRaw ? "Switch to Reader view" : "Switch to Raw .leaf view")
             }
         }
         .padding(.horizontal, 12)
@@ -517,6 +612,7 @@ struct DisplaySettingsSheetView: View {
     @Environment(\.interleafDesktopSheet) private var isDesktopSheet
     @Bindable var store: ReaderStore
     @Binding var detent: PresentationDetent
+    var canSplit: Bool = false
     @State private var authorDraft: String = ""
     @FocusState private var authorFocused: Bool
 
@@ -595,6 +691,41 @@ struct DisplaySettingsSheetView: View {
                                 ]
                             )
                             .frame(width: 176)
+                        }
+
+                        if canSplit {
+                            rowDivider(palette: p)
+                            nativeSettingRow("Split", palette: p) {
+                                LiquidGlassSegmentedControl(
+                                    selection: $store.splitDisplayOption,
+                                    palette: p,
+                                    height: 34,
+                                    options: [
+                                        (.off, { SplitOptionGlyph(option: .off) }),
+                                        (.rawLeft, { SplitOptionGlyph(option: .rawLeft) }),
+                                        (.rawRight, { SplitOptionGlyph(option: .rawRight) }),
+                                    ]
+                                )
+                                .frame(width: 176)
+                            }
+                            if store.viewMode == .split {
+                                rowDivider(palette: p)
+                                nativeSettingRow("Raw Pane", palette: p) {
+                                    LiquidGlassSegmentedControl(
+                                        selection: Binding(
+                                            get: { store.splitSyncedToReader },
+                                            set: { store.setSplitSynced($0) }
+                                        ),
+                                        palette: p,
+                                        height: 34,
+                                        options: [
+                                            (true, { Text("Synced") }),
+                                            (false, { Text("Unsynced") }),
+                                        ]
+                                    )
+                                    .frame(width: 176)
+                                }
+                            }
                         }
 
                         if store.currentChapter == "PSA.51" {
@@ -737,5 +868,37 @@ struct DisplaySettingsSheetView: View {
             .fill(p.border.opacity(0.65))
             .frame(height: 0.5)
             .padding(.leading, 14)
+    }
+}
+
+private struct SplitOptionGlyph: View {
+    let option: SplitDisplayOption
+
+    var body: some View {
+        switch option {
+        case .off:
+            Text("Off")
+                .accessibilityLabel("Split off")
+        case .rawLeft:
+            HStack(spacing: 3) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Image(systemName: "book")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .opacity(0.55)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Split, Raw .leaf on left")
+        case .rawRight:
+            HStack(spacing: 3) {
+                Image(systemName: "book")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .opacity(0.55)
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Split, Raw .leaf on right")
+        }
     }
 }
