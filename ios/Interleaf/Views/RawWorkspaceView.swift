@@ -618,6 +618,7 @@ struct RawWorkspaceView: View {
                     },
                     onEditorBeginEditing: {
                         editorIsFocused = true
+                        store.setRawEditorFocused(true)
                         onEditorFocusChanged?(true)
                         if activeFindField != nil {
                             activeFindField = nil
@@ -625,6 +626,7 @@ struct RawWorkspaceView: View {
                     },
                     onEditorEndEditing: {
                         editorIsFocused = false
+                        store.setRawEditorFocused(false)
                         onEditorFocusChanged?(false)
                     }
                 )
@@ -757,6 +759,7 @@ struct RawWorkspaceView: View {
         }
         .onDisappear {
             store.recordCanonicalCursorIfActive(liveCursorUTF16)
+            store.setRawEditorFocused(false)
             formatCheckTask?.cancel()
             formatCheckTask = nil
             InterleafCommandHub.shared.onRawOpenFind = nil
@@ -1141,6 +1144,28 @@ struct RawWorkspaceView: View {
         if prevText == nextText { return clampedPrev }
         if clampedPrev == prevNS.length { return nextNS.length }
 
+        // Fast exact UTF-16 common prefix / suffix preservation:
+        // If edits occurred strictly after the cursor, keep the exact UTF-16 offset;
+        // if edits occurred strictly before the cursor, shift by the exact length delta.
+        let minLen = min(prevNS.length, nextNS.length)
+        var commonPrefix = 0
+        while commonPrefix < minLen && prevNS.character(at: commonPrefix) == nextNS.character(at: commonPrefix) {
+            commonPrefix += 1
+        }
+        if clampedPrev <= commonPrefix {
+            return clampedPrev
+        }
+        var commonSuffix = 0
+        let maxSuffix = minLen - commonPrefix
+        while commonSuffix < maxSuffix
+            && prevNS.character(at: prevNS.length - 1 - commonSuffix) == nextNS.character(at: nextNS.length - 1 - commonSuffix) {
+            commonSuffix += 1
+        }
+        let distFromEnd = prevNS.length - clampedPrev
+        if distFromEnd <= commonSuffix {
+            return max(0, min(nextNS.length - distFromEnd, nextNS.length))
+        }
+
         let prevLines = prevText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let nextLines = nextText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
 
@@ -1154,31 +1179,38 @@ struct RawWorkspaceView: View {
         }
         let col = clampedPrev - lineStart
 
+        func normalizeLine(_ line: String) -> String {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            return t.hasPrefix("@") ? t.uppercased() : t
+        }
+
         let prevLine = lineIdx < prevLines.count ? prevLines[lineIdx] : ""
-        let prevTrim = prevLine.trimmingCharacters(in: .whitespaces)
-        let prevNorm = prevTrim.hasPrefix("@") ? prevTrim.uppercased() : prevTrim
+        let prevNorm = normalizeLine(prevLine)
+        let prevAbove = lineIdx > 0 ? normalizeLine(prevLines[lineIdx - 1]) : nil
+        let prevBelow = lineIdx + 1 < prevLines.count ? normalizeLine(prevLines[lineIdx + 1]) : nil
 
         var targetLineIdx = min(lineIdx, max(0, nextLines.count - 1))
         if !prevNorm.isEmpty {
-            func matches(_ idx: Int) -> Bool {
-                guard idx >= 0 && idx < nextLines.count else { return false }
-                let t = nextLines[idx].trimmingCharacters(in: .whitespaces)
-                return (t.hasPrefix("@") ? t.uppercased() : t) == prevNorm
+            func scoreCandidate(_ idx: Int) -> Int {
+                var score = 0
+                if let prevAbove, idx > 0, normalizeLine(nextLines[idx - 1]) == prevAbove { score += 2 }
+                if let prevBelow, idx + 1 < nextLines.count, normalizeLine(nextLines[idx + 1]) == prevBelow { score += 2 }
+                return score
             }
-            if !matches(targetLineIdx) {
-                let maxDelta = min(40, nextLines.count)
-                if maxDelta >= 1 {
-                    for d in 1...maxDelta {
-                        if matches(lineIdx - d) {
-                            targetLineIdx = lineIdx - d
-                            break
-                        }
-                        if matches(lineIdx + d) {
-                            targetLineIdx = lineIdx + d
-                            break
-                        }
-                    }
+            var bestIdx: Int? = nil
+            var bestScore = -1
+            var bestDist = Int.max
+            for idx in 0..<nextLines.count where normalizeLine(nextLines[idx]) == prevNorm {
+                let score = scoreCandidate(idx)
+                let dist = abs(idx - lineIdx)
+                if score > bestScore || (score == bestScore && dist < bestDist) {
+                    bestScore = score
+                    bestDist = dist
+                    bestIdx = idx
                 }
+            }
+            if let bestIdx {
+                targetLineIdx = bestIdx
             }
         }
 
@@ -3779,6 +3811,10 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 to: text
             )
             tv.selectedRange = NSRange(location: mappedLoc, length: 0)
+            if (text as NSString).length <= 120_000, let tlm = tv.textLayoutManager {
+                tlm.ensureLayout(for: tlm.documentRange)
+                tv.layoutIfNeeded()
+            }
             let clampedOffset = Self.clampedContentOffset(savedOffset, in: tv)
             tv.contentOffset = clampedOffset
             context.coordinator.lastSyncedText = text
@@ -3796,6 +3832,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 DispatchQueue.main.async {
                     guard bridge?.pendingEdgeScroll == nil,
                           bridge?.pendingScrollRange == nil,
+                          !tv.isFirstResponder,
                           !tv.isTracking, !tv.isDragging, !tv.isDecelerating else { return }
                     let target = Self.clampedContentOffset(savedOffset, in: tv)
                     if abs(tv.contentOffset.y - target.y) > 1 {

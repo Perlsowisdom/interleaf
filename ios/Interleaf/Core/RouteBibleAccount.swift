@@ -137,7 +137,7 @@ struct RouteBibleBackupCommit: Codable, Equatable, Identifiable, Sendable {
 enum RouteBibleEvent: Sendable {
     case status(RouteBibleSyncStatus, userId: String?, userName: String?)
     case snapshot(rev: Int, source: String, userId: String, userName: String, stats: RouteBibleLeafStats?, coldBackup: RouteBibleColdBackupStatus?)
-    case syncUpdate(rev: Int, source: String, userId: String, userName: String, isSelf: Bool, stats: RouteBibleLeafStats?, coldBackup: RouteBibleColdBackupStatus?)
+    case syncUpdate(rev: Int, source: String, userId: String, userName: String, isSelf: Bool, leafChanged: Bool = true, stats: RouteBibleLeafStats?, coldBackup: RouteBibleColdBackupStatus?)
     case error(String)
 }
 
@@ -536,6 +536,7 @@ struct WSMessageEnvelope: Decodable {
     let opId: String?
     let rev: Int?
     let seq: Int?
+    let leafChanged: Bool?
     let originClientId: String?
     let snapshot: ServerSnapshotPayload?
     let error: String?
@@ -596,6 +597,7 @@ private final class WSDelegateBridge: NSObject, URLSessionWebSocketDelegate, @un
 @MainActor
 final class RouteBibleLiveSyncClient {
     var onEvent: ((RouteBibleEvent) -> Void)?
+    var onBecameIdle: (() -> Void)?
 
     private var grant: RouteBibleGrant?
     private let clientId = "ios-\(UUID().uuidString.prefix(8).lowercased())"
@@ -619,10 +621,19 @@ final class RouteBibleLiveSyncClient {
     private var backoffSec: TimeInterval = 1.0
     private var refreshing = false
     private var receivedInitialSnapshot = false
+    private var pendingSnapshotAfterFlush = false
 
     private let editCoalesceNs: UInt64 = 350_000_000
     private let keepaliveIntervalNs: UInt64 = 25_000_000_000
     private let inFlightStaleSec: TimeInterval = 5.0
+
+    var hasUnsyncedLocalEdits: Bool {
+        hasActiveInFlight() || pendingEdit != nil || editCoalesceTask != nil
+    }
+
+    var lastSyncedBaseSource: String? {
+        baseSource
+    }
 
     func currentGrant() -> RouteBibleGrant? { grant }
 
@@ -714,6 +725,9 @@ final class RouteBibleLiveSyncClient {
                         self.teardownSocketOnly()
                         self.backoffSec = 1.0
                         self.openSocket()
+                    } else if self.hasUnsyncedLocalEdits {
+                        self.pendingSnapshotAfterFlush = true
+                        self.flushPendingEdit()
                     } else {
                         await self.fetchSnapshot()
                     }
@@ -907,7 +921,9 @@ final class RouteBibleLiveSyncClient {
             receivedInitialSnapshot = true
             snapshotFallbackTask?.cancel()
             snapshotFallbackTask = nil
-            baseSource = leaf
+            if !hasUnsyncedLocalEdits {
+                baseSource = leaf
+            }
             backoffSec = 1.0
             let rev = msg.rev ?? snap.rev ?? snap.seq ?? 0
             lastKnownRev = max(lastKnownRev, rev)
@@ -926,16 +942,20 @@ final class RouteBibleLiveSyncClient {
         case "sync_update":
             guard let snap = msg.snapshot, let leaf = snap.leafSource else { return }
             receivedInitialSnapshot = true
-            baseSource = leaf
+            let isSelf = msg.originClientId == clientId
+            let leafChanged = msg.leafChanged ?? true
+            if isSelf || (leafChanged && !hasUnsyncedLocalEdits) {
+                baseSource = leaf
+            }
             let rev = msg.rev ?? snap.rev ?? snap.seq ?? 0
             lastKnownRev = max(lastKnownRev, rev)
-            let isSelf = msg.originClientId == clientId
             onEvent?(.syncUpdate(
                 rev: rev,
                 source: leaf,
                 userId: snap.library?.id ?? active.userId,
                 userName: currentUserName(fallback: active.userName),
                 isSelf: isSelf,
+                leafChanged: leafChanged,
                 stats: snap.extractStats(),
                 coldBackup: snap.coldBackup
             ))
@@ -952,13 +972,23 @@ final class RouteBibleLiveSyncClient {
                 userId: snap.library?.id ?? active.userId,
                 userName: currentUserName(fallback: active.userName),
                 isSelf: true,
+                leafChanged: false,
                 stats: snap.extractStats(),
                 coldBackup: snap.coldBackup
             ))
             clearInFlight(opId: msg.opId)
 
         case "poke":
+            let isSelf = msg.originClientId == clientId
+            let leafChanged = msg.leafChanged ?? true
+            let rev = msg.rev ?? msg.seq ?? 0
+            if rev > 0 { lastKnownRev = max(lastKnownRev, rev) }
             clearInFlight(opId: msg.opId)
+            guard !isSelf && leafChanged else { return }
+            if hasUnsyncedLocalEdits {
+                pendingSnapshotAfterFlush = true
+                return
+            }
             Task { @MainActor [weak self] in
                 await self?.fetchSnapshot()
             }
@@ -966,8 +996,12 @@ final class RouteBibleLiveSyncClient {
         case "pong":
             let serverRev = msg.rev ?? msg.seq ?? 0
             if serverRev > lastKnownRev {
-                Task { @MainActor [weak self] in
-                    await self?.fetchSnapshot()
+                if hasUnsyncedLocalEdits {
+                    pendingSnapshotAfterFlush = true
+                } else {
+                    Task { @MainActor [weak self] in
+                        await self?.fetchSnapshot()
+                    }
                 }
             }
 
@@ -1018,8 +1052,12 @@ final class RouteBibleLiveSyncClient {
             return
         }
         receivedInitialSnapshot = true
-        baseSource = leaf
         let rev = snap.rev ?? snap.seq ?? 0
+        if hasUnsyncedLocalEdits {
+            pendingSnapshotAfterFlush = true
+            return
+        }
+        baseSource = leaf
         lastKnownRev = max(lastKnownRev, rev)
         onEvent?(.syncUpdate(
             rev: rev,
@@ -1027,6 +1065,7 @@ final class RouteBibleLiveSyncClient {
             userId: snap.library?.id ?? active.userId,
             userName: currentUserName(fallback: active.userName),
             isSelf: false,
+            leafChanged: true,
             stats: snap.extractStats(),
             coldBackup: snap.coldBackup
         ))
@@ -1108,6 +1147,15 @@ final class RouteBibleLiveSyncClient {
         inFlightSince = nil
         if pendingEdit != nil && editCoalesceTask == nil {
             flushPendingEdit()
+        } else if !hasUnsyncedLocalEdits {
+            let needsSnapshot = pendingSnapshotAfterFlush
+            pendingSnapshotAfterFlush = false
+            onBecameIdle?()
+            if needsSnapshot {
+                Task { @MainActor [weak self] in
+                    await self?.fetchSnapshot()
+                }
+            }
         }
     }
 

@@ -1011,6 +1011,13 @@ final class ReaderStore {
     private let accountOAuth = RouteBibleOAuthCoordinator()
     private let accountSync = RouteBibleLiveSyncClient()
     private var isApplyingRemoteSync: Bool = false
+    /// True while the user's caret/keyboard is active inside the Raw `.leaf` editor.
+    /// Incoming Cloudflare live-sync frames are deferred and 3-way merged once editing pauses/ends
+    /// so remote updates or background cold-backup alarms never yank cursor or scroll mid-typing.
+    private(set) var isRawEditorFocused: Bool = false
+    @ObservationIgnored private var pendingRemoteSyncSource: String? = nil
+    @ObservationIgnored private var pendingRemoteSyncBase: String? = nil
+    @ObservationIgnored private var rawEditSessionBaseSource: String? = nil
     @ObservationIgnored private var cachedFmtSource: String = ""
     @ObservationIgnored private var cachedFmtMode: OrderMode = .recent
     @ObservationIgnored private var cachedFmtPreserve: Bool = false
@@ -1045,6 +1052,9 @@ final class ReaderStore {
 
         accountSync.onEvent = { [weak self] event in
             self?.handleAccountEvent(event)
+        }
+        accountSync.onBecameIdle = { [weak self] in
+            self?.flushPendingRemoteSyncIfIdle()
         }
         let isPreviewLaunch = ProcessInfo.processInfo.arguments.contains("--preview-state")
         if !isPreviewLaunch, let savedGrant = RouteBibleKeychain.load() {
@@ -3491,7 +3501,89 @@ final class ReaderStore {
         accountSync.ensureConnectedAndFresh()
     }
 
-    private func handleAccountEvent(_ event: RouteBibleEvent) {
+    func setRawEditorFocused(_ focused: Bool) {
+        guard isRawEditorFocused != focused else { return }
+        isRawEditorFocused = focused
+        if focused {
+            rawEditSessionBaseSource = accountSync.lastSyncedBaseSource ?? source
+        } else {
+            accountSync.flushPendingEdit()
+            flushPendingRemoteSyncIfIdle()
+            if pendingRemoteSyncSource == nil {
+                rawEditSessionBaseSource = nil
+            }
+        }
+    }
+
+    func flushPendingRemoteSyncIfIdle() {
+        guard isAccountWorkspace,
+              !isRawEditorFocused,
+              !accountSync.hasUnsyncedLocalEdits,
+              let remoteSource = pendingRemoteSyncSource else {
+            return
+        }
+        let localHasSyntaxErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
+        guard !localHasSyntaxErrors else { return }
+
+        let base = pendingRemoteSyncBase ?? rawEditSessionBaseSource ?? accountSync.lastSyncedBaseSource
+        pendingRemoteSyncSource = nil
+        pendingRemoteSyncBase = nil
+        rawEditSessionBaseSource = nil
+        applyIncomingRemoteSource(remoteSource, baseSource: base)
+    }
+
+    private func applyIncomingRemoteSource(_ remoteSource: String, baseSource: String?) {
+        guard !remoteSource.isEmpty else { return }
+        let localHasSyntaxErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
+        if localHasSyntaxErrors {
+            pendingRemoteSyncSource = remoteSource
+            if pendingRemoteSyncBase == nil { pendingRemoteSyncBase = baseSource ?? rawEditSessionBaseSource }
+            return
+        }
+        if isRawEditorFocused || accountSync.hasUnsyncedLocalEdits {
+            pendingRemoteSyncSource = remoteSource
+            if pendingRemoteSyncBase == nil { pendingRemoteSyncBase = baseSource ?? rawEditSessionBaseSource }
+            return
+        }
+
+        let resolvedSource: String
+        let needsPushMerged: Bool
+        if let baseSource, !baseSource.isEmpty,
+           InterleafFFI.hasSemanticLeafChanges(before: baseSource, after: source) {
+            let mergeRes = InterleafFFI.mergeLeafForSync(local: source, remote: remoteSource, base: baseSource)
+            resolvedSource = mergeRes.merged
+            needsPushMerged = InterleafFFI.hasSemanticLeafChanges(before: remoteSource, after: resolvedSource)
+        } else {
+            resolvedSource = remoteSource
+            needsPushMerged = false
+        }
+
+        let changed = InterleafFFI.hasSemanticLeafChanges(before: source, after: resolvedSource)
+        if !changed {
+            if presetId != "account" {
+                presetId = "account"
+            }
+            return
+        }
+
+        let nextText: String
+        if orderMode != .canonical {
+            let ordered = InterleafFFI.orderDocument(resolvedSource, mode: orderMode)
+            nextText = ordered.isEmpty ? resolvedSource : ordered
+        } else {
+            nextText = resolvedSource
+        }
+        isApplyingRemoteSync = true
+        presetId = "account"
+        source = nextText
+        isApplyingRemoteSync = false
+
+        if needsPushMerged && accountGrant != nil {
+            accountSync.sendEdit(nextText, forceUnion: false)
+        }
+    }
+
+    func handleAccountEvent(_ event: RouteBibleEvent) {
         switch event {
         case .status(let status, _, let userName):
             accountSyncStatus = status
@@ -3531,52 +3623,21 @@ final class ReaderStore {
                 RouteBibleKeychain.save(updated)
             }
             if isAccountWorkspace && !remoteSource.isEmpty {
-                let localHasSyntaxErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
-                if localHasSyntaxErrors {
-                    return
-                }
-                let changed = InterleafFFI.hasSemanticLeafChanges(before: source, after: remoteSource)
-                if changed || presetId != "account" {
-                    let nextText: String
-                    if orderMode != .canonical {
-                        let ordered = InterleafFFI.orderDocument(remoteSource, mode: orderMode)
-                        nextText = ordered.isEmpty ? remoteSource : ordered
-                    } else {
-                        nextText = remoteSource
-                    }
-                    isApplyingRemoteSync = true
-                    presetId = "account"
-                    source = nextText
-                    isApplyingRemoteSync = false
-                }
+                applyIncomingRemoteSource(remoteSource, baseSource: accountSync.lastSyncedBaseSource)
             }
 
-        case .syncUpdate(let rev, let remoteSource, _, _, let isSelf, let stats, let coldBackup):
+        case .syncUpdate(let rev, let remoteSource, _, _, let isSelf, let leafChanged, let stats, let coldBackup):
             accountRev = rev
             if let stats { accountStats = stats }
             applyColdBackupUpdate(coldBackup)
             accountError = nil
             if isAccountWorkspace && !remoteSource.isEmpty {
-                // Never overwrite local `.leaf` buffer on self-ack echo or while local syntax has errors
-                // (even after the user has swapped back to Reader view).
-                let localHasSyntaxErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
-                if isSelf || localHasSyntaxErrors {
+                // Never overwrite local `.leaf` buffer on self-ack echo or metadata-only updates
+                // (e.g., background GitHub cold-backup completion broadcasts with `leafChanged == false`).
+                if isSelf || !leafChanged {
                     return
                 }
-                let changed = InterleafFFI.hasSemanticLeafChanges(before: source, after: remoteSource)
-                if changed {
-                    let nextText: String
-                    if orderMode != .canonical {
-                        let ordered = InterleafFFI.orderDocument(remoteSource, mode: orderMode)
-                        nextText = ordered.isEmpty ? remoteSource : ordered
-                    } else {
-                        nextText = remoteSource
-                    }
-                    isApplyingRemoteSync = true
-                    presetId = "account"
-                    source = nextText
-                    isApplyingRemoteSync = false
-                }
+                applyIncomingRemoteSource(remoteSource, baseSource: accountSync.lastSyncedBaseSource)
             }
 
         case .error(let message):

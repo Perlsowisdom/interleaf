@@ -69,6 +69,34 @@ enum InterleafFFI {
         return jsonStr.withCString { takeString(interleaf_serialize_document($0)) }
     }
 
+    struct LeafSyncMergeResult: Codable, Sendable {
+        let merged: String
+        let changed: Bool
+        let strategy: String
+    }
+
+    static func mergeLeafForSync(local: String, remote: String, base: String?) -> LeafSyncMergeResult {
+        var payload: [String: Any] = [
+            "localSource": local,
+            "remoteSource": remote,
+        ]
+        if let base {
+            payload["baseSource"] = base
+        } else {
+            payload["baseSource"] = NSNull()
+        }
+        guard let str = encodeJSON(payload) else {
+            return LeafSyncMergeResult(merged: remote, changed: remote != local, strategy: "fast-forward-remote")
+        }
+        let out = str.withCString { takeString(interleaf_merge_leaf_for_sync($0)) }
+        guard let data = out.data(using: .utf8),
+              let decoded = try? decoder.decode(LeafSyncMergeResult.self, from: data)
+        else {
+            return LeafSyncMergeResult(merged: remote, changed: remote != local, strategy: "fast-forward-remote")
+        }
+        return decoded
+    }
+
     static func hasSemanticLeafChanges(before: String, after: String) -> Bool {
         if before == after { return false }
         guard let str = encodeJSON(["before": before, "after": after]) else { return true }

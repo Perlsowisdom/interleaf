@@ -3350,10 +3350,17 @@ export class UserLeafDO {
       },
       broadcast: ({ rev, leafRev, leafChanged, actor, snapshot, originClientId }) => {
         const v1PokeMsg = JSON.stringify({ rev: leafRev });
-        const pokeMsg = JSON.stringify({ type: "poke", rev, seq: rev });
+        const pokeMsg = JSON.stringify({
+          type: "poke",
+          rev,
+          seq: rev,
+          leafChanged,
+          originClientId: originClientId ?? null,
+        });
         const rawInterleafMsg = JSON.stringify({
           type: "sync_update",
           rev,
+          leafChanged,
           actor,
           snapshot,
           originClientId: originClientId ?? null,

@@ -662,6 +662,7 @@ class LiveAccountClient {
           type?: string;
           opId?: string;
           rev?: number;
+          leafChanged?: boolean;
           originClientId?: string | null;
           snapshot?: ServerSnapshot;
           error?: string;
@@ -679,19 +680,22 @@ class LiveAccountClient {
             coldBackup: msg.snapshot.coldBackup,
           });
         } else if (msg.type === "sync_update" && typeof msg.snapshot?.leafSource === "string") {
-          this.baseSource = msg.snapshot.leafSource;
-          const self = Boolean(msg.originClientId && msg.originClientId === this.clientId);
+          const isOwnOrigin = Boolean(msg.originClientId && msg.originClientId === this.clientId);
+          const leafChanged = msg.leafChanged !== false;
+          if (leafChanged || isOwnOrigin) {
+            this.baseSource = msg.snapshot.leafSource;
+          }
           this.emit({
             type: "sync_update",
             rev: msg.rev ?? msg.snapshot.rev ?? 0,
             source: msg.snapshot.leafSource,
             userId: msg.snapshot.library?.id || active.userId,
             userName,
-            self,
+            self: isOwnOrigin || !leafChanged,
             stats: extractStats(msg.snapshot),
             coldBackup: msg.snapshot.coldBackup,
           });
-          if (self) this.clearInFlight(msg.opId);
+          if (isOwnOrigin) this.clearInFlight(msg.opId);
         } else if (msg.type === "ack" && typeof msg.snapshot?.leafSource === "string") {
           this.baseSource = msg.snapshot.leafSource;
           this.emit({
@@ -706,8 +710,11 @@ class LiveAccountClient {
           });
           this.clearInFlight(msg.opId);
         } else if (msg.type === "poke") {
+          const isOwnOrigin = Boolean(msg.originClientId && msg.originClientId === this.clientId);
           this.clearInFlight(msg.opId);
-          void this.fetchSnapshot();
+          if (!isOwnOrigin && msg.leafChanged !== false && !this.hasActiveInFlight() && !this.pendingEdit) {
+            void this.fetchSnapshot();
+          }
         } else if (msg.type === "error") {
           this.clearInFlight(msg.opId);
           this.emit({

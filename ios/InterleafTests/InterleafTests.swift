@@ -4945,4 +4945,107 @@ by human:dylan
         XCTAssertEqual(store.marksByVerse["ROM.8.2"]?.first?.style, .blue)
         XCTAssertEqual(store.notesByVerse["ROM.8.2"]?.first?.text, "Live edited side by side.")
     }
+
+    @MainActor
+    func testLiveSyncNeverInterruptsActiveRawEditingAndThreeWayMergesOnBlur() {
+        let store = ReaderStore(corpus: BibleCorpus.shared)
+        let origSource = store.source
+        let origIsAccount = store.isAccountWorkspace
+        let origOrder = store.orderMode
+        let origPreset = store.presetId
+        defer {
+            store.setRawEditorFocused(false)
+            store.isAccountWorkspace = origIsAccount
+            store.orderMode = origOrder
+            store.presetId = origPreset
+            store.source = origSource
+            store.flushPendingPersistence()
+        }
+
+        let base = "title \"Personal\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n"
+        store.isAccountWorkspace = true
+        store.orderMode = .canonical
+        store.presetId = "account"
+        store.source = base
+
+        // 1. Metadata-only cold-backup broadcast (`leafChanged: false`) must NEVER overwrite active typing
+        let typingDraft = base + "\n@ROM.8.2\n  note \"Typing right now\"\n"
+        store.source = typingDraft
+        let backupStatus = RouteBibleColdBackupStatus(
+            configured: true,
+            connected: true,
+            owner: "dpshde",
+            repo: "bible-notes",
+            branch: "main",
+            path: "study.leaf",
+            login: "dpshde",
+            dirty: false,
+            lastBackedUpAt: 1798428000,
+            lastCommitSha: "abc1234",
+            nextBackupAt: nil,
+            lastError: nil
+        )
+        store.handleAccountEvent(.syncUpdate(
+            rev: 12,
+            source: base,
+            userId: "u_1",
+            userName: "Dylan",
+            isSelf: false,
+            leafChanged: false,
+            stats: nil,
+            coldBackup: backupStatus
+        ))
+        XCTAssertEqual(store.source, typingDraft, "Cold-backup leafChanged=false broadcast must never overwrite local text")
+        XCTAssertEqual(store.accountRev, 12)
+        XCTAssertEqual(store.coldBackupStatus?.lastCommitSha, "abc1234")
+
+        // 2. While Raw editor is focused, incoming remote edits are deferred (zero mid-typing text/cursor/scroll hijack)
+        let remoteEdit = "title \"Personal\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n\n@JHN.3.16\n  mark blue\n"
+        store.source = base
+        store.setRawEditorFocused(true)
+        store.source = typingDraft
+        store.handleAccountEvent(.syncUpdate(
+            rev: 13,
+            source: remoteEdit,
+            userId: "u_1",
+            userName: "Dylan",
+            isSelf: false,
+            leafChanged: true,
+            stats: nil,
+            coldBackup: nil
+        ))
+        XCTAssertEqual(store.source, typingDraft, "Incoming syncUpdate while Raw editor is focused must be deferred")
+
+        // Also verify WS reconnect `.snapshot` does not clobber active typing
+        store.handleAccountEvent(.snapshot(
+            rev: 14,
+            source: remoteEdit,
+            userId: "u_1",
+            userName: "Dylan",
+            stats: nil,
+            coldBackup: nil
+        ))
+        XCTAssertEqual(store.source, typingDraft, "Reconnect snapshot while Raw editor is focused must be deferred")
+
+        // 3. When editing ends (`setRawEditorFocused(false)`), deferred remote update 3-way merges BOTH local & remote edits!
+        store.setRawEditorFocused(false)
+        XCTAssertTrue(store.source.contains("@ROM.8.2"), "Local typing must survive deferred sync merge")
+        XCTAssertTrue(store.source.contains("Typing right now"), "Local note prose must survive deferred sync merge")
+        XCTAssertTrue(store.source.contains("@JHN.3.16"), "Remote edit must be merged on blur")
+
+        // 4. Rust 3-way merge (`InterleafFFI.mergeLeafForSync`) preserves both local and remote changes
+        let merged = InterleafFFI.mergeLeafForSync(local: typingDraft, remote: remoteEdit, base: base)
+        XCTAssertTrue(merged.merged.contains("@ROM.8.2"))
+        XCTAssertTrue(merged.merged.contains("Typing right now"))
+        XCTAssertTrue(merged.merged.contains("@JHN.3.16"))
+
+        // 5. Cursor mapping preserves exact UTF-16 offset across remote inserts above and >50-line shifts
+        let before = "by human:dylan\n\n@ROM.8.1\n  note \"Working here\"\n"
+        let needle = (before as NSString).range(of: "Working")
+        let shiftedPrefix = (1...55).map { "@GEN.1.\($0)\n  mark gold" }.joined(separator: "\n") + "\n\n"
+        let after = "by human:dylan\n\n" + shiftedPrefix + "@ROM.8.1\n  note \"Working here\"\n"
+        let mapped = RawWorkspaceView.mapCursorAcrossFormat(from: before, cursorUTF16: needle.location, to: after)
+        let afterNeedle = (after as NSString).range(of: "Working")
+        XCTAssertEqual(mapped, afterNeedle.location, "Cursor must stay pinned to exact character even across >50-line shifts")
+    }
 }
