@@ -496,6 +496,22 @@
   height: 28px;
 }
 
+.raw-pill-dock.is-split-embedded .raw-fmt-btn {
+  width: auto;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+}
+
+.raw-pill-dock.is-split-embedded .raw-fmt-btn.is-convert {
+  padding: 0 10px 0 8px;
+  margin: 0 2px;
+}
+
+.raw-pill-dock.is-split-embedded .raw-fmt-lbl {
+  font-size: 12px;
+}
+
 .raw-pill-dock.is-split-embedded .pill-sep {
   flex-shrink: 0;
   margin: 0 2px;
