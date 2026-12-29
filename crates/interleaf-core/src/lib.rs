@@ -3261,4 +3261,40 @@ chain "Creation to New Creation" [rel parallel]
             assert!(res.merged.contains("@JHN.3.16\n  mark gold"));
         }
     }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn scan_refs_in_text_extracts_plain_citations_without_english_false_positives() {
+        let header_hits =
+            crate::refs::scan_refs_in_text("John15 Pastor Jared Stamey #abide", true);
+        assert_eq!(header_hits.len(), 1);
+        assert_eq!(header_hits[0].parsed.canonical, "JHN.15");
+
+        let prose_hits = crate::refs::scan_refs_in_text(
+            "- Exodus 4:11-12 the Lord commands us to GO. Psalm 73:26, God is our strength, and 1 John 5:3.",
+            false,
+        );
+        let canons: Vec<&str> = prose_hits.iter().map(|h| h.parsed.canonical.as_str()).collect();
+        assert_eq!(canons, vec!["EXO.4.11-12", "PSA.73.26", "1JN.5.3"]);
+
+        // Zero false positives on ordinary English prose, names, street numbers, and ambiguous abbreviations.
+        let traps = [
+            "Remember to email Mark about Tuesday's meeting",
+            "Pick up dry cleaning on 5th street at 4pm",
+            "This is 5 minutes from bar 2 and sir 3",
+            "What happens between verses 11 and 13",
+            "John 15 3 points to remember",
+        ];
+        for trap in traps {
+            assert!(
+                crate::refs::scan_refs_in_text(trap, false).is_empty(),
+                "false positive in prose mode on: {trap}"
+            );
+        }
+        assert!(
+            crate::refs::scan_refs_in_text("This is 5 minutes from bar 2 and est 4", true)
+                .is_empty(),
+            "ambiguous short abbreviations must not match in chapter-only mode"
+        );
+    }
 }

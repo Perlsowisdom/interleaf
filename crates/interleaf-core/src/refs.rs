@@ -1150,3 +1150,224 @@ pub(crate) fn expand_read_ref_by_chapter(p: &ParsedRef) -> Vec<String> {
     }
     out
 }
+
+/// A canonical Scripture reference located in plain text alongside its exact UTF-8 byte span.
+#[cfg(feature = "full")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScannedRef {
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub parsed: ParsedRef,
+}
+
+#[cfg(feature = "full")]
+fn is_ambiguous_chapter_only_prefix(cand: &str) -> bool {
+    // Allow canonical dot notation like `EST.4` or `ISA.53`.
+    if cand.contains('.') {
+        return false;
+    }
+    let mut prefix = String::new();
+    for ch in cand.chars() {
+        if ch.is_ascii_alphabetic() {
+            prefix.push(ch.to_ascii_lowercase());
+        } else if !prefix.is_empty() {
+            break;
+        }
+    }
+    matches!(
+        prefix.as_str(),
+        "is" | "re"
+            | "ga"
+            | "le"
+            | "ge"
+            | "gn"
+            | "ru"
+            | "da"
+            | "je"
+            | "ro"
+            | "rm"
+            | "nm"
+            | "nu"
+            | "lv"
+            | "dt"
+            | "pr"
+            | "ex"
+            | "bar"
+            | "sir"
+            | "est"
+            | "bel"
+            | "sus"
+            | "man"
+            | "add"
+            | "wis"
+    )
+}
+
+#[cfg(feature = "full")]
+fn has_space_separated_numeric_tail(cand: &str) -> bool {
+    if cand.contains(':') || cand.contains('.') {
+        return false;
+    }
+    // Reject `John 15 3` in free prose so trailing numbers like `"3 points"` never turn into verse 3.
+    let mut saw_digit_tok = false;
+    for tok in cand.split_whitespace() {
+        let starts_digit = tok.as_bytes().first().is_some_and(|b| b.is_ascii_digit());
+        let all_num = !tok.is_empty()
+            && tok
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b'.'));
+        if all_num {
+            if saw_digit_tok {
+                return true;
+            }
+            saw_digit_tok = true;
+        } else if saw_digit_tok && starts_digit {
+            return true;
+        }
+    }
+    false
+}
+
+/// Scans `text` for canonical or human Scripture references using the single 85-book + `v11n`
+/// table (`parse_ref`), returning non-overlapping matches in left-to-right order.
+///
+/// - Explicit `[[REF]]` wikilinks and `@REF` sigils always match (including chapter/book refs).
+/// - Plain-text refs inside prose (`allow_chapter_only = false`) require an explicit verse
+///   delimiter (`:` or `.`, e.g., `Exodus 4:11-12`, `Psalm 73:26`, `JHN.15.9-10`) for zero false
+///   positives against names, dates, and street numbers.
+/// - Header/scope contexts (`allow_chapter_only = true`, e.g. `:::John15 Pastor X #abide`,
+///   `::: 1 sam 18-21`) also match chapter-level refs while guarding ambiguous short English words.
+#[cfg(feature = "full")]
+pub(crate) fn scan_refs_in_text(text: &str, allow_chapter_only: bool) -> Vec<ScannedRef> {
+    let mut tokens: Vec<(usize, usize)> = Vec::new();
+    let mut tok_start: Option<usize> = None;
+    for (idx, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(s) = tok_start.take() {
+                tokens.push((s, idx));
+            }
+        } else if tok_start.is_none() {
+            tok_start = Some(idx);
+        }
+    }
+    if let Some(s) = tok_start {
+        tokens.push((s, text.len()));
+    }
+
+    let mut out: Vec<ScannedRef> = Vec::new();
+    let mut k = 0usize;
+    while k < tokens.len() {
+        let (t_start, _) = tokens[k];
+        // 1. Explicit `[[REF]]` wikilink (may span multiple whitespace tokens)
+        if text[t_start..].starts_with("[[") {
+            if let Some(rel_close) = text[t_start + 2..].find("]]") {
+                let inner = &text[t_start + 2..t_start + 2 + rel_close];
+                let end_b = t_start + 2 + rel_close + 2;
+                if !inner.contains('[') {
+                    if let Some(parsed) = parse_ref(inner) {
+                        out.push(ScannedRef {
+                            byte_start: t_start,
+                            byte_end: end_b,
+                            parsed,
+                        });
+                        while k < tokens.len() && tokens[k].0 < end_b {
+                            k += 1;
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Trim leading wrapper punctuation on the starting token.
+        let mut lead = t_start;
+        let mut has_at = false;
+        while lead < tokens[k].1 {
+            let ch = text[lead..].chars().next().unwrap();
+            if ch == '@' {
+                has_at = true;
+                lead += 1;
+            } else if matches!(ch, '(' | '[' | '"' | '\'' | '\u{201c}' | '\u{2018}') {
+                lead += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if lead >= tokens[k].1 {
+            k += 1;
+            continue;
+        }
+        // Skip `#tags` immediately.
+        if text.as_bytes()[lead] == b'#' {
+            k += 1;
+            continue;
+        }
+
+        // Longest-match-first across up to 5 tokens (`Song of Solomon 2:4-5`, `1 Cor 10:13`, `John15`).
+        let max_end = (k + 5).min(tokens.len());
+        let mut matched: Option<(usize, ScannedRef)> = None;
+        for win_end in (k + 1..=max_end).rev() {
+            let mut end_b = tokens[win_end - 1].1;
+            while end_b > lead {
+                let ch = text[..end_b].chars().next_back().unwrap();
+                if matches!(
+                    ch,
+                    ',' | '.' | ';' | ':' | ')' | ']' | '"' | '\'' | '\u{201d}' | '\u{2019}' | '!' | '?'
+                ) {
+                    end_b -= ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if end_b <= lead {
+                continue;
+            }
+            let cand = &text[lead..end_b];
+            if cand.contains('[') || cand.contains(']') || cand.contains('/') || cand.contains('#')
+            {
+                continue;
+            }
+            if !cand.bytes().any(|b| b.is_ascii_alphabetic()) {
+                continue;
+            }
+            if !has_at && !cand.bytes().any(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            if has_space_separated_numeric_tail(cand) {
+                continue;
+            }
+            let norm = cand.replace(['\u{2013}', '\u{2014}'], "-");
+            let Some(parsed) = parse_ref(&norm) else {
+                continue;
+            };
+            if !has_at && parsed.chapter.is_none() {
+                continue;
+            }
+            if !has_at && parsed.verse_start.is_none() {
+                if !allow_chapter_only || is_ambiguous_chapter_only_prefix(cand) {
+                    continue;
+                }
+            }
+            if !has_at && !allow_chapter_only && !(cand.contains(':') || cand.contains('.')) {
+                continue;
+            }
+            matched = Some((
+                win_end,
+                ScannedRef {
+                    byte_start: if has_at { t_start } else { lead },
+                    byte_end: end_b,
+                    parsed,
+                },
+            ));
+            break;
+        }
+
+        if let Some((next_k, sr)) = matched {
+            out.push(sr);
+            k = next_k;
+        } else {
+            k += 1;
+        }
+    }
+    out
+}

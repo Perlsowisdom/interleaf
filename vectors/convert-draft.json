@@ -406,6 +406,60 @@
       "expectExactNoteCount": 1,
       "expectRemainingCount": 0,
       "preserveWords": ["condemnation", "christ"]
+    },
+    {
+      "id": "scoped_sermon_john15_nested_dash_outline",
+      "bucket": "scoped_sermon",
+      "description": "Fence header with trailing speaker metadata (:::John15 Pastor Jared Stamey #abide), nested -- sub-bullets, indented cf., bare inline OT citations, and explicit John 15:9-10 section convert losslessly with zero remaining blocks",
+      "source": "by human:dylan\n\n:::John15 Pastor Jared Stamey #abide\n\nAbide:\n- Dwell in Him, as He is the vine.\n -- Israel eas NOT the true vine, Christ has come to fufill that, to finally bear REAL fruit\n -- Engage daily in His Word. Dwell on \"who IS Jesus?\"\n- The Father is the gardner, He removes the unfruitful branches (like Judas). He *prunes* the good branches, for it to bear more fruit. Pruning maximizes fruit bearing, by stripping the unfruitful parts.\n -- Ask for God to prune our hearts.\n -- The Fathers' hand is most near when He's cutting.\n- When being pruned we are to dwell inbthe finished work, that we are already made clean.\n -- There is *peace* between the cleansed and the creator!\n cf Titus 3:4-6\n -- There is NO sin that's counted against the cleansed.\n\n- \"Abide in me\" The branch is held up by the vine.\n -- Abiding is a pre-requesit for all fruit.\n\n- Exodus 4:11-12 the Lord commands us to GO, in the midst of the strength of the Lord. Psalm 73:26, God is our strength, our portion *forever*.\n -- Our bodies or perishable, but with purpose. The Lord WILL use us for His Will to be done, for His kingdom.\n -- May His Word abide *within* us. That our life is saturated with His Word. It fills every corner of our body. His Word, is sweeter than honey.\n\nJohn 15:9-10\n- Jesus loves is committed to us, as the Father is Him. Just as Jesus was raised from the dead, the Father is committed to our eternity.\n -- His love surpasses our understanding of what love is.\n -- We abide in Him by keeping His commandments.\n -- Love and obedience are deeply interwined.\n\n:::\n",
+      "expectNoteRefs": ["JHN.15", ["JHN.15.1", "JHN.15.5"], "JHN.15.2", "JHN.15.3", ["JHN.15.4", "JHN.15.5"], "JHN.15.9-10"],
+      "expectXrefs": [
+        { "from": "JHN.15.3", "to": "TIT.3.4-6" },
+        { "from": "JHN.15", "to": "EXO.4.11-12" },
+        { "from": "JHN.15", "to": "PSA.73.26" }
+      ],
+      "expectTags": ["#abide"],
+      "expectHasElidedProse": false,
+      "expectRemainingCount": 0,
+      "preserveWords": ["stamey", "abide", "vine", "gardner", "cutting", "creator", "held", "pre-requesit", "perishable", "honey", "interwined"]
+    },
+    {
+      "id": "scoped_sermon_numbered_outline_and_inline_refs",
+      "bucket": "scoped_sermon",
+      "description": "Fence header with leading title (::: Sunday Morning - Romans 8 #assurance), numbered 1./a)/b) hierarchy, and bare inline citations convert cleanly",
+      "source": "by human:dylan\n\n::: Sunday Morning - Romans 8 #assurance\n1. No condemnation for those in Christ Jesus.\n   a) Forensic acquittal, not probation.\n   b) Compare John 3:18 and Gal 2:16 on justification.\n2. The Spirit helps us in our weakness with groanings too deep for words.\n   a) Intercession happens even when we do not know how to pray.\n:::\n",
+      "expectNoteRefs": ["ROM.8", "ROM.8.1", "ROM.8.26"],
+      "expectXrefs": [
+        { "from": "ROM.8.1", "to": "JHN.3.18" },
+        { "from": "ROM.8.1", "to": "GAL.2.16" }
+      ],
+      "expectTags": ["#assurance"],
+      "expectHasElidedProse": false,
+      "expectRemainingCount": 0,
+      "preserveWords": ["sunday", "acquittal", "probation", "intercession"]
+    },
+    {
+      "id": "scoped_sermon_unicode_bullets_and_nested_cf",
+      "bucket": "scoped_sermon",
+      "description": "Unicode bullet hierarchy (• / ◦) pasted from notes apps keeps children grouped and extracts nested ◦ cf. as structured xref",
+      "source": "by human:dylan\n\n::: Psalm 23 (Small Group) #devotion\n• The Lord is my shepherd I lack nothing.\n  ◦ Contentment flows from knowing who leads us.\n  ◦ cf. John 10:11\n• Even though I walk through the darkest valley I fear no evil.\n  ◦ Presence replaces panic.\n:::\n",
+      "expectNoteRefs": ["PSA.23", "PSA.23.1", "PSA.23.4"],
+      "expectXrefs": [{ "from": "PSA.23.1", "to": "JHN.10.11" }],
+      "expectTags": ["#devotion"],
+      "expectHasElidedProse": false,
+      "expectRemainingCount": 0,
+      "preserveWords": ["small", "contentment", "presence", "panic"]
+    },
+    {
+      "id": "safety_standalone_quote_plus_commentary_never_elided",
+      "bucket": "structural_safety",
+      "description": "Unscoped quote paired with original commentary emits a lossless note instead of eliding prose into a bare mark",
+      "source": "by human:dylan\n\n:::\n- \"Abide in me\" The branch is held up by the vine.\n:::\n",
+      "expectNoteRefs": [["JHN.15.4", "JHN.15.5"]],
+      "expectExactNoteCount": 1,
+      "expectHasElidedProse": false,
+      "expectRemainingCount": 0,
+      "preserveWords": ["abide", "branch", "held", "vine"]
     }
   ]
 }

@@ -30,7 +30,7 @@ use crate::parser::{
 use crate::query::CorpusIndex;
 use crate::refs::{
     expand_read_ref_by_chapter, extract_inline_refs, lookup_book, parse_ref, ref_in_scope,
-    ParsedRef,
+    scan_refs_in_text, ParsedRef,
 };
 use crate::search::ScriptureSearchHit;
 use crate::workspace::normalize_tag;
@@ -500,34 +500,55 @@ struct FenceHint {
     raw: String,
     scope: Option<ParsedRef>,
     tags: Vec<String>,
+    title: Option<String>,
 }
 
 fn parse_fence_hint(raw_hint: &str) -> FenceHint {
     let trimmed = raw_hint.trim();
     let mut tags_set = BTreeSet::new();
-    let mut ref_tokens: Vec<&str> = Vec::new();
+    let mut non_tag_tokens: Vec<&str> = Vec::new();
     for tok in trimmed.split_whitespace() {
         if tok.starts_with('#') {
             if let Some(t) = normalize_tag(tok) {
                 tags_set.insert(t);
             }
-        } else {
-            let cleaned = tok.strip_prefix('@').unwrap_or(tok);
-            if !cleaned.is_empty() {
-                ref_tokens.push(cleaned);
-            }
+        } else if !tok.is_empty() {
+            non_tag_tokens.push(tok);
         }
     }
-    let scope_candidate = ref_tokens.join(" ");
-    let scope = if scope_candidate.is_empty() {
-        None
+    let non_tag = non_tag_tokens.join(" ");
+    let direct_candidate = non_tag.trim().strip_prefix('@').unwrap_or(non_tag.trim());
+    let (scope, title) = if direct_candidate.is_empty() {
+        (None, None)
+    } else if let Some(p) = parse_ref(direct_candidate) {
+        (Some(p), None)
     } else {
-        parse_ref(&scope_candidate)
+        let scanned = scan_refs_in_text(&non_tag, true);
+        if let Some(first) = scanned.into_iter().next() {
+            let before = non_tag[..first.byte_start].trim();
+            let after = non_tag[first.byte_end..].trim();
+            let raw_title = match (before.is_empty(), after.is_empty()) {
+                (true, true) => String::new(),
+                (false, true) => before.to_string(),
+                (true, false) => after.to_string(),
+                (false, false) => format!("{before} {after}"),
+            };
+            let cleaned_title = raw_title
+                .trim_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, '-' | '\u{2013}' | '\u{2014}' | ':' | '|' | ',')
+                })
+                .trim();
+            let title_opt = (!cleaned_title.is_empty()).then(|| cleaned_title.to_string());
+            (Some(first.parsed), title_opt)
+        } else {
+            (None, Some(non_tag))
+        }
     };
     FenceHint {
         raw: trimmed.to_string(),
         scope,
         tags: tags_set.into_iter().collect(),
+        title,
     }
 }
 
@@ -672,11 +693,7 @@ fn parse_explicit_xref_line(line: &str, active_ctx: Option<&ParsedRef>) -> Optio
     if trimmed.is_empty() {
         return None;
     }
-    let stripped_bullet = trimmed
-        .strip_prefix("- ")
-        .or_else(|| trimmed.strip_prefix("* "))
-        .map(str::trim)
-        .unwrap_or(trimmed);
+    let stripped_bullet = strip_outline_marker(trimmed);
     let low = stripped_bullet.to_ascii_lowercase();
 
     let (bidir, rel, rest): (bool, &'static str, &str) = if let Some(r) = stripped_bullet.strip_prefix("xref ") {
@@ -1776,6 +1793,36 @@ fn split_inline_allusion(text: &str) -> Option<(&str, &str, &'static str)> {
 struct GlobalGroundHit {
     canonical_ref: String,
     pure_paraphrase: bool,
+    verbatim_ng: usize,
+    local_overlap: usize,
+}
+
+/// Returns `true` when `text` contains a quoted phrase alongside original commentary outside the
+/// quotes (e.g. `"Abide in me" The branch is held up by the vine.`), which must never be elided
+/// into a bare `mark`.
+fn has_commentary_outside_quotes(text: &str) -> bool {
+    let mut in_quote = false;
+    let mut saw_quote = false;
+    let mut outside = String::new();
+    for ch in text.chars() {
+        if matches!(ch, '"' | '\u{201c}' | '\u{201d}') {
+            if ch == '\u{201c}' {
+                in_quote = true;
+                saw_quote = true;
+            } else if ch == '\u{201d}' {
+                in_quote = false;
+            } else {
+                in_quote = !in_quote;
+                if in_quote {
+                    saw_quote = true;
+                }
+            }
+            outside.push(' ');
+        } else if !in_quote {
+            outside.push(ch);
+        }
+    }
+    saw_quote && extract_content_words(&outside).len() >= 2
 }
 
 fn search_ground_global_info(
@@ -1878,12 +1925,15 @@ fn search_ground_global_info(
         return None;
     }
     let extra_content = q_content.saturating_sub(local_overlap);
-    let pure_paraphrase = (verbatim_ng >= 5 && extra_content <= 3)
-        || (q_content > 0 && local_overlap * 2 >= q_content && extra_content <= 3);
+    let pure_paraphrase = !has_commentary_outside_quotes(query)
+        && ((verbatim_ng >= 5 && extra_content <= 3)
+            || (q_content > 0 && local_overlap * 2 >= q_content && extra_content <= 3));
 
     Some(GlobalGroundHit {
         canonical_ref: top1.canonical_ref.clone(),
         pure_paraphrase,
+        verbatim_ng,
+        local_overlap,
     })
 }
 
@@ -1996,16 +2046,158 @@ fn search_refine_in_scope(
 
 enum DraftItem {
     Paragraph(Vec<String>),
-    Bullet(String),
+    Bullet(Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OutlineMarker {
+    depth: usize,
+    body_offset: usize,
+}
+
+/// Format-agnostic outline marker detector covering Markdown (`-`, `*`, indented sub-bullets),
+/// shorthand multi-dash (`--`, `---`), Unicode bullets (`•`, `◦`, `▪`, `‣`), and ordered lists
+/// (`1.`, `2)`, `a)`, indented `a.`), while leaving `v. 9` / `cf.` / `*emphasis*` untouched.
+fn parse_outline_marker(raw: &str) -> Option<OutlineMarker> {
+    let indent_cols = crate::parser::leading_indent_cols(raw);
+    let ws_bytes = raw.len() - raw.trim_start().len();
+    let trimmed = &raw[ws_bytes..];
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes[0] == b'-' || bytes[0] == b'*' {
+        let mark = bytes[0];
+        let count = bytes.iter().take_while(|&&b| b == mark).count();
+        if count <= 4 && bytes.get(count).is_some_and(|b| b.is_ascii_whitespace()) {
+            let rest = &trimmed[count..];
+            let after = rest.trim_start();
+            if !after.is_empty() {
+                let after_ws = rest.len() - after.len();
+                return Some(OutlineMarker {
+                    depth: indent_cols + (count - 1) * 2,
+                    body_offset: ws_bytes + count + after_ws,
+                });
+            }
+        }
+    }
+    let first_ch = trimmed.chars().next()?;
+    if matches!(
+        first_ch,
+        '\u{2022}' | '\u{25e6}' | '\u{25aa}' | '\u{2023}' | '\u{2013}' | '\u{2014}'
+    ) {
+        let rest = &trimmed[first_ch.len_utf8()..];
+        if rest.starts_with(char::is_whitespace) {
+            let after = rest.trim_start();
+            if !after.is_empty() {
+                let bonus = if matches!(first_ch, '\u{25e6}' | '\u{25aa}' | '\u{2023}') {
+                    2
+                } else {
+                    0
+                };
+                let after_ws = rest.len() - after.len();
+                return Some(OutlineMarker {
+                    depth: indent_cols + bonus,
+                    body_offset: ws_bytes + first_ch.len_utf8() + after_ws,
+                });
+            }
+        }
+    }
+    let mut num_len = 0usize;
+    while num_len < 2 && bytes.get(num_len).is_some_and(|b| b.is_ascii_digit()) {
+        num_len += 1;
+    }
+    let alpha_marker = num_len == 0 && bytes[0].is_ascii_alphabetic();
+    let prefix_len = if num_len > 0 {
+        num_len
+    } else if alpha_marker {
+        1
+    } else {
+        0
+    };
+    if prefix_len > 0
+        && bytes.get(prefix_len).is_some_and(|&b| b == b'.' || b == b')')
+        && bytes
+            .get(prefix_len + 1)
+            .is_some_and(|b| b.is_ascii_whitespace())
+    {
+        let sep = bytes[prefix_len];
+        // Guard against `v. 9` (relative verse) and initials like `C. S. Lewis` at col 0.
+        let alpha_ok = !alpha_marker
+            || (!(matches!(bytes[0], b'v' | b'V') && sep == b'.')
+                && (sep == b')' || indent_cols > 0 || bytes[0].is_ascii_lowercase()));
+        if alpha_ok {
+            let rest = &trimmed[prefix_len + 1..];
+            let after = rest.trim_start();
+            if !after.is_empty() {
+                let bonus = if alpha_marker { 2 } else { 0 };
+                let after_ws = rest.len() - after.len();
+                return Some(OutlineMarker {
+                    depth: indent_cols + bonus,
+                    body_offset: ws_bytes + prefix_len + 1 + after_ws,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn strip_outline_marker(line: &str) -> &str {
+    match parse_outline_marker(line) {
+        Some(m) => line[m.body_offset..].trim(),
+        None => line.trim(),
+    }
+}
+
+fn dedent_lines(lines: Vec<String>) -> Vec<String> {
+    let min_indent = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| crate::parser::leading_indent_cols(l))
+        .min()
+        .unwrap_or(0);
+    if min_indent == 0 {
+        return lines.into_iter().map(|l| l.trim_end().to_string()).collect();
+    }
+    lines
+        .into_iter()
+        .map(|l| {
+            let mut cols = 0usize;
+            let mut cut = 0usize;
+            for (idx, ch) in l.char_indices() {
+                if cols >= min_indent {
+                    break;
+                }
+                if ch == ' ' {
+                    cols += 1;
+                    cut = idx + 1;
+                } else if ch == '\t' {
+                    cols += 2;
+                    cut = idx + 1;
+                } else {
+                    break;
+                }
+            }
+            l[cut..].trim_end().to_string()
+        })
+        .collect()
 }
 
 fn split_draft_body_into_items(body_lines: &[&str]) -> Vec<DraftItem> {
     let mut items = Vec::new();
     let mut cur_para: Vec<String> = Vec::new();
+    let mut cur_bullet: Option<(usize, usize, Vec<String>)> = None;
 
     let flush_para = |para: &mut Vec<String>, out: &mut Vec<DraftItem>| {
         if !para.is_empty() {
             out.push(DraftItem::Paragraph(std::mem::take(para)));
+        }
+    };
+    let flush_bullet = |bul: &mut Option<(usize, usize, Vec<String>)>, out: &mut Vec<DraftItem>| {
+        if let Some((_, _, ls)) = bul.take() {
+            if !ls.is_empty() {
+                out.push(DraftItem::Bullet(ls));
+            }
         }
     };
 
@@ -2021,15 +2213,30 @@ fn split_draft_body_into_items(body_lines: &[&str]) -> Vec<DraftItem> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             flush_para(&mut cur_para, &mut items);
+            flush_bullet(&mut cur_bullet, &mut items);
             continue;
         }
-        let is_bullet = (trimmed.starts_with("- ") || trimmed.starts_with("* "))
-            && !trimmed[2..].trim().is_empty();
-        if is_bullet {
+        let indent = crate::parser::leading_indent_cols(raw);
+        let marker = parse_outline_marker(raw);
+
+        if let Some((root_depth, root_indent, ref mut blines)) = cur_bullet {
+            let is_child_bullet = marker.is_some_and(|m| m.depth > root_depth);
+            let is_indented_child = marker.is_none()
+                && indent > root_indent
+                && parse_standalone_ref_header(trimmed, Some(&dummy_ctx)).is_none();
+            if is_child_bullet || is_indented_child {
+                blines.push(raw.trim_end().to_string());
+                continue;
+            }
+            flush_bullet(&mut cur_bullet, &mut items);
+        }
+
+        if let Some(m) = marker {
             flush_para(&mut cur_para, &mut items);
-            items.push(DraftItem::Bullet(raw.trim_end().to_string()));
+            cur_bullet = Some((m.depth, indent, vec![raw.trim_end().to_string()]));
             continue;
         }
+
         // Standalone ref header, explicit/relative ref-prefixed line, explicit xref, or read-log line stands alone
         let is_standalone_special = parse_standalone_ref_header(trimmed, Some(&dummy_ctx)).is_some()
             || split_leading_ref_prefix(trimmed, Some(&dummy_ctx)).is_some()
@@ -2043,6 +2250,7 @@ fn split_draft_body_into_items(body_lines: &[&str]) -> Vec<DraftItem> {
         cur_para.push(raw.trim_end().to_string());
     }
     flush_para(&mut cur_para, &mut items);
+    flush_bullet(&mut cur_bullet, &mut items);
     items
 }
 
@@ -3755,7 +3963,7 @@ pub fn convert_draft_blocks_with_request(
                 .clone()
                 .or_else(|| global_hint.scope.clone())
                 .or_else(|| in_block_owner.clone());
-            let items = split_draft_body_into_items(body_lines);
+            let mut items = split_draft_body_into_items(body_lines);
 
             // Empty fence -> tidy away cleanly
             if items.is_empty() {
@@ -3763,6 +3971,31 @@ pub fn convert_draft_blocks_with_request(
                 any_changed = true;
                 i = end_idx + 1;
                 continue;
+            }
+
+            // Preserve trailing fence header metadata (e.g., speaker/title in
+            // `:::John15 Pastor Jared Stamey #abide`) on the scoped block so it is never lost.
+            if effective_scope.is_some() {
+                if let Some(ref hint_title) = block_hint.title {
+                    let merge_into_first = match items.first() {
+                        Some(DraftItem::Paragraph(ls)) if ls.len() == 1 => {
+                            let f = ls[0].trim();
+                            word_count(f) <= 8
+                                && parse_standalone_ref_header(f, effective_scope.as_ref()).is_none()
+                                && split_leading_ref_prefix(f, effective_scope.as_ref()).is_none()
+                                && parse_explicit_xref_line(f, effective_scope.as_ref()).is_none()
+                                && scan_refs_in_text(f, false).is_empty()
+                        }
+                        _ => false,
+                    };
+                    if merge_into_first {
+                        if let Some(DraftItem::Paragraph(ls)) = items.first_mut() {
+                            ls.insert(0, hint_title.clone());
+                        }
+                    } else {
+                        items.insert(0, DraftItem::Paragraph(vec![hint_title.clone()]));
+                    }
+                }
             }
 
             if is_targeted_block && focused_draft.is_none() {
@@ -3805,8 +4038,7 @@ pub fn convert_draft_blocks_with_request(
                     prev.unmatched_end = unmatched_chunks.len();
                 }
                 let raw_item_lines: Vec<String> = match &item {
-                    DraftItem::Paragraph(ls) => ls.clone(),
-                    DraftItem::Bullet(b) => vec![b.clone()],
+                    DraftItem::Paragraph(ls) | DraftItem::Bullet(ls) => ls.clone(),
                 };
                 item_records.push(DraftItemRecord {
                     raw_lines: raw_item_lines,
@@ -3819,9 +4051,46 @@ pub fn convert_draft_blocks_with_request(
                     unmatched_start: unmatched_chunks.len(),
                     unmatched_end: unmatched_chunks.len(),
                 });
-                let (item_lines, is_bullet) = match item {
+                let (raw_lines_item, is_bullet) = match item {
                     DraftItem::Paragraph(ls) => (ls, false),
-                    DraftItem::Bullet(b) => (vec![b], true),
+                    DraftItem::Bullet(ls) => (dedent_lines(ls), true),
+                };
+                // Extract explicit `cf.` / `->` child lines nested inside a multi-line bullet
+                // subtree so they emit as structured `xref`s anchored to the parent bullet's verse.
+                let mut embedded_xrefs: Vec<ParsedXrefLine> = Vec::new();
+                let item_lines: Vec<String> = if is_bullet && raw_lines_item.len() > 1 {
+                    let mut kept = Vec::with_capacity(raw_lines_item.len());
+                    for (li, ln) in raw_lines_item.into_iter().enumerate() {
+                        if li > 0 {
+                            if let Some(xr) = parse_explicit_xref_line(ln.trim(), active_ref.as_ref())
+                            {
+                                embedded_xrefs.push(xr);
+                                continue;
+                            }
+                        }
+                        kept.push(ln);
+                    }
+                    kept
+                } else {
+                    raw_lines_item
+                };
+                let flush_embedded_xrefs = |emitted: &mut Vec<EmittedStmt>, from_ref: &str| {
+                    for xr in &embedded_xrefs {
+                        let targets: Vec<String> = xr
+                            .targets
+                            .iter()
+                            .filter(|t| t.as_str() != from_ref)
+                            .cloned()
+                            .collect();
+                        if !targets.is_empty() {
+                            emitted.push(EmittedStmt::Xref {
+                                from: from_ref.to_string(),
+                                bidirectional: xr.bidirectional,
+                                rel: xr.rel,
+                                targets,
+                            });
+                        }
+                    }
                 };
                 let joined = item_lines.join("\n");
                 let first_trimmed = item_lines[0].trim();
@@ -3980,12 +4249,108 @@ pub fn convert_draft_blocks_with_request(
                     (item_lines, joined)
                 };
 
-                // 3b. Tiny pure-Rust extraction model (`il-bert-q8-v1`) assist when loaded:
+                // 3b. Unified explicit Scripture ref scan (`[[REF]]`, `@REF`, or plain-text
+                //     `Exodus 4:11-12` / `Psalm 73:26`) anywhere in the item.
+                //     - Inside an active passage scope: in-scope refs anchor directly; out-of-scope
+                //       refs emit `xref ->` from the in-scope anchor (refined to a verse when clear).
+                //     - Standalone: first ref anchors the note; subsequent distinct refs emit `xref ->`.
+                let scope_ctx = section_ref.as_ref().or(effective_scope.as_ref());
+                let tags = merge_tag_slices(&effective_tags, &section_tags);
+                let scanned_refs = scan_refs_in_text(&joined, false);
+                if !scanned_refs.is_empty() {
+                    let mut unique_refs: Vec<ParsedRef> = Vec::new();
+                    for sr in scanned_refs {
+                        if !unique_refs
+                            .iter()
+                            .any(|r| r.canonical == sr.parsed.canonical)
+                        {
+                            unique_refs.push(sr.parsed);
+                        }
+                    }
+                    let note_lines: Vec<String> = item_lines
+                        .iter()
+                        .map(|l| l.trim_end().to_string())
+                        .collect();
+                    let (anchor_ref, xref_targets): (ParsedRef, Vec<String>) =
+                        if let Some(sc) = scope_ctx {
+                            let mut in_sc: Vec<ParsedRef> = Vec::new();
+                            let mut out_sc: Vec<String> = Vec::new();
+                            for r in unique_refs {
+                                if ref_in_scope(&r.canonical, &sc.canonical) {
+                                    in_sc.push(r);
+                                } else {
+                                    out_sc.push(r.canonical);
+                                }
+                            }
+                            if let Some(first_in) = in_sc.first().cloned() {
+                                for extra in in_sc.into_iter().skip(1) {
+                                    if extra.canonical != first_in.canonical
+                                        && !out_sc.contains(&extra.canonical)
+                                    {
+                                        out_sc.push(extra.canonical);
+                                    }
+                                }
+                                (first_in, out_sc)
+                            } else {
+                                // Out-of-scope supporting citations inside a scoped study (e.g.
+                                // `Exodus 4:11-12` + `Psalm 73:26` in a `John 15` sermon): try
+                                // refining to a verse inside `sc` from the prose lines, else `sc`.
+                                let mut refined: Option<ParsedRef> = None;
+                                if !is_verse_level(sc) {
+                                    if let (Some(c), Some(s)) = (corpus, search.as_deref_mut()) {
+                                        for ln in &item_lines {
+                                            let clean_ln = strip_outline_marker(ln);
+                                            if scan_refs_in_text(clean_ln, false).is_empty() {
+                                                if let Some(r) =
+                                                    search_refine_in_scope(clean_ln, sc, c, s, tr)
+                                                {
+                                                    if let Some(p) = parse_ref(&r) {
+                                                        refined = Some(p);
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                (refined.unwrap_or_else(|| sc.clone()), out_sc)
+                            }
+                        } else {
+                            let first = unique_refs[0].clone();
+                            let rest: Vec<String> = unique_refs
+                                .into_iter()
+                                .skip(1)
+                                .map(|r| r.canonical)
+                                .filter(|r| r != &first.canonical)
+                                .collect();
+                            (first, rest)
+                        };
+                    active_ref = Some(anchor_ref.clone());
+                    emitted.push(EmittedStmt::Note {
+                        ref_str: anchor_ref.canonical.clone(),
+                        tags: tags.clone(),
+                        lines: note_lines,
+                    });
+                    let clean_targets: Vec<String> = xref_targets
+                        .into_iter()
+                        .filter(|t| t != &anchor_ref.canonical)
+                        .collect();
+                    if !clean_targets.is_empty() {
+                        emitted.push(EmittedStmt::Xref {
+                            from: anchor_ref.canonical.clone(),
+                            bidirectional: false,
+                            rel: "see",
+                            targets: clean_targets,
+                        });
+                    }
+                    flush_embedded_xrefs(&mut emitted, &anchor_ref.canonical);
+                    continue;
+                }
+
+                // 3c. Tiny pure-Rust extraction model (`il-bert-q8-v1`) assist when loaded:
                 //     - Extracts standalone DateMeta dates without emitting note clutter
                 //     - Filters high-confidence non-Scripture Noise even inside scoped blocks
                 //     - Isolates unmarked inline Commentary + Paraphrase cross-references (0-byte mutation!)
-                let scope_ctx = section_ref.as_ref().or(effective_scope.as_ref());
-                let tags = merge_tag_slices(&effective_tags, &section_tags);
                 let ml_doc = search
                     .as_deref()
                     .and_then(|s| s.extract_model())
@@ -4113,7 +4478,13 @@ pub fn convert_draft_blocks_with_request(
                                         if let Some(pg) =
                                             search_ground_global_info(pslice, c, s, tr, true)
                                         {
-                                            if pg.canonical_ref != owner
+                                            // Require genuine phrase/overlap support so short
+                                            // topical commentary (e.g. "love and obedience") never
+                                            // invents spurious cross-passage xrefs.
+                                            let strong_para =
+                                                pg.verbatim_ng >= 3 || pg.local_overlap >= 4;
+                                            if strong_para
+                                                && pg.canonical_ref != owner
                                                 && !ref_in_scope(&pg.canonical_ref, &owner)
                                                 && !scope_ctx.is_some_and(|sc| {
                                                     ref_in_scope(&pg.canonical_ref, &sc.canonical)
@@ -4139,14 +4510,10 @@ pub fn convert_draft_blocks_with_request(
                                         if let Some(p) = parse_ref(&owner) {
                                             active_ref = Some(p);
                                         }
-                                        let raw_note_lines: Vec<String> = if is_bullet {
-                                            vec![item_lines[0].trim().to_string()]
-                                        } else {
-                                            item_lines
-                                                .iter()
-                                                .map(|l| l.trim_end().to_string())
-                                                .collect()
-                                        };
+                                        let raw_note_lines: Vec<String> = item_lines
+                                            .iter()
+                                            .map(|l| l.trim_end().to_string())
+                                            .collect();
                                         let ties: Vec<(&str, &str)> = inline_xrefs
                                             .iter()
                                             .map(|(xt, _, xphrase)| (xphrase.as_str(), xt.as_str()))
@@ -4173,6 +4540,7 @@ pub fn convert_draft_blocks_with_request(
                                                 targets: vec![xt],
                                             });
                                         }
+                                        flush_embedded_xrefs(&mut emitted, &owner);
                                         continue;
                                     }
                                 }
@@ -4198,13 +4566,12 @@ pub fn convert_draft_blocks_with_request(
                         }
                     } else {
                         let q_text = if is_bullet {
-                            joined
-                                .trim_start()
-                                .strip_prefix("- ")
-                                .or_else(|| joined.trim_start().strip_prefix("* "))
-                                .unwrap_or(&joined)
-                                .trim()
-                                .to_string()
+                            item_lines
+                                .iter()
+                                .map(|l| strip_outline_marker(l))
+                                .filter(|l| !l.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" ")
                         } else {
                             joined.trim().to_string()
                         };
@@ -4217,14 +4584,32 @@ pub fn convert_draft_blocks_with_request(
                         }]
                     };
 
-                // Upgrade single unpunctuated run-on blob OR paragraphs containing ML-detected
-                // Noise/DateMeta spans with ExtractModel's exact UTF-8 byte-offset spans!
+                // Upgrade single unpunctuated run-on blob OR multi-line paragraphs containing
+                // ML-detected Noise/DateMeta spans with ExtractModel's exact UTF-8 byte spans.
+                // Never shred a short, punctuated single-line sentence mid-clause.
                 if let Some(ref doc) = ml_doc {
                     let has_ml_noise_span = doc.spans.iter().any(|sp| {
                         (sp.role == ExtractRole::Noise && sp.role_conf >= 0.68)
                             || (sp.role == ExtractRole::DateMeta && sp.role_conf >= 0.68)
                     });
-                    if !is_bullet && doc.spans.len() >= 2 && (clauses.len() == 1 || has_ml_noise_span) {
+                    let has_ml_date_meta = doc
+                        .spans
+                        .iter()
+                        .any(|sp| sp.role == ExtractRole::DateMeta && sp.role_conf >= 0.68);
+                    let is_short_single_sentence = item_lines.len() == 1
+                        && clauses.len() == 1
+                        && word_count(&joined) <= 18
+                        && !has_ml_date_meta
+                        && joined
+                            .trim_end()
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| matches!(c, '.' | '!' | '?'));
+                    if !is_bullet
+                        && !is_short_single_sentence
+                        && doc.spans.len() >= 2
+                        && (clauses.len() == 1 || has_ml_noise_span)
+                    {
                         let mut ml_clauses = Vec::with_capacity(doc.spans.len());
                         let mut prev_topic = false;
                         for sp in &doc.spans {
@@ -4310,6 +4695,31 @@ pub fn convert_draft_blocks_with_request(
                             &mut search,
                             tr,
                         ));
+                    }
+                }
+
+                // For multi-line outline subtrees under a chapter scope, if combined prose did
+                // not snap to a specific verse (e.g. reflection children diluted the parent
+                // headline), fall back to refining each outline line (parent first, then children).
+                if is_bullet
+                    && item_lines.len() > 1
+                    && clause_hits.len() == 1
+                    && !matches!(clause_hits[0].anchor, ClauseAnchor::SameScope(_))
+                {
+                    if let (Some(sc), Some(c), Some(s)) =
+                        (scope_ctx, corpus, search.as_deref_mut())
+                    {
+                        if !is_verse_level(sc) {
+                            for ln in &item_lines {
+                                let clean_ln = strip_outline_marker(ln);
+                                if let Some(refined) =
+                                    search_refine_in_scope(clean_ln, sc, c, s, tr)
+                                {
+                                    clause_hits[0].anchor = ClauseAnchor::SameScope(refined);
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -4402,12 +4812,14 @@ pub fn convert_draft_blocks_with_request(
                     }
 
                     let mut emitted_combined_scope_note = false;
+                    let mut bullet_anchor_ref: Option<String> = None;
                     if !cross_targets.is_empty() {
                         active_ref = Some(sc.clone());
+                        bullet_anchor_ref = Some(sc.canonical.clone());
                         // Pair preserved original paraphrase text (tagged with inline `[[REF]]`) directly above `xref`.
                         let raw_note_lines: Vec<String> = if is_bullet {
                             emitted_combined_scope_note = true;
-                            vec![item_lines[0].trim().to_string()]
+                            item_lines.iter().map(|l| l.trim_end().to_string()).collect()
                         } else if same_notes.is_empty() && !stripped_ml_noise {
                             emitted_combined_scope_note = true;
                             item_lines.iter().map(|l| l.trim_end().to_string()).collect()
@@ -4444,8 +4856,9 @@ pub fn convert_draft_blocks_with_request(
                         if let Some(p) = parse_ref(ref_str) {
                             active_ref = Some(p);
                         }
+                        bullet_anchor_ref = Some(ref_str.clone());
                         let raw_note_lines = if is_bullet && same_notes.len() == 1 {
-                            vec![item_lines[0].trim().to_string()]
+                            item_lines.iter().map(|l| l.trim_end().to_string()).collect()
                         } else if same_notes.len() == 1
                             && commentary_clauses.is_empty()
                             && cross_prose.is_empty()
@@ -4492,8 +4905,9 @@ pub fn convert_draft_blocks_with_request(
 
                     if !commentary_clauses.is_empty() && !emitted_combined_scope_note {
                         active_ref = Some(sc.clone());
+                        bullet_anchor_ref = Some(sc.canonical.clone());
                         let note_lines = if is_bullet {
-                            vec![item_lines[0].trim().to_string()]
+                            item_lines.iter().map(|l| l.trim_end().to_string()).collect()
                         } else if cross_prose.is_empty() && same_notes.is_empty() && !stripped_ml_noise {
                             item_lines.iter().map(|l| l.trim_end().to_string()).collect()
                         } else {
@@ -4504,6 +4918,9 @@ pub fn convert_draft_blocks_with_request(
                             tags: tags.clone(),
                             lines: note_lines,
                         });
+                    }
+                    if let Some(ref from_ref) = bullet_anchor_ref {
+                        flush_embedded_xrefs(&mut emitted, from_ref);
                     }
                     continue;
                 }
@@ -4527,11 +4944,10 @@ pub fn convert_draft_blocks_with_request(
                             if let Some(p) = parse_ref(&canon_ref) {
                                 active_ref = Some(p);
                             }
-                            let raw_note_lines: Vec<String> = if is_bullet {
-                                vec![item_lines[0].trim().to_string()]
-                            } else {
-                                item_lines.iter().map(|l| l.trim_end().to_string()).collect()
-                            };
+                            let raw_note_lines: Vec<String> = item_lines
+                                .iter()
+                                .map(|l| l.trim_end().to_string())
+                                .collect();
                             let note_lines = if let Some((ref xt, _, ref xphrase)) = res.inline_xref {
                                 if xt != &canon_ref {
                                     annotate_note_lines_with_wikilinks(
@@ -4559,28 +4975,29 @@ pub fn convert_draft_blocks_with_request(
                                         &xphrase,
                                     );
                                     emitted.push(EmittedStmt::Xref {
-                                        from: canon_ref,
+                                        from: canon_ref.clone(),
                                         bidirectional: false,
                                         rel: xr,
                                         targets: vec![xt],
                                     });
                                 }
                             }
+                            flush_embedded_xrefs(&mut emitted, &canon_ref);
                         }
                         ClauseAnchor::Standalone {
                             ref_str: canon_ref,
                             pure_paraphrase,
                         } => {
-                            let raw_note_lines: Vec<String> = if is_bullet {
-                                vec![item_lines[0].trim().to_string()]
-                            } else {
-                                item_lines.iter().map(|l| l.trim_end().to_string()).collect()
-                            };
+                            let raw_note_lines: Vec<String> = item_lines
+                                .iter()
+                                .map(|l| l.trim_end().to_string())
+                                .collect();
+                            let allow_elide = pure_paraphrase && item_lines.len() == 1;
                             // Cross-passage paraphrase under an explicit active ref (e.g. `Romans 8:1`
                             // followed by `The fear of man lays a snare`) preserves the original text
                             // tagged with inline `[[REF]]` right above `xref -> TARGET`.
                             if let Some(ref parent) = explicit_active_ref {
-                                if pure_paraphrase
+                                if allow_elide
                                     && res.inline_xref.is_none()
                                     && parent.canonical != canon_ref
                                     && !ref_in_scope(&canon_ref, &parent.canonical)
@@ -4608,6 +5025,7 @@ pub fn convert_draft_blocks_with_request(
                                         rel: "alludes",
                                         targets: vec![canon_ref],
                                     });
+                                    flush_embedded_xrefs(&mut emitted, &parent.canonical);
                                     continue;
                                 }
                             }
@@ -4637,31 +5055,33 @@ pub fn convert_draft_blocks_with_request(
                                         lines: note_lines,
                                     });
                                     emitted.push(EmittedStmt::Xref {
-                                        from: canon_ref,
+                                        from: canon_ref.clone(),
                                         bidirectional: false,
                                         rel: xr,
                                         targets: vec![xt],
                                     });
+                                    flush_embedded_xrefs(&mut emitted, &canon_ref);
                                     continue;
                                 }
                             }
 
-                            if pure_paraphrase {
+                            if allow_elide {
                                 has_elided_prose = true;
                             }
-                            if pure_paraphrase && !keep_prose {
+                            if allow_elide && !keep_prose {
                                 emitted.push(EmittedStmt::Mark {
-                                    ref_str: canon_ref,
+                                    ref_str: canon_ref.clone(),
                                     style: "gold",
                                     tags,
                                 });
                             } else {
                                 emitted.push(EmittedStmt::Note {
-                                    ref_str: canon_ref,
+                                    ref_str: canon_ref.clone(),
                                     tags,
                                     lines: raw_note_lines,
                                 });
                             }
+                            flush_embedded_xrefs(&mut emitted, &canon_ref);
                         }
                         ClauseAnchor::CrossPassageXref { .. } | ClauseAnchor::None => {
                             unmatched_chunks.push(item_lines);
