@@ -168,6 +168,13 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           ],
           parameters: [
             {
+              name: "If-Match",
+              in: "header",
+              required: false,
+              description: "Optional quoted ETag revision on JSON `ops` writes; returns `412 Precondition Failed` with the current `ETag` if the remote `.leaf` file changed.",
+              schema: { type: "string" },
+            },
+            {
               name: "Idempotency-Key",
               in: "header",
               required: false,
@@ -218,6 +225,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
             "400": { description: "Empty fragment or malformed JSON body.", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
             "401": { description: "Unauthorized." },
             "403": { description: "Insufficient scope or `leaf:propose` blame violation (e.g., forging `human:*`, stamping `verified`, or calling JSON `ops` with `leaf:propose` only).", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
+            "412": { description: "Precondition Failed (`If-Match` did not match current `leaf_rev` on a JSON `ops` write).", headers: { ETag: { schema: { type: "string", example: '"16"' } } } },
             "413": { description: "Payload exceeds 8 MB limit." },
             "422": { description: "`.leaf` syntax/validation error or invalid reference/operation in `ops`.", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
           },
@@ -388,18 +396,18 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
         get: {
           tags: ["Auth"],
           operationId: "listGrants",
-          summary: "List active OAuth grants and Personal Access Tokens (owner scope)",
+          summary: "List active OAuth grants (owner) or Personal Access Tokens (first-party Interleaf session)",
           security: [{ bearerAuth: [] }],
           responses: {
             "200": { description: "Active grants list.", content: { "application/json": { schema: { type: "object" } } } },
             "401": { description: "Unauthorized." },
-            "403": { description: "Requires owner (`*`) scope." },
+            "403": { description: "Requires owner (`*`) or first-party Interleaf session." },
           },
         },
         post: {
           tags: ["Auth"],
           operationId: "createPersonalAccessToken",
-          summary: "Mint a scoped Personal Access Token (`pat:<name>`) for scripts, CLI, or MCP",
+          summary: "Mint a scoped Personal Access Token (`pat:<name>`) for scripts, third-party apps, CLI, or MCP",
           security: [{ bearerAuth: [] }],
           requestBody: {
             required: true,
@@ -409,13 +417,13 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
                   type: "object",
                   required: ["name"],
                   properties: {
-                    name: { type: "string", minLength: 1, maxLength: 60, example: "mcp-assistant" },
+                    name: { type: "string", minLength: 1, maxLength: 60, example: "flat-list-reader" },
                     scopes: {
                       type: "array",
                       items: { type: "string", enum: ["leaf:read", "leaf:propose", "leaf:write", "read"] },
                       default: ["leaf:read"],
                     },
-                    ttlDays: { type: "integer", minimum: 1, maximum: 365, default: 90 },
+                    ttlDays: { type: "integer", minimum: 1, maximum: 365, default: 365 },
                   },
                 },
               },
@@ -424,7 +432,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           responses: {
             "201": { description: "Minted PAT (token is shown once).", content: { "application/json": { schema: { type: "object" } } } },
             "401": { description: "Unauthorized." },
-            "403": { description: "Requires owner (`*`) scope." },
+            "403": { description: "Requires owner (`*`) or first-party Interleaf session within granted scopes." },
           },
         },
       },

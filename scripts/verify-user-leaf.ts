@@ -1361,7 +1361,7 @@ async function run() {
     "minted PAT must be self-routing sv2 with pat: clientId",
   );
 
-  // Non-owner token cannot mint PATs
+  // Non-owner PAT token cannot mint or list PATs
   const forbiddenPatMint = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/grants", {
       method: "POST",
@@ -1370,7 +1370,225 @@ async function run() {
     }),
     workerEnv,
   );
-  assert(forbiddenPatMint.status === 403, "non-owner token must not mint PATs");
+  assert(forbiddenPatMint.status === 403, "PAT token must not mint other PATs");
+  const forbiddenPatList = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants", {
+      method: "GET",
+      headers: { authorization: `Bearer ${readPat.token}` },
+    }),
+    workerEnv,
+  );
+  assert(forbiddenPatList.status === 403, "PAT token must not list grants");
+
+  // First-party Interleaf OAuth grant (`interleaf`, `read leaf:write`) CAN list/mint/revoke `pat:*` keys
+  // without leaking or touching non-PAT OAuth grants, and cannot escalate beyond its own scopes.
+  const fpVerifier = "interleafFirstPartyPatVerifier0123456789abcdefghijklmnopqrstuvwxyz";
+  const fpChallenge = await sha256B64u(fpVerifier);
+  const fpAuthPost = await handleAuthAndOAuth(
+    new Request("https://account.route.bible/oauth/authorize", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: "interleaf",
+        redirect_uri: "https://interleaf.bible/?rb_auth=1",
+        scope: "read leaf:write",
+        code_challenge: fpChallenge,
+        code_challenge_method: "S256",
+        state: "rb_fp_pat_state_1",
+        approve: true,
+      }),
+    }),
+    authEnv,
+  );
+  assert(fpAuthPost?.status === 200, "interleaf OAuth authorize must succeed");
+  const fpCode = new URL(((await fpAuthPost!.json()) as { redirect_to: string }).redirect_to).searchParams.get("code")!;
+  const fpTokRes = await handleAuthAndOAuth(
+    new Request("https://account.route.bible/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "authorization_code",
+        code: fpCode,
+        redirect_uri: "https://interleaf.bible/?rb_auth=1",
+        client_id: "interleaf",
+        code_verifier: fpVerifier,
+      }),
+    }),
+    authEnv,
+  );
+  assert(fpTokRes?.status === 200, "interleaf OAuth token must succeed");
+  const fpToken = ((await fpTokRes!.json()) as { access_token: string }).access_token;
+
+  const fpMintRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants", {
+      method: "POST",
+      headers: { authorization: `Bearer ${fpToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "flat-list-demo", scopes: ["leaf:propose"], ttlDays: 90 }),
+    }),
+    workerEnv,
+  );
+  assert(fpMintRes.status === 201, "first-party interleaf grant must mint leaf:propose PAT");
+  const fpMint = (await fpMintRes.json()) as { id: string; token: string; clientId: string; scopes: string[] };
+  assert(fpMint.clientId === "pat:flat-list-demo" && fpMint.scopes[0] === "leaf:propose", "minted PAT metadata must match");
+
+  // First-party grant listing returns only `pat:*` keys (never non-PAT OAuth grants)
+  const fpListRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants", {
+      method: "GET",
+      headers: { authorization: `Bearer ${fpToken}` },
+    }),
+    workerEnv,
+  );
+  assert(fpListRes.status === 200, "first-party interleaf grant must list PATs");
+  const fpList = (await fpListRes.json()) as { grants: Array<{ id: string; clientId: string }> };
+  assert(
+    fpList.grants.some((g) => g.id === fpMint.id) && fpList.grants.every((g) => g.clientId.startsWith("pat:")),
+    "first-party grant listing must return only pat:* keys",
+  );
+
+  // First-party grant cannot mint scopes outside its own grant (e.g. srs:write)
+  const fpEscalateRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants", {
+      method: "POST",
+      headers: { authorization: `Bearer ${fpToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "too-broad", scopes: ["srs:write"] }),
+    }),
+    workerEnv,
+  );
+  assert(fpEscalateRes.status === 403, "first-party grant must not mint scopes outside its own grant");
+
+  // Minted key works on /v1/leaf and stops working immediately after first-party revoke
+  const fpKeyCheck1 = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      headers: { authorization: `Bearer ${fpMint.token}`, accept: "application/json" },
+    }),
+    workerEnv,
+  );
+  assert(fpKeyCheck1.status === 200, "PAT minted by first-party Interleaf grant must read /v1/leaf JSON");
+
+  // Optional If-Match on JSON PATCH /v1/leaf prevents stale UI overwrites with 412 STALE_ETAG
+  const fpWriteMintRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants", {
+      method: "POST",
+      headers: { authorization: `Bearer ${fpToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "flat-list-write-check", scopes: ["leaf:write"], ttlDays: 30 }),
+    }),
+    workerEnv,
+  );
+  assert(fpWriteMintRes.status === 201, "first-party interleaf grant must mint leaf:write PAT");
+  const fpWriteMint = (await fpWriteMintRes.json()) as { id: string; token: string };
+  const currentEtag = fpKeyCheck1.headers.get("etag")!;
+  const stalePatchRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${fpWriteMint.token}`,
+        "content-type": "application/json",
+        "if-match": '"0"',
+      },
+      body: JSON.stringify({ ops: [{ op: "note.set", ref: "ROM.8.28", text: "Stale edit" }] }),
+    }),
+    workerEnv,
+  );
+  assert(stalePatchRes.status === 412, "stale If-Match on JSON PATCH /v1/leaf must return 412");
+  assert(stalePatchRes.headers.get("etag") === currentEtag, "412 JSON PATCH response must return current ETag");
+  const freshPatchRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${fpWriteMint.token}`,
+        "content-type": "application/json",
+        "if-match": currentEtag,
+      },
+      body: JSON.stringify({ ops: [{ op: "note.set", ref: "ROM.8.28", text: "Fresh guarded edit" }] }),
+    }),
+    workerEnv,
+  );
+  assert(freshPatchRes.status === 200, "matching If-Match on JSON PATCH /v1/leaf must succeed");
+  await workerDefault.fetch(
+    new Request(`https://account.route.bible/api/me/grants/${encodeURIComponent(fpWriteMint.id)}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${fpToken}` },
+    }),
+    workerEnv,
+  );
+  const fpDelRes = await workerDefault.fetch(
+    new Request(`https://account.route.bible/api/me/grants/${encodeURIComponent(fpMint.id)}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${fpToken}` },
+    }),
+    workerEnv,
+  );
+  assert(fpDelRes.status === 200, "first-party grant must revoke pat:* key");
+  const fpKeyCheck2 = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      headers: { authorization: `Bearer ${fpMint.token}` },
+    }),
+    workerEnv,
+  );
+  assert(fpKeyCheck2.status === 401, "revoked pat:* key must fail with 401 immediately");
+
+  // Clean up first-party OAuth grant
+  await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants/self", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${fpToken}` },
+    }),
+    workerEnv,
+  );
+
+  // Third-party OAuth client (`https://thirdparty.example`) must NEVER list or mint PATs
+  const tpVerifier = "thirdPartyNoPatVerifier0123456789abcdefghijklmnopqrstuvwxyz012345";
+  const tpChallenge = await sha256B64u(tpVerifier);
+  const tpAuthPost = await handleAuthAndOAuth(
+    new Request("https://account.route.bible/oauth/authorize", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: "https://thirdparty.example",
+        redirect_uri: "https://thirdparty.example/callback",
+        scope: "leaf:read leaf:write",
+        code_challenge: tpChallenge,
+        code_challenge_method: "S256",
+        state: "rb_tp_nopat_1",
+        approve: true,
+      }),
+    }),
+    authEnv,
+  );
+  assert(tpAuthPost?.status === 200, "third-party URL-as-client_id OAuth authorize must succeed");
+  const tpCode = new URL(((await tpAuthPost!.json()) as { redirect_to: string }).redirect_to).searchParams.get("code")!;
+  const tpTokRes = await handleAuthAndOAuth(
+    new Request("https://account.route.bible/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "authorization_code",
+        code: tpCode,
+        redirect_uri: "https://thirdparty.example/callback",
+        client_id: "https://thirdparty.example",
+        code_verifier: tpVerifier,
+      }),
+    }),
+    authEnv,
+  );
+  const tpToken = ((await tpTokRes!.json()) as { access_token: string }).access_token;
+  const tpMintRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants", {
+      method: "POST",
+      headers: { authorization: `Bearer ${tpToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "rogue", scopes: ["leaf:read"] }),
+    }),
+    workerEnv,
+  );
+  assert(tpMintRes.status === 403, "third-party OAuth client must not mint PATs");
+  await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants/self", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${tpToken}` },
+    }),
+    workerEnv,
+  );
 
   const proposePatRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/grants", {

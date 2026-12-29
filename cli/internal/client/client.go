@@ -709,3 +709,97 @@ func readAPIError(resp *http.Response, op string) error {
 	}
 	return fmt.Errorf("%s failed (HTTP %d)", op, resp.StatusCode)
 }
+
+// GrantRecord describes an active OAuth grant or Personal Access Token (`pat:<name>`).
+type GrantRecord struct {
+	ID        string   `json:"id"`
+	ClientID  string   `json:"clientId"`
+	Scopes    []string `json:"scopes"`
+	CreatedAt int64    `json:"createdAt"`
+	ExpiresAt int64    `json:"expiresAt"`
+}
+
+// CreatedPAT is returned once by `POST /api/me/grants`.
+type CreatedPAT struct {
+	GrantRecord
+	Token string `json:"token"`
+}
+
+// ListGrants returns active grants/PATs via `GET /api/me/grants`.
+func (c *Client) ListGrants(ctx context.Context) ([]GrantRecord, error) {
+	req, err := c.newRequest(ctx, http.MethodGet, "/api/me/grants", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, readAPIError(resp, "GET /api/me/grants")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, readAPIError(resp, "GET /api/me/grants")
+	}
+	var out struct {
+		Grants []GrantRecord `json:"grants"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode /api/me/grants: %w", err)
+	}
+	return out.Grants, nil
+}
+
+// CreatePersonalAccessToken mints a scoped `sv2.*` API key via `POST /api/me/grants`.
+func (c *Client) CreatePersonalAccessToken(ctx context.Context, name string, scopes []string, ttlDays int) (*CreatedPAT, error) {
+	if ttlDays <= 0 {
+		ttlDays = 365
+	}
+	bodyBytes, err := json.Marshal(map[string]any{
+		"name":    strings.TrimSpace(name),
+		"scopes":  scopes,
+		"ttlDays": ttlDays,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := c.newRequest(ctx, http.MethodPost, "/api/me/grants", strings.NewReader(string(bodyBytes)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		return nil, readAPIError(resp, "POST /api/me/grants")
+	}
+	var out CreatedPAT
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode created PAT: %w", err)
+	}
+	return &out, nil
+}
+
+// RevokeGrant immediately revokes an API key or OAuth grant via `DELETE /api/me/grants/{id}`.
+func (c *Client) RevokeGrant(ctx context.Context, id string) error {
+	req, err := c.newRequest(ctx, http.MethodDelete, "/api/me/grants/"+url.PathEscape(strings.TrimSpace(id)), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return readAPIError(resp, "DELETE /api/me/grants/"+id)
+	}
+	return nil
+}

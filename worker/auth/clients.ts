@@ -321,6 +321,18 @@ export function parseScopes(raw: unknown): OAuthScope[] | null {
   return [...new Set(parts as OAuthScope[])].sort();
 }
 
+const FIRST_PARTY_PAT_MANAGER_CLIENTS = new Set([
+  "interleaf",
+  "interleaf-ios",
+  "interleaf-cli",
+  "route.bible",
+  "route-bible-ios",
+]);
+
+export function isFirstPartyPatManagerClient(clientId: string | null): boolean {
+  return typeof clientId === "string" && FIRST_PARTY_PAT_MANAGER_CLIENTS.has(clientId);
+}
+
 export function hasReadScope(scopes: readonly string[]): boolean {
   return (
     scopes.includes("*") ||
@@ -337,6 +349,32 @@ export function hasLeafProposeScope(scopes: readonly string[]): boolean {
 
 export function hasLeafWriteScope(scopes: readonly string[]): boolean {
   return scopes.includes("*") || scopes.includes("leaf:write");
+}
+
+export function grantCoversRequestedScopes(
+  grantScopes: readonly string[],
+  requested: readonly OAuthScope[],
+): boolean {
+  if (grantScopes.includes("*")) return true;
+  for (const s of requested) {
+    if (s === "read" || s === "leaf:read") {
+      if (!hasReadScope(grantScopes)) return false;
+    } else if (s === "leaf:propose") {
+      if (!hasLeafProposeScope(grantScopes)) return false;
+    } else if (s === "leaf:write") {
+      if (!hasLeafWriteScope(grantScopes)) return false;
+    } else if (
+      s === "highlights:write" ||
+      s === "notes:write" ||
+      s === "passages:write" ||
+      s === "schedules:write"
+    ) {
+      if (!grantScopes.includes(s) && !hasLeafWriteScope(grantScopes)) return false;
+    } else if (!grantScopes.includes(s)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function scopeAllowsKind(scopes: readonly string[], kind: string): boolean {

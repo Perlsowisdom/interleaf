@@ -87,7 +87,10 @@ struct StudyControlsSheet: View {
     @State private var exportSharePayload: ExportSharePayload?
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var documentScannerPresented = false
+    @State private var apiKeyNameDraft: String = ""
+    @State private var apiKeyScopeDraft: RouteBibleApiKeyScope = .propose
     @FocusState private var pasteFocused: Bool
+    @FocusState private var apiKeyNameFocused: Bool
 
     var body: some View {
         let p = store.palette
@@ -197,6 +200,7 @@ struct StudyControlsSheet: View {
                     Button("Done") {
                         InterleafHaptics.soft()
                         pasteFocused = false
+                        apiKeyNameFocused = false
                     }
                     .font(InterleafFonts.ui(14, weight: .semibold))
                     .foregroundStyle(p.accent)
@@ -208,6 +212,7 @@ struct StudyControlsSheet: View {
         .task {
             await refreshYouVersionConfig()
             store.loadEmailIngest()
+            store.loadApiKeys()
         }
         .sheet(isPresented: Binding(
             get: { mergeSheetConfig != nil },
@@ -396,6 +401,7 @@ struct StudyControlsSheet: View {
                     }
 
                     emailIngestRow(palette: p)
+                    apiKeysRow(palette: p)
 
                     if !store.isAccountWorkspace {
                         Button {
@@ -693,6 +699,199 @@ struct StudyControlsSheet: View {
             }
 
             if let err = store.emailIngestError {
+                Text(err)
+                    .font(InterleafFonts.ui(11.5))
+                    .foregroundStyle(p.accentInk)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func apiKeysRow(palette p: ThemePalette) -> some View {
+        Rectangle()
+            .fill(p.border.opacity(0.65))
+            .frame(height: 0.5)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "key")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.inkSoft)
+                Text("API Keys")
+                    .font(InterleafFonts.ui(12.5, weight: .semibold))
+                    .foregroundStyle(p.ink)
+                Spacer(minLength: 4)
+                if !store.apiKeys.isEmpty {
+                    Text("\(store.apiKeys.count)")
+                        .font(InterleafFonts.mono(11))
+                        .monospacedDigit()
+                        .foregroundStyle(p.inkFaint)
+                }
+                Button {
+                    store.loadApiKeys(force: true)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(p.inkFaint)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.apiKeysLoading)
+                .accessibilityLabel("Refresh API keys")
+            }
+
+            HStack(spacing: 6) {
+                TextField("App name", text: $apiKeyNameDraft)
+                    .textFieldStyle(.plain)
+                    .font(InterleafFonts.ui(12.5))
+                    .foregroundStyle(p.ink)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($apiKeyNameFocused)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        let name = apiKeyNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty else { return }
+                        store.createApiKey(name: name, scope: apiKeyScopeDraft)
+                        apiKeyNameDraft = ""
+                        apiKeyNameFocused = false
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 30)
+                    .background(p.subtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                Menu {
+                    ForEach(RouteBibleApiKeyScope.allCases) { scope in
+                        Button {
+                            apiKeyScopeDraft = scope
+                        } label: {
+                            if apiKeyScopeDraft == scope {
+                                Label(scope.label, systemImage: "checkmark")
+                            } else {
+                                Text(scope.label)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(apiKeyScopeDraft.label)
+                            .font(InterleafFonts.ui(12, weight: .semibold))
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .foregroundStyle(p.inkSoft)
+                    .padding(.horizontal, 8)
+                    .frame(height: 30)
+                    .background(p.subtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+
+                let canCreate = !apiKeyNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.apiKeysBusy
+                Button {
+                    let name = apiKeyNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    store.createApiKey(name: name, scope: apiKeyScopeDraft)
+                    apiKeyNameDraft = ""
+                    apiKeyNameFocused = false
+                } label: {
+                    Text(store.apiKeysBusy ? "…" : "Create")
+                        .font(InterleafFonts.ui(12, weight: .semibold))
+                        .foregroundStyle(canCreate ? p.onAccent : p.inkFaint)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(canCreate ? p.accent : p.subtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canCreate)
+            }
+
+            if let token = store.apiKeyCreatedToken {
+                HStack(spacing: 4) {
+                    Button {
+                        store.copyCreatedApiKey()
+                    } label: {
+                        Text(token)
+                            .font(InterleafFonts.mono(11.5))
+                            .foregroundStyle(p.ink)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Copy created API key")
+
+                    Button {
+                        store.copyCreatedApiKey()
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(p.ok)
+                            .frame(width: 26, height: 26)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Copy API key")
+
+                    Button {
+                        store.dismissCreatedApiKey()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
+                            .frame(width: 26, height: 26)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss API key")
+                }
+                .padding(.leading, 8)
+                .padding(.trailing, 4)
+                .padding(.vertical, 3)
+                .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(p.ok.opacity(0.6), lineWidth: 1)
+                )
+            }
+
+            if !store.apiKeys.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(store.apiKeys) { key in
+                        HStack(spacing: 8) {
+                            Text(key.name)
+                                .font(InterleafFonts.mono(11.5))
+                                .foregroundStyle(p.ink)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Text(key.scopeLabel)
+                                .font(InterleafFonts.mono(10.5, weight: .semibold))
+                                .foregroundStyle(
+                                    key.scopeLabel == "Propose"
+                                        ? p.ai
+                                        : (key.scopeLabel == "Write" ? p.accentInk : p.inkSoft)
+                                )
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    key.scopeLabel == "Propose"
+                                        ? p.aiSoft
+                                        : (key.scopeLabel == "Write" ? p.accentSoft : p.subtle),
+                                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                )
+                            Button {
+                                store.revokeApiKey(id: key.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(p.inkSoft)
+                                    .frame(width: 24, height: 24)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(store.apiKeysBusy)
+                            .accessibilityLabel("Revoke \(key.name)")
+                        }
+                        .padding(.vertical, 5)
+                    }
+                }
+            }
+
+            if let err = store.apiKeysError {
                 Text(err)
                     .font(InterleafFonts.ui(11.5))
                     .foregroundStyle(p.accentInk)

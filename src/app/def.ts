@@ -176,6 +176,19 @@ export const OverlayLayer = Schema.Struct({
 });
 export type OverlayLayer = typeof OverlayLayer.Type;
 
+export const ApiKeyScopeSchema = Schema.Literals(["propose", "read", "write"]);
+export type ApiKeyScopeVal = typeof ApiKeyScopeSchema.Type;
+
+export const ApiKeyItem = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  clientId: Schema.String,
+  scopes: Schema.Array(Schema.String),
+  createdAt: Schema.Number,
+  expiresAt: Schema.Number,
+});
+export type ApiKeyItem = typeof ApiKeyItem.Type;
+
 export const StudyCommit = Schema.Struct({
   id: Schema.String,
   message: Schema.String,
@@ -644,6 +657,15 @@ export const Model = Schema.Struct({
   sshHost: Schema.NullOr(Schema.String),
   sshKeysLoaded: Schema.Boolean,
   sshKeys: Schema.Array(SshKeyItem),
+  apiKeysLoaded: Schema.Boolean,
+  apiKeysLoading: Schema.Boolean,
+  apiKeysBusy: Schema.Boolean,
+  apiKeys: Schema.Array(ApiKeyItem),
+  apiKeyNameDraft: Schema.String,
+  apiKeyScopeDraft: ApiKeyScopeSchema,
+  apiKeyCreatedToken: Schema.NullOr(Schema.String),
+  apiKeyCopied: Schema.Boolean,
+  apiKeysError: Schema.NullOr(Schema.String),
   exportsSectionOpen: Schema.Boolean,
   // Local-first Obsidian / folder sync (File System Access API, zero accounts)
   obsFolderName: Schema.NullOr(Schema.String),
@@ -1104,6 +1126,22 @@ export const Msg = UiSchema.TaggedEnum({
     error: Schema.NullOr(Schema.String),
   },
   CopyConnectHandoff: { target: Schema.Literals(["terminal", "link", "ssh"]) },
+  ApiKeysLoad: {},
+  ApiKeyNameInput: { value: Schema.String },
+  ApiKeyScopeChange: { scope: ApiKeyScopeSchema },
+  ApiKeyCreate: {},
+  ApiKeyRevoke: { id: Schema.String },
+  ApiKeysUpdated: {
+    ok: Schema.Boolean,
+    action: Schema.Literals(["list", "create", "revoke"]),
+    keys: Schema.Array(ApiKeyItem),
+    createdKey: Schema.NullOr(ApiKeyItem),
+    createdToken: Schema.NullOr(Schema.String),
+    revokedId: Schema.NullOr(Schema.String),
+    error: Schema.NullOr(Schema.String),
+  },
+  ApiKeyCopyToken: {},
+  ApiKeyDismissToken: {},
   DismissWelcome: {},
   FileDropHover: { active: Schema.Boolean },
   AccountStartSignIn: {},
@@ -1607,6 +1645,8 @@ export const I = {
     "M165.66,90.34a8,8,0,0,1,0,11.32l-64,64a8,8,0,0,1-11.32-11.32l64-64A8,8,0,0,1,165.66,90.34ZM215.6,40.4a56,56,0,0,0-79.2,0L106.34,70.45a8,8,0,0,0,11.32,11.32l30.06-30a40,40,0,0,1,56.57,56.56l-30.07,30.06a8,8,0,0,0,11.31,11.32L215.6,119.6a56,56,0,0,0,0-79.2ZM138.34,174.22l-30.06,30.06a40,40,0,1,1-56.56-56.57l30.05-30.05a8,8,0,0,0-11.32-11.32L40.4,136.4a56,56,0,0,0,79.2,79.2l30.06-30.07a8,8,0,0,0-11.32-11.31Z",
   fileText:
     "M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Zm-32-80a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,136Zm0,32a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,168Z",
+  key:
+    "M216.57,39.43A80,80,0,0,0,83.91,120.78L28.69,176A15.86,15.86,0,0,0,24,187.31V216a16,16,0,0,0,16,16H72a8,8,0,0,0,8-8V208H96a8,8,0,0,0,8-8V184h16a8,8,0,0,0,5.66-2.34l9.56-9.57A79.73,79.73,0,0,0,160,176h.1A80,80,0,0,0,216.57,39.43ZM224,98.1c-1.09,34.09-29.75,61.86-63.89,61.9H160a63.7,63.7,0,0,1-23.65-4.51,8,8,0,0,0-8.84,1.68L116.69,168H96a8,8,0,0,0-8,8v16H72a8,8,0,0,0-8,8v16H40V187.31l58.83-58.82a8,8,0,0,0,1.68-8.84A63.72,63.72,0,0,1,96,95.92c0-34.14,27.81-62.8,61.9-63.89A64,64,0,0,1,224,98.1ZM192,76a12,12,0,1,1-12-12A12,12,0,0,1,192,76Z",
   export:
     "M216,112v96a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V112A16,16,0,0,1,56,96H80a8,8,0,0,1,0,16H56v96H200V112H176a8,8,0,0,1,0-16h24A16,16,0,0,1,216,112ZM93.66,69.66,120,43.31V136a8,8,0,0,0,16,0V43.31l26.34,26.35a8,8,0,0,0,11.32-11.32l-40-40a8,8,0,0,0-11.32,0l-40,40A8,8,0,0,0,93.66,69.66Z",
   label:

@@ -201,3 +201,74 @@ func TestClientV1LeafFullProtocol(t *testing.T) {
 	}
 	close(pokeNotify)
 }
+
+func TestClientPersonalAccessTokens(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		grants []GrantRecord
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sv2.owner" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/api/me/grants" && r.Method == http.MethodPost:
+			var body struct {
+				Name    string   `json:"name"`
+				Scopes  []string `json:"scopes"`
+				TTLDays int      `json:"ttlDays"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			rec := GrantRecord{
+				ID:        "gr_test1",
+				ClientID:  "pat:" + body.Name,
+				Scopes:    body.Scopes,
+				CreatedAt: 1700000000,
+				ExpiresAt: 1700000000 + int64(body.TTLDays)*86400,
+			}
+			grants = append(grants, rec)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(CreatedPAT{
+				GrantRecord: rec,
+				Token:       "sv2.u_test.secret123",
+			})
+		case r.URL.Path == "/api/me/grants" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"grants": grants})
+		case strings.HasPrefix(r.URL.Path, "/api/me/grants/") && r.Method == http.MethodDelete:
+			id := strings.TrimPrefix(r.URL.Path, "/api/me/grants/")
+			var next []GrantRecord
+			for _, g := range grants {
+				if g.ID != id {
+					next = append(next, g)
+				}
+			}
+			grants = next
+			_ = json.NewEncoder(w).Encode(map[string]any{"revoked": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "sv2.owner")
+	ctx := context.Background()
+
+	created, err := c.CreatePersonalAccessToken(ctx, "flat-list", []string{"leaf:propose"}, 90)
+	if err != nil || created.ID != "gr_test1" || created.Token != "sv2.u_test.secret123" {
+		t.Fatalf("unexpected CreatePersonalAccessToken: %+v err=%v", created, err)
+	}
+	listed, err := c.ListGrants(ctx)
+	if err != nil || len(listed) != 1 || listed[0].ClientID != "pat:flat-list" {
+		t.Fatalf("unexpected ListGrants: %+v err=%v", listed, err)
+	}
+	if err := c.RevokeGrant(ctx, "gr_test1"); err != nil {
+		t.Fatalf("RevokeGrant failed: %v", err)
+	}
+	listedAfter, err := c.ListGrants(ctx)
+	if err != nil || len(listedAfter) != 0 {
+		t.Fatalf("expected 0 grants after revoke, got %+v err=%v", listedAfter, err)
+	}
+}

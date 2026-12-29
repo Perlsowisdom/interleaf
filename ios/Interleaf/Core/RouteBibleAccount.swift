@@ -121,6 +121,48 @@ struct RouteBibleEmailIngestStatus: Equatable, Sendable {
     let recent: [RouteBibleEmailIngestEvent]
 }
 
+enum RouteBibleApiKeyScope: String, CaseIterable, Identifiable, Sendable {
+    case propose
+    case read
+    case write
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .propose: return "Propose"
+        case .read: return "Read"
+        case .write: return "Write"
+        }
+    }
+
+    var scopes: [String] {
+        switch self {
+        case .propose: return ["leaf:propose"]
+        case .read: return ["leaf:read"]
+        case .write: return ["leaf:write"]
+        }
+    }
+}
+
+struct RouteBibleApiKey: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let clientId: String
+    let scopes: [String]
+    let createdAt: Int
+    let expiresAt: Int
+
+    var name: String {
+        clientId.hasPrefix("pat:") ? String(clientId.dropFirst(4)) : clientId
+    }
+
+    var scopeLabel: String {
+        if scopes.contains("leaf:write") { return "Write" }
+        if scopes.contains("leaf:propose") { return "Propose" }
+        return "Read"
+    }
+}
+
 struct RouteBibleBackupCommit: Codable, Equatable, Identifiable, Sendable {
     let sha: String
     let shortSha: String
@@ -1368,6 +1410,99 @@ final class RouteBibleLiveSyncClient {
             recent: decoded?.recent ?? []
         )
         return (true, status, nil)
+    }
+
+    func fetchApiKeys() async -> (ok: Bool, keys: [RouteBibleApiKey], error: String?) {
+        guard let active = grant ?? RouteBibleKeychain.load(),
+              let url = URL(string: "\(active.origin)/api/me/grants") else {
+            return (false, [], "Sign in to manage API keys.")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse else {
+            return (false, [], "Network error loading API keys.")
+        }
+        struct GrantsResp: Decodable {
+            let grants: [RouteBibleApiKey]?
+            let error: String?
+        }
+        let decoded = try? JSONDecoder().decode(GrantsResp.self, from: data)
+        guard (200..<300).contains(http.statusCode) else {
+            return (false, [], decoded?.error ?? "Could not load API keys (\(http.statusCode)).")
+        }
+        let pats = (decoded?.grants ?? []).filter { $0.clientId.hasPrefix("pat:") }
+        return (true, pats, nil)
+    }
+
+    func createApiKey(name: String, scope: RouteBibleApiKeyScope, ttlDays: Int = 365) async -> (ok: Bool, key: RouteBibleApiKey?, token: String?, error: String?) {
+        guard let active = grant ?? RouteBibleKeychain.load(),
+              let url = URL(string: "\(active.origin)/api/me/grants") else {
+            return (false, nil, nil, "Sign in to create API keys.")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
+        let payload: [String: Any] = [
+            "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
+            "scopes": scope.scopes,
+            "ttlDays": ttlDays,
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse else {
+            return (false, nil, nil, "Network error creating API key.")
+        }
+        struct CreateResp: Decodable {
+            let id: String?
+            let token: String?
+            let clientId: String?
+            let scopes: [String]?
+            let createdAt: Int?
+            let expiresAt: Int?
+            let error: String?
+        }
+        let decoded = try? JSONDecoder().decode(CreateResp.self, from: data)
+        guard (200..<300).contains(http.statusCode),
+              let id = decoded?.id,
+              let token = decoded?.token else {
+            return (false, nil, nil, decoded?.error ?? "Could not create API key (\(http.statusCode)).")
+        }
+        let now = Int(Date().timeIntervalSince1970)
+        let key = RouteBibleApiKey(
+            id: id,
+            clientId: decoded?.clientId ?? "pat:\(name)",
+            scopes: decoded?.scopes ?? scope.scopes,
+            createdAt: decoded?.createdAt ?? now,
+            expiresAt: decoded?.expiresAt ?? (now + ttlDays * 86_400)
+        )
+        return (true, key, token, nil)
+    }
+
+    func revokeApiKey(id: String) async -> (ok: Bool, error: String?) {
+        guard let active = grant ?? RouteBibleKeychain.load(),
+              let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "\(active.origin)/api/me/grants/\(encoded)") else {
+            return (false, "Sign in to revoke API keys.")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "DELETE"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse else {
+            return (false, "Network error revoking API key.")
+        }
+        if (200..<300).contains(http.statusCode) {
+            return (true, nil)
+        }
+        struct ErrResp: Decodable { let error: String? }
+        let decoded = try? JSONDecoder().decode(ErrResp.self, from: data)
+        return (false, decoded?.error ?? "Could not revoke API key (\(http.statusCode)).")
     }
 
     private func sendViaHTTP(

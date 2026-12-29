@@ -159,6 +159,8 @@ doneGlobal:
 		return cmdPush(g, args)
 	case "login", "auth":
 		return cmdLogin(g, args)
+	case "token", "tokens":
+		return cmdToken(g, args)
 	case "logout":
 		return cmdLogout()
 	case "status":
@@ -1042,6 +1044,116 @@ func cmdLogout() error {
 	return nil
 }
 
+func cmdToken(g globalOpts, args []string) error {
+	sub := "list"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = strings.ToLower(strings.TrimSpace(args[0]))
+		rest = args[1:]
+	}
+	cfg, err := auth.Resolve(g.origin, g.token)
+	if err != nil {
+		return err
+	}
+	if cfg == nil {
+		return errors.New("not signed in; run 'interleaf login' first")
+	}
+	cli := client.New(cfg.Origin, cfg.Token)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	switch sub {
+	case "list", "ls":
+		fs := flag.NewFlagSet("token list", flag.ContinueOnError)
+		asJSON := fs.Bool("json", false, "Output raw JSON")
+		if err := parseFlexFlags(fs, rest); err != nil {
+			return err
+		}
+		grants, err := cli.ListGrants(ctx)
+		if err != nil {
+			return err
+		}
+		var pats []client.GrantRecord
+		for _, gr := range grants {
+			if strings.HasPrefix(gr.ClientID, "pat:") {
+				pats = append(pats, gr)
+			}
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(pats)
+		}
+		if len(pats) == 0 {
+			fmt.Println("No API keys yet. Create one with: interleaf token create <name> [--scope propose|read|write]")
+			return nil
+		}
+		for _, k := range pats {
+			name := strings.TrimPrefix(k.ClientID, "pat:")
+			exp := ""
+			if k.ExpiresAt > 0 {
+				exp = time.Unix(k.ExpiresAt, 0).UTC().Format("2006-01-02")
+			}
+			fmt.Printf("%-18s %-20s %-18s exp %s\n", k.ID, name, strings.Join(k.Scopes, ","), exp)
+		}
+		return nil
+
+	case "create", "new", "mint":
+		fs := flag.NewFlagSet("token create", flag.ContinueOnError)
+		scopeFlag := fs.String("scope", "propose", "Scope preset (propose|read|write) or explicit scope list")
+		daysFlag := fs.Int("days", 365, "Expiry in days (1-365)")
+		asJSON := fs.Bool("json", false, "Output raw JSON")
+		if err := parseFlexFlags(fs, rest); err != nil {
+			return err
+		}
+		name := strings.TrimSpace(strings.Join(fs.Args(), " "))
+		if name == "" {
+			return errors.New("usage: interleaf token create <name> [--scope propose|read|write] [--days 365]")
+		}
+		var scopes []string
+		switch strings.ToLower(strings.TrimSpace(*scopeFlag)) {
+		case "", "propose":
+			scopes = []string{"leaf:propose"}
+		case "read":
+			scopes = []string{"leaf:read"}
+		case "write":
+			scopes = []string{"leaf:write"}
+		default:
+			scopes = strings.Fields(strings.ReplaceAll(*scopeFlag, ",", " "))
+		}
+		created, err := cli.CreatePersonalAccessToken(ctx, name, scopes, *daysFlag)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(created)
+		}
+		fmt.Printf("%s\n", created.Token)
+		fmt.Fprintf(os.Stderr, "Created API key %s (%s, scopes: %s) — shown once.\n", created.ID, strings.TrimPrefix(created.ClientID, "pat:"), strings.Join(created.Scopes, ", "))
+		return nil
+
+	case "revoke", "rm", "delete":
+		fs := flag.NewFlagSet("token revoke", flag.ContinueOnError)
+		if err := parseFlexFlags(fs, rest); err != nil {
+			return err
+		}
+		if fs.NArg() == 0 {
+			return errors.New("usage: interleaf token revoke <id>")
+		}
+		id := strings.TrimSpace(fs.Arg(0))
+		if err := cli.RevokeGrant(ctx, id); err != nil {
+			return err
+		}
+		fmt.Printf("Revoked API key %s.\n", id)
+		return nil
+
+	default:
+		return fmt.Errorf("unknown token subcommand %q (use: list, create, revoke)", sub)
+	}
+}
+
 func cmdPassage(args []string) error {
 	fs := flag.NewFlagSet("passage", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Output structured passage JSON")
@@ -1423,6 +1535,7 @@ Usage:
   interleaf mcp [file.leaf]                              Run MCP server over stdio (local offline .leaf or remote /v1/leaf)
   interleaf ssh-serve [file.leaf] [--addr :2222]         Run audited SSH-2 server into local .leaf or hosted Spaces/accounts
   interleaf login [--token sv2...]                       Sign in via browser OAuth 2.1 PKCE or save a PAT
+  interleaf token [list|create|revoke]                   Mint, list, or revoke scoped user API keys (sv2.*)
   interleaf logout | status                              Manage remote credentials and inspect active source
 
 Global flags (before subcommand):

@@ -16,9 +16,11 @@ import {
   b64uEncode,
   corsHeadersFor,
   extractTokenFromRequest,
+  grantCoversRequestedScopes,
   hasLeafProposeScope,
   hasLeafWriteScope,
   hasReadScope,
+  isFirstPartyPatManagerClient,
   makeEmailIngestToken,
   makeLiveShareToken,
   makeToken,
@@ -2442,6 +2444,35 @@ export class UserLeafEngine {
           }
         }
 
+        const ifMatch = request.headers.get("if-match")?.trim() || null;
+        if (ifMatch && ifMatch !== "*") {
+          const expectedRev = parseEtagRev(ifMatch);
+          if (expectedRev === null || expectedRev !== currentLeafRev) {
+            if (wantPlain) {
+              return new Response(currentSource, {
+                status: 412,
+                headers: {
+                  ...CORS_HEADERS,
+                  "content-type": "text/plain; charset=utf-8",
+                  etag: formatLeafEtag(currentLeafRev),
+                  "cache-control": "no-store",
+                  "referrer-policy": "no-referrer",
+                },
+              });
+            }
+            return jsonResp(
+              {
+                ok: false,
+                code: "STALE_ETAG",
+                error: "Remote .leaf file changed since your last read. Refresh and retry.",
+                rev: currentLeafRev,
+              },
+              412,
+              { etag: formatLeafEtag(currentLeafRev) },
+            );
+          }
+        }
+
         const ownerActor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
         const todayIso = new Date(this.now()).toISOString().slice(0, 10);
         const prevDoc = this.getParsedDoc(currentSource);
@@ -3020,8 +3051,10 @@ export class UserLeafEngine {
       return jsonResp({ revoked: true });
     }
 
+    const canManagePats = isOwner || isFirstPartyPatManagerClient(token.clientId);
+
     if ((path === "/api/me/grants" || path === "/v2/grants") && method === "POST") {
-      if (!isOwner) return jsonResp({ error: "owner scope required" }, 403);
+      if (!canManagePats) return jsonResp({ error: "owner or first-party session required" }, 403);
       const body = (await request.json().catch(() => null)) as {
         name?: unknown;
         scopes?: unknown;
@@ -3033,6 +3066,9 @@ export class UserLeafEngine {
       if (!name) return jsonResp({ error: "Missing token 'name' (1-60 characters)." }, 400);
       const scopes = parseScopes(body.scopes ?? body.scope ?? ["leaf:read"]);
       if (!scopes) return jsonResp({ error: "One or more requested scopes are invalid." }, 400);
+      if (!grantCoversRequestedScopes(token.scopes, scopes)) {
+        return jsonResp({ error: "Requested scopes exceed the current session." }, 403);
+      }
       const rawDays = typeof body.ttlDays === "number" && Number.isFinite(body.ttlDays) ? Math.trunc(body.ttlDays) : 365;
       const ttlDays = Math.min(365, Math.max(1, rawDays));
       const ttlSec = ttlDays * 86_400;
@@ -3072,14 +3108,21 @@ export class UserLeafEngine {
     }
 
     if ((path === "/api/me/grants" || path === "/v2/grants") && method === "GET") {
-      if (!isOwner) return jsonResp({ error: "owner scope required" }, 403);
+      if (!canManagePats) return jsonResp({ error: "owner or first-party session required" }, 403);
       const nowSec = Math.floor(this.now() / 1000);
-      const rows = this.sql
-        .exec(
-          "SELECT id, scopes, client_id, created_at, expires_at FROM tokens WHERE client_id IS NOT NULL AND expires_at > ?1 ORDER BY created_at DESC",
-          nowSec,
-        )
-        .toArray();
+      const rows = isOwner
+        ? this.sql
+            .exec(
+              "SELECT id, scopes, client_id, created_at, expires_at FROM tokens WHERE client_id IS NOT NULL AND expires_at > ?1 ORDER BY created_at DESC",
+              nowSec,
+            )
+            .toArray()
+        : this.sql
+            .exec(
+              "SELECT id, scopes, client_id, created_at, expires_at FROM tokens WHERE client_id LIKE 'pat:%' AND expires_at > ?1 ORDER BY created_at DESC",
+              nowSec,
+            )
+            .toArray();
       return jsonResp({
         grants: rows.map((r) => ({
           id: String(r.id),
@@ -3092,10 +3135,21 @@ export class UserLeafEngine {
     }
 
     if ((path.startsWith("/api/me/grants/") || path.startsWith("/v2/grants/")) && method === "DELETE") {
-      if (!isOwner) return jsonResp({ error: "owner scope required" }, 403);
+      if (!canManagePats) return jsonResp({ error: "owner or first-party session required" }, 403);
       const prefix = path.startsWith("/api/me/grants/") ? "/api/me/grants/" : "/v2/grants/";
       const id = decodeURIComponent(path.slice(prefix.length));
-      this.sql.exec("DELETE FROM tokens WHERE id = ?1 AND client_id IS NOT NULL", id);
+      if (isOwner) {
+        this.sql.exec("DELETE FROM tokens WHERE id = ?1 AND client_id IS NOT NULL", id);
+        this.closeWsFn(id);
+        return jsonResp({ revoked: true });
+      }
+      const existing = this.sql
+        .exec("SELECT id FROM tokens WHERE id = ?1 AND client_id LIKE 'pat:%'", id)
+        .toArray();
+      if (existing.length === 0) {
+        return jsonResp({ error: "API key not found." }, 404);
+      }
+      this.sql.exec("DELETE FROM tokens WHERE id = ?1 AND client_id LIKE 'pat:%'", id);
       this.closeWsFn(id);
       return jsonResp({ revoked: true });
     }

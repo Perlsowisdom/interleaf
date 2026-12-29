@@ -119,7 +119,9 @@ const conv = leaf.convertDraftBlocks(sliceText, { today: "2026-12-21", headerSou
 
 `.leaf` files require no server—sync via local files, iCloud/Dropbox, or Git freely. If you also want hosted cross-device live sync, Interleaf ships an optional reference `/v1/leaf` protocol (hosted at `account.route.bible/v1/leaf` or self-hostable via `worker/`).
 
-Auth (`Authorization: Bearer <token>`): stateless OAuth 2.1 + PKCE (`/.well-known/oauth-authorization-server` + HTTPS `client_id`, `127.0.0.1` loopback, or `POST /oauth/register`) or PAT (`POST /api/me/grants`). Scopes: `leaf:read`, `leaf:propose`, `leaf:write`, or granular `{highlights,notes,schedules}:write`.
+Auth (`Authorization: Bearer <token>`):
+- **User API Key (zero OAuth code):** Ask the user for a scoped `sv2.*` key they minted in Interleaf's **API Keys** panel (Web, iOS, or `interleaf token create <app> --scope propose|read|write`) and send it as `Authorization: Bearer <key>` (`CORS: *`). See the single-file zero-dependency [`examples/flat-list.html`](https://github.com/dpshde/interleaf/blob/main/examples/flat-list.html) reference UI.
+- **Stateless OAuth 2.1 + PKCE:** Zero developer registration via `/.well-known/oauth-authorization-server` + HTTPS `client_id`, `127.0.0.1` loopback, or `POST /oauth/register`. Scopes: `leaf:read`, `leaf:propose`, `leaf:write`, or granular `{highlights,notes,schedules}:write`.
 
 | Endpoint | Purpose |
 | --- | --- |

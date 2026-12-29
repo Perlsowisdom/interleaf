@@ -86,6 +86,17 @@ export interface ConnectHandoffResult {
   readonly error?: string;
 }
 
+export type ApiKeyScopePreset = "propose" | "read" | "write";
+
+export interface ApiKeyRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly clientId: string;
+  readonly scopes: readonly string[];
+  readonly createdAt: number;
+  readonly expiresAt: number;
+}
+
 export interface ColdBackupCommit {
   readonly sha: string;
   readonly shortSha: string;
@@ -1358,6 +1369,142 @@ class LiveAccountClient {
       return {
         ok: false,
         error: err instanceof Error ? err.message : "Network error revoking SSH key.",
+      };
+    }
+  }
+
+  public async listApiKeys(): Promise<{
+    readonly ok: boolean;
+    readonly keys?: readonly ApiKeyRecord[];
+    readonly error?: string;
+  }> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Sign in to manage API keys." };
+    try {
+      const res = await fetch(`${active.origin}/api/me/grants`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        grants?: Array<{
+          id?: unknown;
+          clientId?: unknown;
+          scopes?: unknown;
+          createdAt?: unknown;
+          expiresAt?: unknown;
+        }>;
+        error?: string;
+      };
+      if (!res.ok) {
+        return { ok: false, error: data.error || `Could not load API keys (${res.status}).` };
+      }
+      const keys: ApiKeyRecord[] = (Array.isArray(data.grants) ? data.grants : [])
+        .filter((g) => typeof g.id === "string" && typeof g.clientId === "string" && g.clientId.startsWith("pat:"))
+        .map((g) => ({
+          id: String(g.id),
+          clientId: String(g.clientId),
+          name: String(g.clientId).slice(4) || "API key",
+          scopes: Array.isArray(g.scopes) ? g.scopes.filter((s): s is string => typeof s === "string") : [],
+          createdAt: typeof g.createdAt === "number" ? g.createdAt : 0,
+          expiresAt: typeof g.expiresAt === "number" ? g.expiresAt : 0,
+        }));
+      return { ok: true, keys };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error loading API keys.",
+      };
+    }
+  }
+
+  public async createApiKey(input: {
+    readonly name: string;
+    readonly scope: ApiKeyScopePreset;
+    readonly ttlDays?: number;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly key?: ApiKeyRecord;
+    readonly token?: string;
+    readonly error?: string;
+  }> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Sign in to create API keys." };
+    const scopes =
+      input.scope === "write"
+        ? ["leaf:write"]
+        : input.scope === "read"
+          ? ["leaf:read"]
+          : ["leaf:propose"];
+    try {
+      const res = await fetch(`${active.origin}/api/me/grants`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+        body: JSON.stringify({
+          name: input.name.trim(),
+          scopes,
+          ttlDays: input.ttlDays ?? 365,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        token?: string;
+        clientId?: string;
+        scopes?: string[];
+        createdAt?: number;
+        expiresAt?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.id || !data.token) {
+        return { ok: false, error: data.error || `Could not create API key (${res.status}).` };
+      }
+      const clientId = typeof data.clientId === "string" ? data.clientId : `pat:${input.name.trim()}`;
+      return {
+        ok: true,
+        token: data.token,
+        key: {
+          id: data.id,
+          clientId,
+          name: clientId.startsWith("pat:") ? clientId.slice(4) : clientId,
+          scopes: Array.isArray(data.scopes) ? data.scopes : scopes,
+          createdAt: typeof data.createdAt === "number" ? data.createdAt : Math.floor(Date.now() / 1000),
+          expiresAt: typeof data.expiresAt === "number" ? data.expiresAt : Math.floor(Date.now() / 1000) + 365 * 86_400,
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error creating API key.",
+      };
+    }
+  }
+
+  public async revokeApiKey(id: string): Promise<{ readonly ok: boolean; readonly error?: string }> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Sign in to revoke API keys." };
+    try {
+      const res = await fetch(`${active.origin}/api/me/grants/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as { revoked?: boolean; error?: string };
+      if (!res.ok) {
+        return { ok: false, error: data.error || `Could not revoke API key (${res.status}).` };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error revoking API key.",
       };
     }
   }

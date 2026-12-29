@@ -12,6 +12,7 @@ import {
   getCachedBackupDiffSync,
   LinkObsidianFolder,
   LoadStudyTools,
+  ManageApiKeys,
   ManageConnectHandoff,
   ManageEmailIngest,
   PrefetchColdBackupDiffs,
@@ -316,7 +317,15 @@ export type SyncMsgTag =
   | "CopyEmailIngestAddress"
   | "ConnectHandoffAction"
   | "ConnectHandoffUpdated"
-  | "CopyConnectHandoff";
+  | "CopyConnectHandoff"
+  | "ApiKeysLoad"
+  | "ApiKeyNameInput"
+  | "ApiKeyScopeChange"
+  | "ApiKeyCreate"
+  | "ApiKeyRevoke"
+  | "ApiKeysUpdated"
+  | "ApiKeyCopyToken"
+  | "ApiKeyDismissToken";
 
 export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
   ObsidianLinkFolder: ($) =>
@@ -539,6 +548,15 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       sshHost: null,
       sshKeysLoaded: false,
       sshKeys: [],
+      apiKeysLoaded: false,
+      apiKeysLoading: false,
+      apiKeysBusy: false,
+      apiKeys: [],
+      apiKeyNameDraft: "",
+      apiKeyScopeDraft: "propose",
+      apiKeyCreatedToken: null,
+      apiKeyCopied: false,
+      apiKeysError: null,
       ghOAuthStep: "idle",
       ghRepos: [],
       ghError: null,
@@ -739,12 +757,32 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
         ),
       );
     }
+    const shouldFetchApiKeys =
+      Boolean($.model.accountUserId) && !$.model.apiKeysLoaded && !$.model.apiKeysLoading;
+    if (shouldFetchApiKeys) {
+      cmds.push(
+        ManageApiKeys.make({ action: "list" }).pipe(
+          Command.map((res) =>
+            Msg.ApiKeysUpdated({
+              ok: res.ok,
+              action: res.action,
+              keys: [...res.keys],
+              createdKey: res.createdKey,
+              createdToken: res.createdToken,
+              revokedId: res.revokedId,
+              error: res.error,
+            }),
+          ),
+        ),
+      );
+    }
     const step = $.evolve({
       openPanel: "script",
       scriptTab: "history",
       ghError: null,
       ...(shouldFetchHistory ? { coldBackupHistoryLoading: true } : {}),
       ...(shouldFetchEmail ? { emailIngestLoading: true } : {}),
+      ...(shouldFetchApiKeys ? { apiKeysLoading: true } : {}),
     });
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
@@ -855,6 +893,118 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     if (!text) return $.model;
     return $.evolve({ connectHandoffCopied: target }).run(CopyToClipboard.make({ text }));
   },
+  ApiKeysLoad: ($) => {
+    if (!$.model.accountUserId || $.model.apiKeysLoading) return $.model;
+    return $.evolve({ apiKeysLoading: true, apiKeysError: null }).run(
+      ManageApiKeys.make({ action: "list" }).pipe(
+        Command.map((res) =>
+          Msg.ApiKeysUpdated({
+            ok: res.ok,
+            action: res.action,
+            keys: [...res.keys],
+            createdKey: res.createdKey,
+            createdToken: res.createdToken,
+            revokedId: res.revokedId,
+            error: res.error,
+          }),
+        ),
+      ),
+    );
+  },
+  ApiKeyNameInput: ($, { value }) => $.evolve({ apiKeyNameDraft: value, apiKeysError: null }),
+  ApiKeyScopeChange: ($, { scope }) => $.evolve({ apiKeyScopeDraft: scope }),
+  ApiKeyCreate: ($) => {
+    const name = $.model.apiKeyNameDraft.trim();
+    if (!$.model.accountUserId || $.model.apiKeysBusy || !name) return $.model;
+    return $.evolve({
+      apiKeysBusy: true,
+      apiKeysError: null,
+      apiKeyCopied: false,
+    }).run(
+      ManageApiKeys.make({
+        action: "create",
+        name,
+        scope: $.model.apiKeyScopeDraft,
+      }).pipe(
+        Command.map((res) =>
+          Msg.ApiKeysUpdated({
+            ok: res.ok,
+            action: res.action,
+            keys: [...res.keys],
+            createdKey: res.createdKey,
+            createdToken: res.createdToken,
+            revokedId: res.revokedId,
+            error: res.error,
+          }),
+        ),
+      ),
+    );
+  },
+  ApiKeyRevoke: ($, { id }) => {
+    if (!$.model.accountUserId || $.model.apiKeysBusy || !id) return $.model;
+    return $.evolve({ apiKeysBusy: true, apiKeysError: null }).run(
+      ManageApiKeys.make({ action: "revoke", id }).pipe(
+        Command.map((res) =>
+          Msg.ApiKeysUpdated({
+            ok: res.ok,
+            action: res.action,
+            keys: [...res.keys],
+            createdKey: res.createdKey,
+            createdToken: res.createdToken,
+            revokedId: res.revokedId,
+            error: res.error,
+          }),
+        ),
+      ),
+    );
+  },
+  ApiKeysUpdated: ($, { ok, action, keys, createdKey, createdToken, revokedId, error }) => {
+    if (!ok) {
+      return $.evolve({
+        apiKeysLoading: false,
+        apiKeysBusy: false,
+        apiKeysError: error ?? "API key request failed.",
+      });
+    }
+    if (action === "create") {
+      const nextKeys = createdKey
+        ? [createdKey, ...$.model.apiKeys.filter((k) => k.id !== createdKey.id)]
+        : [...$.model.apiKeys];
+      return $.evolve({
+        apiKeysLoaded: true,
+        apiKeysLoading: false,
+        apiKeysBusy: false,
+        apiKeys: nextKeys,
+        apiKeyNameDraft: "",
+        apiKeyCreatedToken: createdToken ?? null,
+        apiKeyCopied: false,
+        apiKeysError: null,
+      });
+    }
+    if (action === "revoke") {
+      return $.evolve({
+        apiKeysLoaded: true,
+        apiKeysLoading: false,
+        apiKeysBusy: false,
+        apiKeys: revokedId ? $.model.apiKeys.filter((k) => k.id !== revokedId) : [...$.model.apiKeys],
+        apiKeysError: null,
+      });
+    }
+    return $.evolve({
+      apiKeysLoaded: true,
+      apiKeysLoading: false,
+      apiKeysBusy: false,
+      apiKeys: [...keys],
+      apiKeysError: null,
+    });
+  },
+  ApiKeyCopyToken: ($) => {
+    const token = $.model.apiKeyCreatedToken;
+    if (!token) return $.model;
+    return $.evolve({ apiKeyCopied: true }).run(CopyToClipboard.make({ text: token }));
+  },
+  ApiKeyDismissToken: ($) =>
+    $.evolve({ apiKeyCreatedToken: null, apiKeyCopied: false }),
   VaultHydrated: ($, {
     source,
     primaryEnabled,
@@ -1596,6 +1746,131 @@ export function renderSyncHistoryTab(
                 ),
                 model.connectHandoffError
                   ? h.div.class("sync-error").children(h.span.children(model.connectHandoffError))
+                  : null,
+              ),
+              // Scoped Personal Access Tokens (`sv2.*`) for BYOK third-party apps, scripts, & MCP
+              h.div.class("cold-backup-row api-keys-row").children(
+                h.div.class("sync-bar-head").children(
+                  h.span.class("obs-meta api-keys-label").children(
+                    icon(h, I.key, 13),
+                    "API Keys",
+                  ),
+                  h.span.class("email-ingest-head-right").children(
+                    model.apiKeys.length > 0
+                      ? h.span.class("sync-micro-hint").children(`${model.apiKeys.length}`)
+                      : null,
+                    h.button
+                      .class("space-row-export")
+                      .attr("type", "button")
+                      .attr("disabled", model.apiKeysLoading ? "true" : undefined)
+                      .attr("aria-label", "Refresh API keys")
+                      .attr("title", "Refresh API keys")
+                      .on("click", Msg.ApiKeysLoad())
+                      .children(icon(h, I.refresh, 11)),
+                  ),
+                ),
+                h.div.class("api-keys-form").children(
+                  h.input
+                    .class("api-keys-input")
+                    .attr("type", "text")
+                    .attr("placeholder", "App name")
+                    .attr("maxlength", "60")
+                    .attr("aria-label", "API key name")
+                    .prop("value", model.apiKeyNameDraft)
+                    .on("input", (e) => Msg.ApiKeyNameInput({ value: e.value }))
+                    .on("keydown", (e) => {
+                      if (e.key === "Enter" && model.apiKeyNameDraft.trim()) {
+                        return Msg.ApiKeyCreate();
+                      }
+                      return undefined;
+                    }),
+                  h.select
+                    .class("api-keys-select")
+                    .attr("aria-label", "API key scope")
+                    .prop("value", model.apiKeyScopeDraft)
+                    .on("change", (e) => {
+                      const v = e.value;
+                      if (v === "propose" || v === "read" || v === "write") {
+                        return Msg.ApiKeyScopeChange({ scope: v });
+                      }
+                      return undefined;
+                    })
+                    .children(
+                      h.option.attr("value", "propose").children("Propose"),
+                      h.option.attr("value", "read").children("Read"),
+                      h.option.attr("value", "write").children("Write"),
+                    ),
+                  h.button
+                    .class("drop-pill", model.apiKeyNameDraft.trim() ? "is-active" : "")
+                    .attr("type", "button")
+                    .attr(
+                      "disabled",
+                      !model.apiKeyNameDraft.trim() || model.apiKeysBusy ? "true" : undefined,
+                    )
+                    .on("click", Msg.ApiKeyCreate())
+                    .children(model.apiKeysBusy ? "…" : "Create"),
+                ),
+                model.apiKeyCreatedToken
+                  ? h.div.class("api-keys-created").children(
+                      h.code
+                        .class("email-ingest-addr")
+                        .attr("title", "Shown once — copy now")
+                        .children(model.apiKeyCreatedToken),
+                      h.div.class("email-ingest-actions").children(
+                        h.button
+                          .class("space-row-export")
+                          .attr("type", "button")
+                          .attr("aria-label", "Copy API key")
+                          .attr("title", model.apiKeyCopied ? "Copied" : "Copy API key")
+                          .on("click", Msg.ApiKeyCopyToken())
+                          .children(icon(h, model.apiKeyCopied ? I.check : I.copy, 12)),
+                        h.button
+                          .class("space-row-export")
+                          .attr("type", "button")
+                          .attr("aria-label", "Dismiss key")
+                          .attr("title", "Dismiss")
+                          .on("click", Msg.ApiKeyDismissToken())
+                          .children(icon(h, I.close, 12)),
+                      ),
+                    )
+                  : null,
+                model.apiKeys.length > 0
+                  ? h.div.class("api-keys-list").children(
+                      ...model.apiKeys.map((k) => {
+                        const scopeLabel = k.scopes.includes("leaf:write")
+                          ? "Write"
+                          : k.scopes.includes("leaf:propose")
+                            ? "Propose"
+                            : "Read";
+                        const scopeClass =
+                          scopeLabel === "Propose"
+                            ? "is-ai"
+                            : scopeLabel === "Write"
+                              ? "is-accent"
+                              : "";
+                        const expIso = k.expiresAt
+                          ? new Date(k.expiresAt * 1000).toISOString().slice(0, 10)
+                          : "";
+                        return h.div.class("api-keys-item").children(
+                          h.span.class("api-keys-name").children(k.name),
+                          h.span.class("api-keys-scope", scopeClass).children(scopeLabel),
+                          expIso
+                            ? h.span.class("api-keys-exp").children(expIso)
+                            : null,
+                          h.button
+                            .class("space-row-remove")
+                            .attr("type", "button")
+                            .attr("disabled", model.apiKeysBusy ? "true" : undefined)
+                            .attr("aria-label", `Revoke ${k.name}`)
+                            .attr("title", "Revoke")
+                            .on("click", Msg.ApiKeyRevoke({ id: k.id }))
+                            .children(icon(h, I.trash, 12)),
+                        );
+                      }),
+                    )
+                  : null,
+                model.apiKeysError
+                  ? h.div.class("sync-error").children(h.span.children(model.apiKeysError))
                   : null,
               ),
             )

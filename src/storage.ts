@@ -38,6 +38,7 @@ import {
   type AccountGrant,
   type AccountLeafStats,
   type AccountSyncStatus,
+  type ApiKeyRecord,
   type ColdBackupCommit,
   type ColdBackupStatus,
   type EmailIngestEventRecord,
@@ -2582,6 +2583,67 @@ export const RevokeLiveShare = Command.make(
     }>(async () => {
       const res = await liveAccountClient.revokeLiveShare(id);
       return { ok: res.ok, id, error: res.error ?? null };
+    }),
+);
+
+export const ManageApiKeys = Command.make(
+  "ManageApiKeys",
+  {
+    args: {
+      action: Schema.Literals(["list", "create", "revoke"]),
+      name: Schema.optional(Schema.String),
+      scope: Schema.optional(Schema.Literals(["propose", "read", "write"])),
+      id: Schema.optional(Schema.String),
+    },
+  },
+  ({ action, name, scope, id }) =>
+    Effect.promise<{
+      ok: boolean;
+      action: "list" | "create" | "revoke";
+      keys: readonly ApiKeyRecord[];
+      createdKey: ApiKeyRecord | null;
+      createdToken: string | null;
+      revokedId: string | null;
+      error: string | null;
+    }>(async () => {
+      if (action === "create") {
+        const res = await liveAccountClient.createApiKey({
+          name: name ?? "",
+          scope: scope ?? "propose",
+        });
+        return {
+          ok: res.ok,
+          action,
+          keys: [],
+          createdKey: res.key ?? null,
+          createdToken: res.token ?? null,
+          revokedId: null,
+          error: res.error ?? null,
+        };
+      }
+      if (action === "revoke") {
+        const targetId = id ?? "";
+        const res = await liveAccountClient.revokeApiKey(targetId);
+        return {
+          ok: res.ok,
+          action,
+          keys: [],
+          createdKey: null,
+          createdToken: null,
+          revokedId: res.ok ? targetId : null,
+          error: res.error ?? null,
+        };
+      }
+      const res = await liveAccountClient.listApiKeys();
+      return {
+        ok: res.ok,
+        action,
+        keys: res.keys ?? [],
+        createdKey: null,
+        createdToken: null,
+        revokedId: null,
+        error: res.error ?? null,
+      };
     }),
 );
 

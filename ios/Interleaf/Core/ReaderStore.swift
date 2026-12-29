@@ -977,6 +977,12 @@ final class ReaderStore {
     var emailIngestLoading = false
     var emailIngestBusy = false
     var emailIngestError: String? = nil
+    var apiKeys: [RouteBibleApiKey] = []
+    var apiKeysLoaded = false
+    var apiKeysLoading = false
+    var apiKeysBusy = false
+    var apiKeyCreatedToken: String? = nil
+    var apiKeysError: String? = nil
     var refreshingLiveLayerId: String? = nil
     var accountAuthInFlight: Bool = false
     var accountError: String?
@@ -3512,6 +3518,12 @@ final class ReaderStore {
         emailIngestLoading = false
         emailIngestBusy = false
         emailIngestError = nil
+        apiKeys = []
+        apiKeysLoaded = false
+        apiKeysLoading = false
+        apiKeysBusy = false
+        apiKeyCreatedToken = nil
+        apiKeysError = nil
         accountError = nil
         Task { @MainActor [weak self] in
             await self?.accountSync.signOut()
@@ -4738,6 +4750,77 @@ final class ReaderStore {
         UIPasteboard.general.string = addr
         InterleafHaptics.success()
         showToast("Email address copied")
+    }
+
+    func loadApiKeys(force: Bool = false) {
+        guard accountGrant != nil else { return }
+        if apiKeysLoading || (!force && apiKeysLoaded) { return }
+        apiKeysLoading = true
+        apiKeysError = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let res = await self.accountSync.fetchApiKeys()
+            self.apiKeysLoading = false
+            if res.ok {
+                self.apiKeysLoaded = true
+                self.apiKeys = res.keys
+            } else {
+                self.apiKeysError = res.error
+            }
+        }
+    }
+
+    func createApiKey(name: String, scope: RouteBibleApiKeyScope) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard accountGrant != nil, !apiKeysBusy, !trimmed.isEmpty else { return }
+        apiKeysBusy = true
+        apiKeysError = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let res = await self.accountSync.createApiKey(name: trimmed, scope: scope)
+            self.apiKeysBusy = false
+            if res.ok, let key = res.key, let token = res.token {
+                self.apiKeysLoaded = true
+                self.apiKeys = [key] + self.apiKeys.filter { $0.id != key.id }
+                self.apiKeyCreatedToken = token
+                UIPasteboard.general.string = token
+                InterleafHaptics.success()
+                self.showToast("API key copied")
+            } else {
+                InterleafHaptics.warning()
+                self.apiKeysError = res.error ?? "Could not create API key."
+            }
+        }
+    }
+
+    func revokeApiKey(id: String) {
+        guard accountGrant != nil, !apiKeysBusy else { return }
+        apiKeysBusy = true
+        apiKeysError = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let res = await self.accountSync.revokeApiKey(id: id)
+            self.apiKeysBusy = false
+            if res.ok {
+                self.apiKeys.removeAll { $0.id == id }
+                InterleafHaptics.soft()
+                self.showToast("API key revoked")
+            } else {
+                InterleafHaptics.warning()
+                self.apiKeysError = res.error ?? "Could not revoke API key."
+            }
+        }
+    }
+
+    func copyCreatedApiKey() {
+        guard let token = apiKeyCreatedToken, !token.isEmpty else { return }
+        UIPasteboard.general.string = token
+        InterleafHaptics.success()
+        showToast("API key copied")
+    }
+
+    func dismissCreatedApiKey() {
+        apiKeyCreatedToken = nil
     }
 
     func commitImportReplace() {
