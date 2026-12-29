@@ -136,8 +136,8 @@ Fix any `E001`–`E019` diagnostics before finishing.
 
 ## 7. Open `.leaf` Library & Datasets
 
-Twenty-four validated open-licensed commentaries, Church Fathers, study notes, classic hymns, historic creeds & catechisms, and the complete 66-book Treasury of Scripture Knowledge cross-reference graph (`301,454` notes, `346,406` xrefs, `1,550` chains, `0` errors) are published in native `.leaf` and Parquet:
+Forty-nine validated open-licensed commentaries, Church Fathers, study notes, classic hymns, historic creeds & catechisms, and the complete 66-book Treasury of Scripture Knowledge cross-reference graph (`325,305` notes, `406,610` xrefs, `8,526` chains, `0` errors) are published in native `.leaf` and Parquet:
 
-- **GitHub & Release Tarballs (includes 20-pack Public Domain / CC0 subset):** `https://github.com/dpshde/interleaf-library`
+- **GitHub & Release Tarballs (includes 41-pack Public Domain / CC0 subset):** `https://github.com/dpshde/interleaf-library`
 - **Hugging Face Datasets (`notes`, `xrefs`, `chains` Parquet + raw `.leaf`):** `https://huggingface.co/datasets/dpshade22/open-bible-commentaries`
 - **Live Brotli-11 / Gzip-9 Edge Catalog:** `https://interleaf.bible/library/catalog.json`

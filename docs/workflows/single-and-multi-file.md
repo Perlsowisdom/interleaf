@@ -31,9 +31,9 @@ interleaf merge studies/ --tag-from-file --order canonical --out master.leaf
 
 In the Web Reader, importing a file lets you **Merge into file** (deduplicated) or **Mount as layer** (toggleable overlay).
 
-## Open `.leaf` Library (24 Ready-Made Spaces)
+## Open `.leaf` Library (49 Ready-Made Spaces)
 
-Browse or mount 24 validated open-licensed commentaries, Church Fathers, historic creeds, and the 66-book Treasury of Scripture Knowledge (`301,454` notes, `346,406` xrefs, `1,550` chains, `0` errors) without polluting `study.leaf`:
+Browse or mount 49 validated open-licensed commentaries, Church Fathers, historic creeds, and the 66-book Treasury of Scripture Knowledge (`325,305` notes, `406,610` xrefs, `8,526` chains, `0` errors) without polluting `study.leaf`:
 
 - **In Web & iOS Reader:** Open **Spaces → Library** (`⌘L`), or link straight to any pack and passage via `/?library=<id>&ref=<REF>` (e.g. [Romans 8 + Matthew Henry](/?library=matthew-henry&ref=ROM.8), [Psalms 23 + Spurgeon](/?library=treasury-of-david&ref=PSA.23), [Mark 1 + Aquinas](/?library=catena&ref=MRK.1), [Romans 8 + TSK](/?library=tsk&ref=ROM.8)). Pass `&mode=overlay` to layer beside **My notes**.
 - **For CLI, Git & AI pipelines:** Clone [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library), fetch [`/library/catalog.json`](/library/catalog.json) (Brotli-11), or query Parquet tables on Hugging Face ([`dpshade22/open-bible-commentaries`](https://huggingface.co/datasets/dpshade22/open-bible-commentaries)).

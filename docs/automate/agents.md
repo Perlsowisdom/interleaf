@@ -81,5 +81,5 @@ interleaf query study.leaf 'artifacts where trusted = false' --json
 
 ## 5. Open `.leaf` Datasets & Registry Manifest
 
-- **Open `.leaf` Library (24 packs, 301,454 notes, 346,406 xrefs, 1,550 chains):** [GitHub (`dpshde/interleaf-library`)](https://github.com/dpshde/interleaf-library) · [Hugging Face Parquet (`dpshade22/open-bible-commentaries`)](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) · [`/library/catalog.json`](https://interleaf.bible/library/catalog.json)
+- **Open `.leaf` Library (49 packs, 325,305 notes, 406,610 xrefs, 8,526 chains):** [GitHub (`dpshde/interleaf-library`)](https://github.com/dpshde/interleaf-library) · [Hugging Face Parquet (`dpshade22/open-bible-commentaries`)](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) · [`/library/catalog.json`](https://interleaf.bible/library/catalog.json)
 - **Official MCP Registry manifest:** [`server.json`](https://github.com/dpshde/interleaf/blob/main/server.json) (`io.github.dpshde/interleaf`) · **Context7 config:** [`context7.json`](https://github.com/dpshde/interleaf/blob/main/context7.json)
