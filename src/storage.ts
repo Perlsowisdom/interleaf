@@ -119,6 +119,8 @@ export type SavedReadingFont = "newsreader" | "literata" | "sans" | "mono";
 export type SavedOrderMode = "recent" | "canonical" | "chronological";
 export type SavedMarginNotes = "markers" | "preview";
 export type SavedDockEdge = "bottom" | "top" | "left" | "right";
+export type SavedViewMode = "reader" | "raw" | "split";
+export type SavedSplitRawSide = "leading" | "trailing";
 
 export function normalizeSavedOrderMode(raw: string | undefined | null): SavedOrderMode {
   switch (raw) {
@@ -150,6 +152,10 @@ export interface SavedWorkspace {
   readonly rawCanonicalCursor?: number;
   readonly dockEdge?: SavedDockEdge;
   readonly dockPos?: number;
+  readonly viewMode?: SavedViewMode;
+  readonly splitRawSide?: SavedSplitRawSide;
+  readonly splitRatio?: number;
+  readonly splitSyncedToReader?: boolean;
   readonly authorId?: string;
   readonly keybindings?: Readonly<Record<string, string>>;
   readonly omniHistory?: readonly string[];
@@ -513,6 +519,10 @@ export const SaveWorkspace = Command.make(
       rawCanonicalCursor: Schema.optional(Schema.Number),
       dockEdge: Schema.Literals(["bottom", "top", "left", "right"]),
       dockPos: Schema.optional(Schema.Number),
+      viewMode: Schema.optional(Schema.Literals(["reader", "raw", "split"])),
+      splitRawSide: Schema.optional(Schema.Literals(["leading", "trailing"])),
+      splitRatio: Schema.optional(Schema.Number),
+      splitSyncedToReader: Schema.optional(Schema.Boolean),
       authorId: Schema.String,
       keybindings: Schema.optional(Schema.Record(Schema.String, Schema.String)),
       omniHistory: Schema.optional(Schema.Array(Schema.String)),

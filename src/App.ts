@@ -56,6 +56,7 @@ import {
   type AppUpdate,
   bookOpenIcon,
   clampDockPos,
+  DEFAULT_SPLIT_RATIO,
   type DockEdge,
   findFirstChapterInSource,
   getDerivedWorkspace,
@@ -74,9 +75,11 @@ import {
   ReaderTopRef,
   resolveHydratedPresetId,
   resolveLoadedChapterForRef,
+  resolveModelSplitLayout,
   scrollToChapterCmd,
   VerseRef,
 } from "./app/def";
+import { CENTER_SNAP_TOLERANCE } from "./app/split-layout";
 import { makeOmniboxHandlers, renderOmniboxModal } from "./app/omnibox";
 import { passageModalHandlers, renderPassageModal } from "./app/passage-modal";
 import {
@@ -100,6 +103,8 @@ import {
   dockEdgeDragStream,
   resolveDockPos,
   resolveNearestDockEdge,
+  splitDividerDragStream,
+  viewportResizeStream,
 } from "./app/gestures";
 import {
   groupChapterBlocksIntoSections,
@@ -342,7 +347,20 @@ export const App = AppDef.make({
       pendingScrollRef: urlTarget?.vStart && !VERSE_BY_REF.has(urlTarget.vStart) ? urlTarget.vStart : null,
       arrivalSpotlightVerses: [],
       openPanel: "none",
-      viewMode: "reader",
+      viewMode: saved?.viewMode === "split" ? "split" : "reader",
+      lastSingleViewMode: "reader",
+      splitCompactPane: "reader",
+      splitRawSide: saved?.splitRawSide === "leading" ? "leading" : "trailing",
+      splitRatio:
+        typeof saved?.splitRatio === "number" && Number.isFinite(saved.splitRatio)
+          ? saved.splitRatio
+          : DEFAULT_SPLIT_RATIO,
+      splitSyncedToReader: saved?.splitSyncedToReader ?? true,
+      splitRawChapter: null,
+      viewportWidth:
+        typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+          ? Math.round(window.innerWidth)
+          : 1280,
       chapterPickerBook: null,
       scriptTab: "source",
       scriptScope: "all",
@@ -537,7 +555,7 @@ export const App = AppDef.make({
       }
     }
     cmds.push(...loadBooksForChapters(initialModel.visibleChapters, startTranslation));
-    if (startLayers.length > 0 || urlTarget?.vStart) {
+    if (startLayers.length > 0 || urlTarget?.vStart || initialModel.viewMode === "split") {
       cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
     }
 
@@ -545,6 +563,7 @@ export const App = AppDef.make({
   },
 
   subscriptions: ({ model }) => {
+    const layout = resolveModelSplitLayout(model);
     const shortcutMessageFor = (id: ShortcutId): Msg => {
       switch (id) {
         case "omnibox":
@@ -559,11 +578,13 @@ export const App = AppDef.make({
         case "graph":
           return Msg.OpenGraphView({ tab: "xrefs" });
         case "raw":
-          return Msg.SetViewMode({ mode: model.viewMode === "raw" ? "reader" : "raw" });
+          return Msg.SetViewMode({ mode: layout.showsRaw ? "reader" : "raw" });
         case "raw_all":
-          return model.viewMode === "raw" && model.scriptScope === "all"
+          return layout.showsRaw && !layout.isSplitActive && model.scriptScope === "all"
             ? Msg.SetViewMode({ mode: "reader" })
             : Msg.SetViewMode({ mode: "raw", scope: "all" });
+        case "split":
+          return Msg.ToggleSplit();
         case "script":
           return Msg.TogglePanel({ panel: "script" });
         case "display":
@@ -621,7 +642,7 @@ export const App = AppDef.make({
             (() => {
               const tableHandler = HtmlKeyboard.shortcuts([
                 ...userShortcuts,
-                ...(model.viewMode === "raw" &&
+                ...(layout.showsRaw &&
                 !model.shareModalOpen &&
                 !model.engraveOpen &&
                 model.pendingConvert === null &&
@@ -652,7 +673,7 @@ export const App = AppDef.make({
                     model.pendingConvert !== null ||
                     model.openPanel === "spaces-sheet" ||
                     isFullScreenScriptPanel(model) ||
-                    (model.viewMode === "raw" && (model.findOpen || model.editorCursors.length > 1)),
+                    (layout.showsRaw && (model.findOpen || model.editorCursors.length > 1)),
                   whileModal: true,
                   message:
                     model.pendingConvert !== null
@@ -663,9 +684,9 @@ export const App = AppDef.make({
                           ? Msg.CloseShareModal()
                           : model.xrefPreview !== null
                             ? Msg.CloseXrefPreview()
-                            : model.viewMode === "raw" && model.editorCursors.length > 1
+                            : layout.showsRaw && model.editorCursors.length > 1
                               ? Msg.ClearMultiCursors({})
-                              : model.viewMode === "raw" && model.findOpen
+                              : layout.showsRaw && model.findOpen
                                 ? Msg.CloseScriptFind()
                                 : model.openPanel === "triage"
                                   ? Msg.CloseTriage()
@@ -689,7 +710,7 @@ export const App = AppDef.make({
                                                     ? Msg.CloseMergePanel()
                                                     : model.openPanel !== "none"
                                                       ? Msg.ClosePanels()
-                                                      : model.viewMode === "raw"
+                                                      : layout.showsRaw
                                                         ? Msg.RawEscape({})
                                                         : Msg.ClearSelection(),
                 },
@@ -774,7 +795,7 @@ export const App = AppDef.make({
                 if (
                   !ev.defaultPrevented &&
                   !ev.composing &&
-                  model.viewMode === "raw" &&
+                  layout.showsRaw &&
                   !model.shareModalOpen &&
                   !model.engraveOpen &&
                   model.openPanel !== "omni" &&
@@ -881,16 +902,19 @@ export const App = AppDef.make({
       model.openPanel !== "triage"
         ? [Subscription.make("dock-edge-drag", dockEdgeDragStream)]
         : []),
+      ...(layout.isSplitActive ? [Subscription.make("split-divider-drag", splitDividerDragStream)] : []),
+      Subscription.make("viewport-resize", viewportResizeStream),
     ];
   },
 
   update: dispatchMsg,
 
   view: (h, model) => {
+    const layout = resolveModelSplitLayout(model);
     if (
       model.openPanel !== "none" ||
       model.selAnchor !== null ||
-      model.viewMode === "raw" ||
+      layout.showsRaw ||
       model.shareModalOpen ||
       model.engraveOpen ||
       model.pendingImport !== null ||
@@ -960,16 +984,38 @@ export const App = AppDef.make({
       ? model.streamAnchorChapter
       : (firstVisible ?? model.currentChapter);
     const isMultiVerseDrag = model.isDragging && model.selAnchor !== null && model.selAnchor !== model.selFocus;
+    const isSingleRawMode = layout.showsRaw && !layout.isSplitActive;
     const effectiveDockEdge: DockEdge =
-      model.viewMode === "raw" && model.dockEdge === "top" ? "bottom" : model.dockEdge;
+      layout.showsRaw && model.dockEdge === "top" ? "bottom" : model.dockEdge;
+    const showChromeDock =
+      !model.shareModalOpen &&
+      model.selAnchor === null &&
+      model.openPanel !== "omni" &&
+      model.openPanel !== "shortcuts" &&
+      model.openPanel !== "spaces-sheet" &&
+      !isFullScreenScriptPanel(model);
+    const splitRawTopPill =
+      layout.isSplitActive && showChromeDock
+        ? renderRawTopPill(
+            h,
+            model,
+            scriptState.needsCanonicalFormat,
+            scriptState.hasConvertDrafts,
+            scriptState.canStampToday,
+            todayIso,
+            { embeddedInSplit: true },
+          )
+        : null;
 
     return h.div
       .class(
         "page",
         `theme-${model.theme}`,
         `font-${model.font}`,
-        model.viewMode === "raw" && "is-raw-mode",
-        model.viewMode === "reader" && effectiveDockEdge === "top" && "has-top-dock",
+        isSingleRawMode && "is-raw-mode",
+        layout.isSplitActive && "is-split-mode",
+        layout.isSplitActive && model.splitRawSide === "leading" && "is-split-raw-left",
+        !layout.showsRaw && effectiveDockEdge === "top" && "has-top-dock",
         model.openPanel === "script" && "is-script-open",
         isMultiVerseDrag && "is-dragging",
       )
@@ -977,14 +1023,10 @@ export const App = AppDef.make({
       h.div.ref(ReaderTopRef).class("top-anchor"),
 
       // =====================================================================
-      // LAYER 0A — FLOATING TOP PILL FOR RAW .LEAF WORKSPACE (matches Reader pill)
+      // LAYER 0A — FLOATING TOP PILL FOR FULL-PAGE RAW .LEAF WORKSPACE
+      // (In side-by-side Split mode, this toolbar embeds cleanly inside the Raw pane.)
       // =====================================================================
-      !model.shareModalOpen &&
-      model.selAnchor === null &&
-      model.openPanel !== "omni" &&
-      model.openPanel !== "shortcuts" &&
-      model.openPanel !== "spaces-sheet" &&
-      !isFullScreenScriptPanel(model)
+      isSingleRawMode && showChromeDock
         ? renderRawTopPill(
             h,
             model,
@@ -998,12 +1040,7 @@ export const App = AppDef.make({
       // =====================================================================
       // LAYER 0 — FLOATING WHISPER-QUIET PILL + READER/RAW FAB & POPOVERS
       // =====================================================================
-      !model.shareModalOpen &&
-      model.selAnchor === null &&
-      model.openPanel !== "omni" &&
-      model.openPanel !== "shortcuts" &&
-      model.openPanel !== "spaces-sheet" &&
-      !isFullScreenScriptPanel(model)
+      showChromeDock
         ? h.nav
             .class(
               "float-dock",
@@ -1012,7 +1049,8 @@ export const App = AppDef.make({
                 (model.openPanel === "script" && !isFullScreenScriptPanel(model))) &&
                 "has-popover",
               model.pillHidden &&
-                model.viewMode === "reader" &&
+                layout.showsReader &&
+                !model.editorFocused &&
                 model.openPanel === "none" &&
                 "is-scroll-hidden",
             )
@@ -1159,6 +1197,30 @@ export const App = AppDef.make({
                     .on("click", Msg.TogglePanel({ panel: "omni" }))
                     .children(icon(h, I.search, 15));
                 })(),
+                layout.canSplit
+                  ? (() => {
+                      const splitKey = formatShortcutCombo(resolveShortcutCombo("split", model.keybindings));
+                      const splitSuffix = splitKey ? ` (${splitKey})` : "";
+                      return h.button
+                        .class("pill-ico-btn pill-split-btn", layout.isSplitActive && "is-open")
+                        .attr("type", "button")
+                        .attr("aria-pressed", layout.isSplitActive ? "true" : "false")
+                        .attr(
+                          "aria-label",
+                          layout.isSplitActive
+                            ? "Close side-by-side split view"
+                            : "Open side-by-side Reader and Raw .leaf split view",
+                        )
+                        .attr(
+                          "title",
+                          layout.isSplitActive
+                            ? `Close split view${splitSuffix}`
+                            : `Split view — Reader + Raw .leaf${splitSuffix}`,
+                        )
+                        .on("click", Msg.ToggleSplit())
+                        .children(icon(h, I.splitHorizontal, 15));
+                    })()
+                  : null,
                 h.span
                   .class("pill-drag-grip")
                   .attr("title", "Drag to dock pill on any screen edge")
@@ -1184,7 +1246,7 @@ export const App = AppDef.make({
               (() => {
                 const rawKey = formatShortcutCombo(resolveShortcutCombo("raw", model.keybindings));
                 const rawSuffix = rawKey ? ` (${rawKey})` : "";
-                const isRaw = model.viewMode === "raw";
+                const isRaw = layout.showsRaw;
                 return h.button
                   .class("raw-fab", isRaw && "is-raw")
                   .attr("type", "button")
@@ -1373,6 +1435,54 @@ export const App = AppDef.make({
                       .children(icon(h, I.moon, 12), "Ink"),
                   ),
                 ),
+                layout.canSplit
+                  ? h.div.class("disp-row").children(
+                      h.span.class("disp-lbl").children("Split"),
+                      h.div.class("seg-ctrl is-tri").children(
+                        h.button
+                          .class("seg-opt", !layout.isSplitActive && "is-active")
+                          .attr("type", "button")
+                          .on("click", Msg.SetViewMode({ mode: model.lastSingleViewMode }))
+                          .children("Off"),
+                        h.button
+                          .class("seg-opt", layout.isSplitActive && model.splitRawSide === "leading" && "is-active")
+                          .attr("type", "button")
+                          .attr("title", "Raw .leaf on left, Reader on right")
+                          .on("click", Msg.SetSplitSide({ side: "leading" }))
+                          .children("Left"),
+                        h.button
+                          .class("seg-opt", layout.isSplitActive && model.splitRawSide === "trailing" && "is-active")
+                          .attr("type", "button")
+                          .attr("title", "Reader on left, Raw .leaf on right")
+                          .on("click", Msg.SetSplitSide({ side: "trailing" }))
+                          .children("Right"),
+                      ),
+                    )
+                  : null,
+                layout.isSplitActive
+                  ? h.div.class("disp-row").children(
+                      h.span.class("disp-lbl").children("Sync Raw"),
+                      h.button
+                        .class("space-switch", model.splitSyncedToReader && "is-on")
+                        .attr("type", "button")
+                        .attr("role", "switch")
+                        .attr("aria-checked", model.splitSyncedToReader ? "true" : "false")
+                        .attr("aria-label", "Sync Raw .leaf chapter with Reader")
+                        .on("click", Msg.ToggleSplitSync())
+                        .children(h.span.class("space-switch-knob")),
+                    )
+                  : null,
+                layout.isSplitActive &&
+                Math.abs(layout.clampedReaderRatio - DEFAULT_SPLIT_RATIO) > CENTER_SNAP_TOLERANCE
+                  ? h.div.class("disp-row").children(
+                      h.span.class("disp-lbl").children("Crease"),
+                      h.button
+                        .class("disp-sync-btn")
+                        .attr("type", "button")
+                        .on("click", Msg.ResetSplitRatio())
+                        .children("Reset 50/50"),
+                    )
+                  : null,
                 model.currentChapter === "PSA.51"
                   ? h.div.class("disp-row").children(
                       h.span.class("disp-lbl").children("Numbering"),
@@ -1563,10 +1673,10 @@ export const App = AppDef.make({
         ? h.div.class("file-drop-scrim").children(
             h.div.class("file-drop-card").children(
               h.div.class("file-drop-title").children(
-                model.viewMode === "raw" ? "Drop into study.leaf" : "Drop to read locally",
+                layout.showsRaw ? "Drop into study.leaf" : "Drop to read locally",
               ),
               h.div.class("file-drop-sub").children(
-                model.viewMode === "raw"
+                layout.showsRaw
                   ? "Rough notes (.txt, .md, Supernote .note, reMarkable .rmdoc) preview for Convert. Study exports (.leaf, Logos, YouVersion, Olive Tree, CSV, TSK) preview for Import."
                   : "Supports Logos (.html/.txt), Olive Tree (.csv), YouVersion, route.bible, Obsidian/Markdown, Supernote (.note), reMarkable (.rmdoc), CSV, TSK, and .leaf — zero accounts required.",
               ),
@@ -1574,6 +1684,33 @@ export const App = AppDef.make({
           )
         : null,
 
+      h.div
+        .class(
+          "split-stage",
+          layout.isSplitActive && "is-active",
+          layout.snappedToHardwareHinge && "is-hinge-snapped",
+        )
+        .attr("data-raw-side", model.splitRawSide)
+        .attr(
+          "style",
+          layout.isSplitActive
+            ? `--split-left: ${(layout.leftFraction * 100).toFixed(3)}%; --split-divider-w: ${layout.dividerWidthPx}px`
+            : undefined,
+        )
+        .children(
+          h.div
+            .class("reader-pane")
+            .on("scroll", () =>
+              layout.isSplitActive
+                ? checkScrollPosition(
+                    model.currentChapter,
+                    model.visibleChapters,
+                    model.pillHidden,
+                    model.openPanel !== "none",
+                  )
+                : undefined,
+            )
+            .children(
       h.main
         .class("book-main", model.arrivalSpotlightVerses.length > 0 && "has-arrival-spotlight")
         .on("click", () => {
@@ -2364,12 +2501,36 @@ export const App = AppDef.make({
               )
           : null,
       ),
+          ),
 
+          layout.isSplitActive
+            ? h.div
+                .class("split-divider")
+                .attr("role", "separator")
+                .attr("aria-orientation", "vertical")
+                .attr("aria-label", "Resize Reader and Raw .leaf panes")
+                .attr("aria-valuemin", "28")
+                .attr("aria-valuemax", "72")
+                .attr("aria-valuenow", String(Math.round(layout.clampedReaderRatio * 100)))
+                .attr("tabindex", "0")
+                .attr("data-reader-ratio", layout.clampedReaderRatio.toFixed(4))
+                .attr("title", "Drag to resize — double-click to reset 50/50")
+                .on("dblclick", Msg.ResetSplitRatio())
+                .on("keydown", ({ key }) => {
+                  const dir = model.splitRawSide === "trailing" ? 1 : -1;
+                  if (key === "ArrowLeft") return Msg.SetSplitRatio({ ratio: layout.clampedReaderRatio - 0.03 * dir });
+                  if (key === "ArrowRight") return Msg.SetSplitRatio({ ratio: layout.clampedReaderRatio + 0.03 * dir });
+                  if (key === "Home" || key === "Enter" || key === "0") return Msg.ResetSplitRatio();
+                  return undefined;
+                })
+                .children(h.span.class("split-divider-line").attr("aria-hidden", "true"))
+            : null,
 
       // =====================================================================
-      // LAYER 0B — FULL-PAGE RAW .LEAF MODE (alternates cleanly with Reader)
+      // LAYER 0B — RAW .LEAF WORKSPACE (full-page or side-by-side Split pane)
       // =====================================================================
-      renderRawWorkspace(h, model, tools, scriptState),
+      renderRawWorkspace(h, model, tools, scriptState, splitRawTopPill),
+        ),
 
       // =====================================================================
       // LAYER 1 — UNIFIED FOCUSED PASSAGE MODAL (Study + Side-by-Side Compare)

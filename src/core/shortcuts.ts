@@ -9,6 +9,7 @@ export type ShortcutId =
   | "graph"
   | "raw"
   | "raw_all"
+  | "split"
   | "script"
   | "display"
   | "shortcuts"
@@ -98,6 +99,14 @@ export const SHORTCUT_COMMANDS: readonly ShortcutCommandDef[] = [
     description: "Open full-page raw .leaf across the entire file (unscoped)",
     category: "Panels",
     defaultKey: "shift+r",
+  },
+  {
+    id: "split",
+    label: "Split view",
+    description: "Side-by-side Reader and Raw .leaf (unfolded Duo, tablet & desktop)",
+    category: "Panels",
+    defaultKey: "mod+\\",
+    whileTyping: true,
   },
   {
     id: "script",

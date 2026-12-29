@@ -53,6 +53,8 @@ import {
   clampDockPos,
   consumeRawEscape,
   currentNavOrigin,
+  DEFAULT_SPLIT_RATIO,
+  effectiveRawChapter,
   getActiveScrollTarget,
   getDerivedWorkspace,
   graphUrlForModel,
@@ -60,6 +62,7 @@ import {
   loadBooksForChapters,
   markProgrammaticScroll,
   MAX_STREAM_CHAPTERS,
+  type Model,
   Msg,
   needsCanonicalCursorPersist,
   OmniInputRef,
@@ -71,6 +74,7 @@ import {
   resetRawEscape,
   resolveArrivalSpotlightVerses,
   resolveLoadedChapterForRef,
+  resolveModelSplitLayout,
   RestoreScrollAnchor,
   sanitizeAuthorSlug,
   scheduleWarmSearchIndexes,
@@ -79,6 +83,7 @@ import {
   updateHumanHeaderActor,
   VerseRef,
 } from "./def";
+import { clampSplitRatio, supportsSplit } from "./split-layout";
 import { openEngraverStep } from "./engraver-modal";
 import { resetPillScrollState } from "./gestures";
 
@@ -113,12 +118,21 @@ function enterReaderFromRaw($: AppUpdate) {
   pendingReaderChapterScroll = null;
   const savedCanonicalCursor = snapshotCanonicalCursor($.model);
   const wasCanonicalAll =
-    $.model.viewMode === "raw" &&
+    ($.model.viewMode === "raw" || $.model.viewMode === "split") &&
     $.model.scriptScope === "all" &&
     $.model.orderMode === "canonical" &&
     resolveRawEditTarget($.model) !== null;
+  const nextModel = {
+    ...$.model,
+    viewMode: "reader" as const,
+    lastSingleViewMode: "reader" as const,
+    splitCompactPane: "reader" as const,
+    rawCanonicalCursor: savedCanonicalCursor,
+  };
   const step = $.evolve({
     viewMode: "reader" as const,
+    lastSingleViewMode: "reader" as const,
+    splitCompactPane: "reader" as const,
     rawCanonicalCursor: savedCanonicalCursor,
     pillHidden: false,
     findOpen: false,
@@ -135,8 +149,8 @@ function enterReaderFromRaw($: AppUpdate) {
     editorCompleteIndex: 0,
   });
   const cmds: AppCmd[] = [];
-  if (wasCanonicalAll && needsCanonicalCursorPersist(savedCanonicalCursor)) {
-    cmds.push(persistCmd({ ...$.model, rawCanonicalCursor: savedCanonicalCursor }));
+  if ($.model.viewMode === "split" || (wasCanonicalAll && needsCanonicalCursorPersist(savedCanonicalCursor))) {
+    cmds.push(persistCmd(nextModel));
   }
   if (pendingChap && $.model.visibleChapters.includes(pendingChap)) {
     markProgrammaticScroll();
@@ -145,7 +159,134 @@ function enterReaderFromRaw($: AppUpdate) {
   return cmds.length > 0 ? step.run(...cmds) : step;
 }
 
-export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "StepChapter" | "JumpToRef" | "ClearArrivalSpotlight" | "NavBack" | "NavForward" | "ReaderActivated" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+function enterRawOrSplit(
+  $: AppUpdate,
+  targetMode: "raw" | "split",
+  opts: { readonly scope?: Model["scriptScope"]; readonly chapter?: string; readonly side?: Model["splitRawSide"] } = {},
+) {
+  resetRawEscape();
+  const targetChapter = opts.chapter ?? $.model.currentChapter;
+  const chapterChanged = targetChapter !== $.model.currentChapter;
+  const editTarget = resolveRawEditTarget($.model);
+  const isEditableRaw = editTarget !== null;
+  let nextTargetSource = editTarget?.source ?? $.model.source;
+  const cmds: AppCmd[] = [];
+  if (!getStudyTools()) {
+    cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+  }
+  if (editTarget && $.model.viewMode === "reader") {
+    const parsedRaw = parseDocument(editTarget.source);
+    const canAutoOrder = parsedRaw.diagnostics.length === 0 && !hasEmptyRefBlock(editTarget.source);
+    if (canAutoOrder) {
+      if (isWasmReady()) {
+        try {
+          nextTargetSource = orderDocument(editTarget.source, $.model.orderMode);
+        } catch {
+          // Keep existing source if ordering fails
+        }
+      } else {
+        cmds.push(
+          OrderWithWasm.make({
+            source: editTarget.source,
+            mode: $.model.orderMode,
+            openScript: false,
+          }).pipe(Command.map((res) => Msg.OrderedSource(res))),
+        );
+      }
+    }
+  }
+  const nextScope = opts.scope ?? $.model.scriptScope;
+  const rawChap =
+    targetMode === "split" && !$.model.splitSyncedToReader && $.model.splitRawChapter
+      ? $.model.splitRawChapter
+      : targetChapter;
+  const scopeChanged = nextScope !== $.model.scriptScope || chapterChanged;
+  const viewQuery = nextScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+  const effectiveScope = nextScope === "view" && !viewQuery ? ("all" as const) : nextScope;
+  const savedCanonicalCursor = snapshotCanonicalCursor($.model);
+  const wasCanonicalAll =
+    ($.model.viewMode === "raw" || $.model.viewMode === "split") &&
+    $.model.scriptScope === "all" &&
+    $.model.orderMode === "canonical" &&
+    isEditableRaw;
+  const activeTextLength =
+    !isEditableRaw
+      ? 0
+      : effectiveScope === "all"
+        ? nextTargetSource.length
+        : $.model.orderMode === "recent"
+          ? extractScopedScript(nextTargetSource, effectiveScope, rawChap, viewQuery, $.model.translation).text.length
+          : 0;
+  const landing = resolveRawLanding({
+    isEditableRaw,
+    scope: effectiveScope,
+    orderMode: $.model.orderMode,
+    activeTextLength,
+    savedCanonicalCursor,
+    focus: targetMode === "raw",
+  });
+  if (isEditableRaw && landing.scrollCmd) {
+    cmds.push(landing.scrollCmd);
+  }
+  const targetChanged = Boolean(editTarget && nextTargetSource !== editTarget.source);
+  const targetPatch =
+    editTarget && targetChanged
+      ? patchForTargetSource($.model, editTarget, nextTargetSource)
+      : {};
+  const nextSide = opts.side ?? $.model.splitRawSide;
+  const prevSingle: "reader" | "raw" =
+    $.model.viewMode === "reader" || $.model.viewMode === "raw"
+      ? $.model.viewMode
+      : $.model.lastSingleViewMode;
+  const nextModel = {
+    ...$.model,
+    ...targetPatch,
+    currentChapter: targetChapter,
+    viewMode: targetMode,
+    lastSingleViewMode: targetMode === "raw" ? ("raw" as const) : prevSingle,
+    splitRawSide: nextSide,
+    rawCanonicalCursor: savedCanonicalCursor,
+  };
+  if (
+    targetMode === "split" ||
+    $.model.viewMode === "split" ||
+    (wasCanonicalAll && effectiveScope !== "all" && needsCanonicalCursorPersist(savedCanonicalCursor))
+  ) {
+    cmds.push(persistCmd(nextModel));
+  }
+  const step = $.evolve({
+    ...targetPatch,
+    currentChapter: targetChapter,
+    viewMode: targetMode,
+    lastSingleViewMode: targetMode === "raw" ? ("raw" as const) : prevSingle,
+    splitCompactPane: targetMode === "raw" ? ("raw" as const) : prevSingle,
+    splitRawSide: nextSide,
+    scriptScope: effectiveScope,
+    rawCanonicalCursor: savedCanonicalCursor,
+    pillHidden: false,
+    arrivalSpotlightVerses: targetMode === "raw" ? [] : $.model.arrivalSpotlightVerses,
+    chapterEditorDraft: targetChanged || scopeChanged ? null : $.model.chapterEditorDraft,
+    editorCursor: landing.cursor,
+    rawWindowStart: 0,
+    openPanel: "none",
+    newSpaceOpen: false,
+    newSpaceDraft: "",
+    pendingDeleteSpaceId: null,
+    chapterPickerBook: null,
+    selAnchor: targetMode === "raw" ? null : $.model.selAnchor,
+    selFocus: targetMode === "raw" ? null : $.model.selFocus,
+    isDragging: false,
+    recordingShortcutId: null,
+    editorCompleteOpen: false,
+    editorCompleteManual: false,
+    editorCompleteIndex: 0,
+    editorCursors: [],
+    multiBatchNotice: null,
+  });
+  return cmds.length > 0 ? step.run(...cmds) : step;
+}
+
+export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "ToggleSplit" | "SetSplitSide" | "FlipSplitSide" | "SetSplitRatio" | "ResetSplitRatio" | "ToggleSplitSync" | "SelectRawChapter" | "StepRawChapter" | "ViewportResized" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "StepChapter" | "JumpToRef" | "ClearArrivalSpotlight" | "NavBack" | "NavForward" | "ReaderActivated" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
@@ -221,108 +362,140 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   },
   SetViewMode: ($, { mode, scope, chapter }) => {
     resetRawEscape();
-    if (mode === "raw") {
-      const targetChapter = chapter ?? $.model.currentChapter;
-      const chapterChanged = targetChapter !== $.model.currentChapter;
-      const editTarget = resolveRawEditTarget($.model);
-      const isEditableRaw = editTarget !== null;
-      let nextTargetSource = editTarget?.source ?? $.model.source;
-      const cmds: AppCmd[] = [];
-      if (!getStudyTools()) {
-        cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+    if (mode === "raw" || mode === "split") {
+      // On folded/compact screens, tapping the Raw FAB while split is armed flips the compact pane
+      // rather than losing the armed split preference (1:1 parity with iOS FloatingDockView).
+      if (
+        mode === "raw" &&
+        $.model.viewMode === "split" &&
+        !supportsSplit($.model.viewportWidth)
+      ) {
+        return $.evolve({
+          splitCompactPane: "raw" as const,
+          openPanel: "none",
+        });
       }
-      if (editTarget) {
-        const parsedRaw = parseDocument(editTarget.source);
-        const canAutoOrder = parsedRaw.diagnostics.length === 0 && !hasEmptyRefBlock(editTarget.source);
-        if (canAutoOrder) {
-          if (isWasmReady()) {
-            try {
-              nextTargetSource = orderDocument(editTarget.source, $.model.orderMode);
-            } catch {
-              // Keep existing source if ordering fails
-            }
-          } else {
-            cmds.push(
-              OrderWithWasm.make({
-                source: editTarget.source,
-                mode: $.model.orderMode,
-                openScript: false,
-              }).pipe(Command.map((res) => Msg.OrderedSource(res))),
-            );
-          }
-        }
-      }
-      const nextScope = scope ?? $.model.scriptScope;
-      const scopeChanged = nextScope !== $.model.scriptScope || chapterChanged;
-      const viewQuery = nextScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
-      const effectiveScope = nextScope === "view" && !viewQuery ? ("all" as const) : nextScope;
-      const savedCanonicalCursor = snapshotCanonicalCursor($.model);
-      const wasCanonicalAll =
-        $.model.viewMode === "raw" &&
-        $.model.scriptScope === "all" &&
-        $.model.orderMode === "canonical" &&
-        isEditableRaw;
-      const activeTextLength =
-        !isEditableRaw
-          ? 0
-          : effectiveScope === "all"
-            ? nextTargetSource.length
-            : $.model.orderMode === "recent"
-              ? extractScopedScript(nextTargetSource, effectiveScope, targetChapter, viewQuery, $.model.translation).text.length
-              : 0;
-      const landing = resolveRawLanding({
-        isEditableRaw,
-        scope: effectiveScope,
-        orderMode: $.model.orderMode,
-        activeTextLength,
-        savedCanonicalCursor,
-        focus: true,
-      });
-      if (isEditableRaw && landing.scrollCmd) {
-        cmds.push(landing.scrollCmd);
-      }
-      const targetChanged = Boolean(editTarget && nextTargetSource !== editTarget.source);
-      const targetPatch =
-        editTarget && targetChanged
-          ? patchForTargetSource($.model, editTarget, nextTargetSource)
-          : {};
-      if (wasCanonicalAll && effectiveScope !== "all" && needsCanonicalCursorPersist(savedCanonicalCursor)) {
-        cmds.push(persistCmd({ ...$.model, ...targetPatch, rawCanonicalCursor: savedCanonicalCursor }));
-      }
-      const step = $.evolve({
-        ...targetPatch,
-        currentChapter: targetChapter,
-        viewMode: "raw",
-        scriptScope: effectiveScope,
-        rawCanonicalCursor: savedCanonicalCursor,
-        pillHidden: false,
-        arrivalSpotlightVerses: [],
-        chapterEditorDraft: targetChanged || scopeChanged ? null : $.model.chapterEditorDraft,
-        editorCursor: landing.cursor,
-        rawWindowStart: 0,
+      return enterRawOrSplit($, mode, { scope, chapter });
+    }
+    if ($.model.viewMode === "split" && !supportsSplit($.model.viewportWidth) && $.model.splitCompactPane === "raw") {
+      return $.evolve({
+        splitCompactPane: "reader" as const,
         openPanel: "none",
-        newSpaceOpen: false,
-        newSpaceDraft: "",
-        pendingDeleteSpaceId: null,
-        chapterPickerBook: null,
-        selAnchor: null,
-        selFocus: null,
-        isDragging: false,
-        recordingShortcutId: null,
-        editorCompleteOpen: false,
-        editorCompleteManual: false,
-        editorCompleteIndex: 0,
-        editorCursors: [],
-        multiBatchNotice: null,
+        editorFocused: false,
       });
-      return cmds.length > 0 ? step.run(...cmds) : step;
     }
     return enterReaderFromRaw($);
   },
+  ToggleSplit: ($) => {
+    if ($.model.viewMode === "split") {
+      return $.model.lastSingleViewMode === "raw"
+        ? enterRawOrSplit($, "raw")
+        : enterReaderFromRaw($);
+    }
+    return enterRawOrSplit($, "split");
+  },
+  SetSplitSide: ($, { side }) => {
+    if ($.model.viewMode === "split" && $.model.splitRawSide === side) {
+      return $.model;
+    }
+    if ($.model.viewMode === "split") {
+      const next = { ...$.model, splitRawSide: side };
+      return $.evolve({ splitRawSide: side }).run(persistCmd(next));
+    }
+    return enterRawOrSplit($, "split", { side });
+  },
+  FlipSplitSide: ($) => {
+    const nextSide = $.model.splitRawSide === "leading" ? ("trailing" as const) : ("leading" as const);
+    if ($.model.viewMode === "split") {
+      const next = { ...$.model, splitRawSide: nextSide };
+      return $.evolve({ splitRawSide: nextSide }).run(persistCmd(next));
+    }
+    return enterRawOrSplit($, "split", { side: nextSide });
+  },
+  SetSplitRatio: ($, { ratio }) => {
+    const clamped = clampSplitRatio(ratio, $.model.viewportWidth);
+    if (Math.abs(clamped - $.model.splitRatio) < 0.0005) return $.model;
+    const next = { ...$.model, splitRatio: clamped };
+    return $.evolve({ splitRatio: clamped }).run(persistCmd(next));
+  },
+  ResetSplitRatio: ($) => {
+    if (Math.abs($.model.splitRatio - DEFAULT_SPLIT_RATIO) < 0.0005) return $.model;
+    const next = { ...$.model, splitRatio: DEFAULT_SPLIT_RATIO };
+    return $.evolve({ splitRatio: DEFAULT_SPLIT_RATIO }).run(persistCmd(next));
+  },
+  ToggleSplitSync: ($) => {
+    const nextSynced = !$.model.splitSyncedToReader;
+    const nextRawChapter = nextSynced
+      ? null
+      : ($.model.splitRawChapter && $.model.splitRawChapter.length > 0
+          ? $.model.splitRawChapter
+          : $.model.currentChapter);
+    const next = {
+      ...$.model,
+      splitSyncedToReader: nextSynced,
+      splitRawChapter: nextRawChapter,
+    };
+    return $.evolve({
+      splitSyncedToReader: nextSynced,
+      splitRawChapter: nextRawChapter,
+      chapterEditorDraft: null,
+    }).run(persistCmd(next));
+  },
+  SelectRawChapter: ($, { chapter }) => {
+    if (!chapter) return $.model;
+    const next = {
+      ...$.model,
+      splitRawChapter: chapter,
+      splitSyncedToReader: false,
+    };
+    return $.evolve({
+      splitRawChapter: chapter,
+      splitSyncedToReader: false,
+      chapterEditorDraft: null,
+      rawWindowStart: 0,
+    }).run(persistCmd(next));
+  },
+  StepRawChapter: ($, { delta }) => {
+    const cur = effectiveRawChapter($.model);
+    const target =
+      delta < 0 ? prevLoadedChapter(cur) : delta > 0 ? nextLoadedChapter(cur) : null;
+    if (!target) return $.model;
+    const next = {
+      ...$.model,
+      splitRawChapter: target,
+      splitSyncedToReader: false,
+    };
+    return $.evolve({
+      splitRawChapter: target,
+      splitSyncedToReader: false,
+      chapterEditorDraft: null,
+      rawWindowStart: 0,
+    }).run(persistCmd(next));
+  },
+  ViewportResized: ($, { width }) => {
+    const safeW = Number.isFinite(width) && width > 0 ? Math.round(width) : $.model.viewportWidth;
+    if (safeW === $.model.viewportWidth) return $.model;
+    return $.evolve({ viewportWidth: safeW });
+  },
   RawEscape: ($, { nowMs }) => {
-    if ($.model.viewMode !== "raw") {
+    const layout = resolveModelSplitLayout($.model);
+    if (!layout.showsRaw) {
       resetRawEscape();
       return $.evolve(clearSelectionPatch);
+    }
+    if (layout.isSplitActive) {
+      // In side-by-side split view, Escape blurs the Raw editor & clears selections without closing Split.
+      resetRawEscape();
+      const step = $.evolve({
+        ...clearSelectionPatch,
+        editorFocused: false,
+        editorCompleteOpen: false,
+        editorCompleteManual: false,
+        editorCompleteIndex: 0,
+      });
+      return $.model.editorFocused
+        ? step.run(HtmlCommand.blur(ScriptEditorRef, () => Msg.Noop()))
+        : step;
     }
     if (consumeRawEscape(nowMs)) {
       const step = enterReaderFromRaw($);
@@ -403,26 +576,29 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       ? pushNavBackStack($.model.navBackStack, currentNavOrigin($.model), chapter, null)
       : [...$.model.navBackStack];
     const next = { ...$.model, currentChapter: chapter, omniHistory: nextHistory };
-    if ($.model.viewMode === "reader") {
+    const showsReader = resolveModelSplitLayout($.model).showsReader;
+    if (showsReader) {
       markProgrammaticScroll();
       pendingReaderChapterScroll = null;
     } else {
       pendingReaderChapterScroll = chapter;
     }
     const cmds: AppCmd[] = [
-      ...($.model.viewMode === "reader" ? [scrollToChapterCmd(chapter, stream, slideDir)] : []),
+      ...(showsReader ? [scrollToChapterCmd(chapter, stream, slideDir)] : []),
       persistCmd(next),
       ...loadBooksForChapters(stream, $.model.translation),
     ];
+    const shouldClearDraft =
+      $.model.currentChapter !== chapter && ($.model.viewMode !== "split" || $.model.splitSyncedToReader);
     return $.evolve({
       visibleChapters: stream,
       currentChapter: chapter,
       streamAnchorChapter: chapter,
       pillHidden: false,
-      pendingScrollRef: $.model.viewMode === "reader" && !isChapterHydrated(chapter) ? chapter : null,
+      pendingScrollRef: showsReader && !isChapterHydrated(chapter) ? chapter : null,
       arrivalSpotlightVerses: [],
       rawWindowStart: 0,
-      chapterEditorDraft: $.model.currentChapter === chapter ? $.model.chapterEditorDraft : null,
+      chapterEditorDraft: shouldClearDraft ? null : $.model.chapterEditorDraft,
       omniHistory: nextHistory,
       navBackStack: nextBackStack,
       ...(shouldRecord ? { navForwardStack: [] } : {}),
@@ -444,7 +620,8 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     if (!target) return $.model;
     resetPillScrollState(true);
     const stream = initialStreamFor(target);
-    if ($.model.viewMode === "reader") {
+    const showsReader = resolveModelSplitLayout($.model).showsReader;
+    if (showsReader) {
       markProgrammaticScroll();
       pendingReaderChapterScroll = null;
     } else {
@@ -453,19 +630,20 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const next = { ...$.model, currentChapter: target };
     const slideDir: -1 | 1 = delta < 0 ? -1 : 1;
     const cmds: AppCmd[] = [
-      ...($.model.viewMode === "reader" ? [scrollToChapterCmd(target, stream, slideDir)] : []),
+      ...(showsReader ? [scrollToChapterCmd(target, stream, slideDir)] : []),
       persistCmd(next),
       ...loadBooksForChapters(stream, $.model.translation),
     ];
+    const shouldClearDraft = $.model.viewMode !== "split" || $.model.splitSyncedToReader;
     return $.evolve({
       visibleChapters: stream,
       currentChapter: target,
       streamAnchorChapter: target,
       pillHidden: false,
-      pendingScrollRef: $.model.viewMode === "reader" && !isChapterHydrated(target) ? target : null,
+      pendingScrollRef: showsReader && !isChapterHydrated(target) ? target : null,
       arrivalSpotlightVerses: [],
       rawWindowStart: 0,
-      chapterEditorDraft: null,
+      chapterEditorDraft: shouldClearDraft ? null : $.model.chapterEditorDraft,
       openPanel: "none",
       chapterPickerBook: null,
       selAnchor: null,
@@ -520,7 +698,8 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       navBackStack: nextBack,
       navForwardStack: nextFwd,
       openPanel: "none",
-      viewMode: "reader",
+      viewMode: $.model.viewMode === "split" ? "split" : "reader",
+      splitCompactPane: "reader",
       chapterPickerBook: null,
       selAnchor: null,
       selFocus: null,
@@ -563,7 +742,8 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       navBackStack: nextBack,
       navForwardStack: nextFwd,
       openPanel: "none",
-      viewMode: "reader",
+      viewMode: $.model.viewMode === "split" ? "split" : "reader",
+      splitCompactPane: "reader",
       chapterPickerBook: null,
       selAnchor: null,
       selFocus: null,
@@ -577,7 +757,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   ReaderActivated: ($) => {
     resetPillScrollState(true);
     const step = $.evolve({ pillHidden: false });
-    if ($.model.viewMode === "reader") {
+    if (resolveModelSplitLayout($.model).showsReader) {
       markProgrammaticScroll();
       return step.run(scrollToChapterCmd($.model.currentChapter, $.model.visibleChapters));
     }
@@ -597,7 +777,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     }
     const curIdx = nextVisible.indexOf($.model.currentChapter);
     if (nextVisible.length > MAX_STREAM_CHAPTERS && curIdx >= 3) {
-      const activeTarget = $.model.viewMode === "reader" ? getActiveScrollTarget() : null;
+      const activeTarget = resolveModelSplitLayout($.model).showsReader ? getActiveScrollTarget() : null;
     if (activeTarget && $.model.visibleChapters.includes(activeTarget.chapter)) {
       markProgrammaticScroll();
       return $.evolve({ dataRev: $.model.dataRev + 1 }).run(
@@ -679,9 +859,13 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     if (!visibleChanged && $.model.currentChapter === chapter && $.model.pillHidden === pillHidden) {
       return $.model;
     }
+    const chapterChanged = $.model.currentChapter !== chapter;
     const step = $.evolve({
       currentChapter: chapter,
       pillHidden,
+      ...(chapterChanged && $.model.viewMode === "split" && $.model.splitSyncedToReader
+        ? { chapterEditorDraft: null }
+        : {}),
       ...(visibleChanged ? { visibleChapters: nextVisible } : {}),
     });
     return cmds.length > 0 ? step.run(...cmds) : step;

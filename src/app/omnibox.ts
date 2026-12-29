@@ -88,6 +88,7 @@ import {
   smartCaretAfterInsert,
   suggestSavedViewName,
   SWATCHES,
+  type ViewMode,
   withActiveActor,
 } from "./def";
 import { extractScopedScript, patchForTargetSource, resolveGuiWriteTarget, snapshotCanonicalCursor } from "./script-scope";
@@ -301,6 +302,8 @@ function getCachedOmniEntries(model: Model): OmniEntriesResult {
     lastVis,
     model.theme,
     model.viewMode,
+    model.splitRawSide,
+    model.splitSyncedToReader ? "1" : "0",
     model.layout,
     model.marginNotes,
     model.font,
@@ -393,6 +396,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
   const nextTr: Translation = model.translation === "BSB" ? "KJV" : "BSB";
   const trKey = formatShortcutCombo(resolveShortcutCombo("translation", model.keybindings));
   const rawKey = formatShortcutCombo(resolveShortcutCombo("raw", model.keybindings));
+  const splitKey = formatShortcutCombo(resolveShortcutCombo("split", model.keybindings));
   const scriptKey = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
   const shortcutsKey = formatShortcutCombo(resolveShortcutCombo("shortcuts", model.keybindings));
   const themeKey = formatShortcutCombo(resolveShortcutCombo("theme", model.keybindings));
@@ -430,6 +434,45 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         ? "Return to rendered Scripture reading"
         : "Full-page plain-text .leaf editor",
     action: Msg.SetViewMode({ mode: model.viewMode === "raw" ? "reader" : "raw" }),
+  };
+  const toggleSplitEntry: OmniEntry = {
+    id: "a:split",
+    kind: "action",
+    badge: "",
+    icon: "splitHorizontal",
+    ctaLabel: model.viewMode === "split" ? "Single" : "Split",
+    section: "View",
+    shortcut: splitKey || undefined,
+    title: model.viewMode === "split" ? "Exit split view" : "Side-by-side split view",
+    subtitle:
+      model.viewMode === "split"
+        ? "Return to single-pane reading"
+        : "Read Scripture and edit Raw .leaf across one crease",
+    action: Msg.ToggleSplit(),
+  };
+  const flipSplitEntry: OmniEntry = {
+    id: "a:split-flip",
+    kind: "action",
+    badge: "",
+    icon: "arrowsLeftRight",
+    ctaLabel: "Swap",
+    section: "View",
+    title: model.splitRawSide === "trailing" ? "Move Raw .leaf to left" : "Move Raw .leaf to right",
+    subtitle: "Flip Reader and Raw .leaf sides in split view",
+    action: Msg.FlipSplitSide(),
+  };
+  const syncSplitEntry: OmniEntry = {
+    id: "a:split-sync",
+    kind: "action",
+    badge: "",
+    icon: model.splitSyncedToReader ? "linkBreak" : "link",
+    ctaLabel: model.splitSyncedToReader ? "Unsync" : "Sync",
+    section: "View",
+    title: model.splitSyncedToReader ? "Browse Raw .leaf chapter independently" : "Sync Raw .leaf with Reader chapter",
+    subtitle: model.splitSyncedToReader
+      ? "Unlock Raw .leaf to inspect another chapter beside Scripture"
+      : "Follow the active Scripture chapter in Raw .leaf",
+    action: Msg.ToggleSplitSync(),
   };
   const openScriptEntry: OmniEntry = {
     id: "a:script",
@@ -859,6 +902,25 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       },
 
       // 3. View
+      {
+        match: ["split", "dual", "duo", "side", "pane", "crease", "view"],
+        directMatch: ["split", "duo", "dual pane"],
+        entry: toggleSplitEntry,
+      },
+      ...(model.viewMode === "split"
+        ? [
+            {
+              match: ["swap", "flip", "left", "right", "split", "side", "view"],
+              directMatch: ["swap panes", "flip split"],
+              entry: flipSplitEntry,
+            },
+            {
+              match: ["sync", "unsync", "independent", "lock", "unlock", "split", "view"],
+              directMatch: ["sync raw", "unsync raw"],
+              entry: syncSplitEntry,
+            },
+          ]
+        : []),
       {
         match: ["raw", "reader", "leaf", "source", "plain", "text", "view"],
         directMatch: ["raw", ".leaf"],
@@ -3070,7 +3132,8 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
         savedViews: nextViews,
         activeViewId: savedId,
         scriptScope: "view" as const,
-        viewMode: "raw" as const,
+        viewMode: ($.model.viewMode === "split" ? "split" : "raw") as ViewMode,
+        splitCompactPane: "raw" as const,
         openPanel: "none" as const,
         pillHidden: false,
         chapterEditorDraft: null,
@@ -3121,7 +3184,8 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
     const slice = extractScopedScript($.model.source, "view", $.model.currentChapter, view.query, $.model.translation);
     const jumpBottom = $.model.orderMode === "recent";
     return $.evolve({
-      viewMode: "raw" as const,
+      viewMode: ($.model.viewMode === "split" ? "split" : "raw") as ViewMode,
+      splitCompactPane: "raw" as const,
       scriptScope: "view" as const,
       activeViewId: view.id,
       openPanel: "none" as const,

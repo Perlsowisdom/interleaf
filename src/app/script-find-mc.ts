@@ -44,6 +44,7 @@ import {
   type AppHandlerMap,
   type AppUpdate,
   buildJumpToRefTransition,
+  effectiveRawChapter,
   FindInputRef,
   I,
   icon,
@@ -81,7 +82,7 @@ function historyScopeKey(m: Model): string {
   const targetId = resolveRawEditTarget(m)?.id ?? "__primary__";
   if (m.scriptScope === "all") return `${targetId}:all`;
   const viewQuery = m.scriptScope === "view" ? (activeSavedView(m)?.query ?? null) : null;
-  return `${targetId}:${scopeDraftKey(m.scriptScope, m.currentChapter, viewQuery)}`;
+  return `${targetId}:${scopeDraftKey(m.scriptScope, effectiveRawChapter(m), viewQuery)}`;
 }
 
 export function recordRawHistory(
@@ -239,8 +240,9 @@ function commitMultiCursorTextEdit(
   const activeCursors = normalized.length > 1 ? [...normalized] : [];
   const primary = normalized[normalized.length - 1] ?? { anchor: 0, head: 0 };
   const isScoped = $.model.scriptScope !== "all";
+  const rawChapter = effectiveRawChapter($.model);
   const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
-  const key = `${editTarget.id}:${scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery)}`;
+  const key = `${editTarget.id}:${scopeDraftKey($.model.scriptScope, rawChapter, viewQuery)}`;
   const existingBase =
     isScoped &&
     $.model.chapterEditorDraft &&
@@ -248,10 +250,10 @@ function commitMultiCursorTextEdit(
     $.model.chapterEditorDraft.sourceSnapshot === editTarget.source
       ? $.model.chapterEditorDraft.baseSource
       : isScoped
-        ? spliceScopedScript(editTarget.source, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation)
+        ? spliceScopedScript(editTarget.source, $.model.scriptScope, rawChapter, "", viewQuery, $.model.translation)
         : "";
   const nextSource = isScoped
-    ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, nextActiveText, viewQuery, $.model.translation)
+    ? spliceScopedScript(existingBase, $.model.scriptScope, rawChapter, nextActiveText, viewQuery, $.model.translation)
     : nextActiveText;
   if (!opts.skipHistory) {
     recordRawHistory($.model, prevActiveText, prevCursors, nextSource, nextActiveText, normalized, "discrete");
@@ -302,7 +304,7 @@ function shouldAutoOpenBlankSlotComplete(m: Model, text: string, cursor: number)
     cursor: c,
     manual: false,
     scope: intelliSenseScope(m.scriptScope),
-    currentChapter: m.currentChapter,
+    currentChapter: effectiveRawChapter(m),
     todayIso: todayIsoDate(),
     activeActor: activeHumanActor(m),
   });
@@ -975,12 +977,13 @@ function restoreEditorHistorySnapshot(
         : getActiveEditorText({ ...$.model, ...targetPatch, chapterEditorDraft: null });
   const normalized = normalizeCursors(nextActiveText.length, targetCursors);
   const primary = normalized[normalized.length - 1] ?? { anchor: 0, head: 0 };
+  const rawChapter = effectiveRawChapter($.model);
   const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
   const draft =
     isScoped && sameScope
       ? {
-          chapter: `${editTarget.id}:${scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery)}`,
-          baseSource: spliceScopedScript(targetSource, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation),
+          chapter: `${editTarget.id}:${scopeDraftKey($.model.scriptScope, rawChapter, viewQuery)}`,
+          baseSource: spliceScopedScript(targetSource, $.model.scriptScope, rawChapter, "", viewQuery, $.model.translation),
           sourceSnapshot: targetSource,
           text: targetActiveText,
         }

@@ -30,7 +30,13 @@ import {
   isWasmSearchPackLoaded,
 } from "../core/wasm-bridge";
 import { orderDocument } from "../core/workspace";
-import { demoStudyProvider, isSearchPackLoaded, VERSE_BY_REF } from "../demo-provider";
+import {
+  demoStudyProvider,
+  isSearchPackLoaded,
+  nextLoadedChapter,
+  prevLoadedChapter,
+  VERSE_BY_REF,
+} from "../demo-provider";
 import {
   batchApplyLinesInSource,
   deleteLinesFromSource,
@@ -57,6 +63,7 @@ import {
   chaptersForPendingConvert,
   ConvertDraftInputRef,
   type DerivedWorkspace,
+  effectiveRawChapter,
   extractXrefTargetRef,
   getCachedScriptTokens,
   getDerivedWorkspace,
@@ -79,6 +86,7 @@ import {
   renderIntelliSensePopover,
   renderTextWithAtRefs,
   resetRawEscape,
+  resolveModelSplitLayout,
   ScriptEditorRef,
   type ScriptScope,
 } from "./def";
@@ -286,8 +294,9 @@ function computeCanStampToday(
 
 function scopedViewDisplayLabel(model: Model): string | null {
   if (model.scriptScope === "all") return null;
-  if (model.scriptScope === "chapter") return humanRefLabel(model.currentChapter);
-  if (model.scriptScope === "book") return currentBookName(model.currentChapter);
+  const rawChapter = effectiveRawChapter(model);
+  if (model.scriptScope === "chapter") return humanRefLabel(rawChapter);
+  if (model.scriptScope === "book") return currentBookName(rawChapter);
   return activeSavedView(model)?.name || "current view";
 }
 
@@ -299,15 +308,16 @@ function resolveScopedSpliceBase(
   const editTarget = resolveRawEditTarget(model);
   const fullSource = editTarget?.source ?? model.source;
   const targetId = editTarget?.id ?? "__primary__";
+  const rawChapter = effectiveRawChapter(model);
   const extracted = extractScopedScript(
     fullSource,
     model.scriptScope,
-    model.currentChapter,
+    rawChapter,
     viewQuery,
     model.translation,
   ).text;
   if (activeText !== extracted) {
-    const key = `${targetId}:${scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery)}`;
+    const key = `${targetId}:${scopeDraftKey(model.scriptScope, rawChapter, viewQuery)}`;
     if (
       model.chapterEditorDraft &&
       model.chapterEditorDraft.chapter === key &&
@@ -327,8 +337,9 @@ function runFormatSource($: AppUpdate) {
     }).run(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
   }
   const nextOpenPanel = $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel;
-  const isScoped = $.model.viewMode === "raw" && $.model.scriptScope !== "all";
+  const isScoped = resolveModelSplitLayout($.model).showsRaw && $.model.scriptScope !== "all";
   const scopeLabel = isScoped ? scopedViewDisplayLabel($.model) : null;
+  const rawChapter = effectiveRawChapter($.model);
   if (isScoped) {
     const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
     const activeText = getActiveEditorText($.model);
@@ -339,7 +350,7 @@ function runFormatSource($: AppUpdate) {
         ? spliceScopedScript(
             spliceBase,
             $.model.scriptScope,
-            $.model.currentChapter,
+            rawChapter,
             res.text,
             viewQuery,
             $.model.translation,
@@ -353,7 +364,7 @@ function runFormatSource($: AppUpdate) {
           mode: $.model.orderMode,
           sliceText: activeText,
           scope: $.model.scriptScope,
-          currentChapter: $.model.currentChapter,
+          currentChapter: rawChapter,
           viewQuery,
           translation: $.model.translation,
           spliceBase,
@@ -385,7 +396,7 @@ function runConvertDraftBlocks($: AppUpdate, targetLine?: number) {
       rawFormatNotice: "Read-only view — focus My notes or a single custom space to convert drafts",
     }).run(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
   }
-  const wantsScoped = targetLine === undefined && $.model.viewMode === "raw" && $.model.scriptScope !== "all";
+  const wantsScoped = targetLine === undefined && resolveModelSplitLayout($.model).showsRaw && $.model.scriptScope !== "all";
   let snap = editTarget.source;
   let scopedTarget: PendingConvertScope | null = null;
   if (wantsScoped) {
@@ -398,7 +409,7 @@ function runConvertDraftBlocks($: AppUpdate, targetLine?: number) {
       const spliceBase = resolveScopedSpliceBase($.model, snap, viewQuery);
       scopedTarget = {
         scope,
-        currentChapter: $.model.currentChapter,
+        currentChapter: effectiveRawChapter($.model),
         viewQuery,
         translation: $.model.translation,
         headerSource: editTarget.source,
@@ -947,7 +958,7 @@ function applyFormattedSource(
   const activeText =
     $.model.scriptScope === "all"
       ? nextSource
-      : extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation).text;
+      : extractScopedScript(nextSource, $.model.scriptScope, effectiveRawChapter($.model), viewQuery, $.model.translation).text;
   const nextCur = mapCursorAcrossFormat(prevActive, prevCursor, activeText);
   recordRawHistory(
     $.model,
@@ -1055,7 +1066,7 @@ function applyConvertedDraftBlocks(
   const activeText =
     $.model.scriptScope === "all"
       ? res.source
-      : extractScopedScript(res.source, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation).text;
+      : extractScopedScript(res.source, $.model.scriptScope, effectiveRawChapter($.model), viewQuery, $.model.translation).text;
   const nextCur = mapCursorAcrossFormat(prevActive, prevCursor, activeText);
   recordRawHistory(
     $.model,
@@ -1105,15 +1116,16 @@ function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal
   const savedCanonicalCursor = snapshotCanonicalCursor($.model);
   const prevActive = getActiveEditorText($.model);
   const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+  const rawChapter = effectiveRawChapter($.model);
   const shouldExpandAll =
     $.model.scriptScope !== "all" &&
     $.model.scriptScope !== "view" &&
-    countRefBlocks(extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation).text) < 2;
+    countRefBlocks(extractScopedScript(nextSource, $.model.scriptScope, rawChapter, viewQuery, $.model.translation).text) < 2;
   const nextScope = shouldExpandAll ? ("all" as const) : $.model.scriptScope;
   const activeText =
     nextScope === "all"
       ? nextSource
-      : extractScopedScript(nextSource, nextScope, $.model.currentChapter, viewQuery, $.model.translation).text;
+      : extractScopedScript(nextSource, nextScope, rawChapter, viewQuery, $.model.translation).text;
   const landing = resolveRawLanding({
     isEditableRaw: true,
     scope: nextScope,
@@ -1142,7 +1154,7 @@ function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal
     rawCanonicalCursor: savedCanonicalCursor,
     editorCursors: [],
     openPanel: openScript || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
-    viewMode: openScript ? ("raw" as const) : $.model.viewMode,
+    viewMode: openScript && $.model.viewMode !== "split" ? ("raw" as const) : $.model.viewMode,
   };
   return $.evolve(patch).run(
     persistCmd({ ...$.model, ...patch }),
@@ -1225,8 +1237,9 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const todayIso = todayIsoDate();
     const activeActor = activeHumanActor($.model);
     const doc = parseDocument(editTarget.source);
+    const rawChapter = effectiveRawChapter($.model);
     const guided = tools.guideDocumentDiagnostics(editTarget.source, doc.diagnostics, {
-      currentChapter: $.model.currentChapter,
+      currentChapter: rawChapter,
       todayIso,
       activeActor,
     });
@@ -1245,7 +1258,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const nextActive =
       $.model.scriptScope === "all"
         ? fixedSource
-        : extractScopedScript(fixedSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation).text;
+        : extractScopedScript(fixedSource, $.model.scriptScope, rawChapter, viewQuery, $.model.translation).text;
     const clampedNextCur = Math.min($.model.editorCursor, nextActive.length);
     recordRawHistory(
       $.model,
@@ -1267,18 +1280,19 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     if (!tools || !editTarget) return $.model;
     const todayIso = todayIsoDate();
     const activeActor = activeHumanActor($.model);
+    const rawChapter = effectiveRawChapter($.model);
     let nextSource = editTarget.source;
     for (let pass = 0; pass < 3; pass++) {
       const doc = parseDocument(nextSource);
       const guided = tools.guideDocumentDiagnostics(nextSource, doc.diagnostics, {
-        currentChapter: $.model.currentChapter,
+        currentChapter: rawChapter,
         todayIso,
         activeActor,
       });
       let targetGuided: readonly GuidedDiagnostic[] = guided;
       if ($.model.scriptScope !== "all") {
         const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
-        const slice = extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation);
+        const slice = extractScopedScript(nextSource, $.model.scriptScope, rawChapter, viewQuery, $.model.translation);
         const lineMap =
           pass === 0 ? resolveChapterSliceLineMap($.model, slice) : slice.lineMap;
         if (lineMap) {
@@ -1296,7 +1310,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const nextActive =
       $.model.scriptScope === "all"
         ? nextSource
-        : extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation).text;
+        : extractScopedScript(nextSource, $.model.scriptScope, rawChapter, viewQuery, $.model.translation).text;
     const clampedNextCur = Math.min($.model.editorCursor, nextActive.length);
     recordRawHistory(
       $.model,
@@ -1322,7 +1336,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     let targetText = fullSource;
     if ($.model.scriptScope !== "all") {
       const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
-      const slice = extractScopedScript(fullSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation);
+      const slice = extractScopedScript(fullSource, $.model.scriptScope, effectiveRawChapter($.model), viewQuery, $.model.translation);
       const lineMap = resolveChapterSliceLineMap($.model, slice);
       const sliceIdx = lineMap ? lineMap.indexOf(targetFullLine) : -1;
       if (sliceIdx !== -1) {
@@ -1463,18 +1477,19 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
     const savedCanonicalCursor = snapshotCanonicalCursor($.model);
     const wasCanonicalAll =
-      $.model.viewMode === "raw" &&
+      resolveModelSplitLayout($.model).showsRaw &&
       $.model.scriptScope === "all" &&
       $.model.orderMode === "canonical" &&
       isEditableRaw;
     const fullSource = editTarget?.source ?? $.model.source;
+    const rawChapter = effectiveRawChapter($.model);
     const activeTextLength =
       !isEditableRaw
         ? 0
         : effectiveScope === "all"
           ? fullSource.length
           : $.model.orderMode === "recent"
-            ? extractScopedScript(fullSource, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text.length
+            ? extractScopedScript(fullSource, effectiveScope, rawChapter, viewQuery, $.model.translation).text.length
             : 0;
     const landing = resolveRawLanding({
       isEditableRaw,
@@ -1568,8 +1583,9 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       }
     }
 
+    const rawChapter = effectiveRawChapter($.model);
     const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
-    const key = `${editTarget.id}:${scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery)}`;
+    const key = `${editTarget.id}:${scopeDraftKey($.model.scriptScope, rawChapter, viewQuery)}`;
     const existingBase =
       isScoped &&
       $.model.chapterEditorDraft &&
@@ -1577,10 +1593,10 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.chapterEditorDraft.sourceSnapshot === editTarget.source
         ? $.model.chapterEditorDraft.baseSource
         : isScoped
-          ? spliceScopedScript(editTarget.source, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation)
+          ? spliceScopedScript(editTarget.source, $.model.scriptScope, rawChapter, "", viewQuery, $.model.translation)
           : "";
     const nextSource = isScoped
-      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, effectiveValue, viewQuery, $.model.translation)
+      ? spliceScopedScript(existingBase, $.model.scriptScope, rawChapter, effectiveValue, viewQuery, $.model.translation)
       : effectiveValue;
     const lenDelta = effectiveValue.length - prevActive.length;
     const insertedChar = lenDelta === 1 && effectiveCursor > 0 ? effectiveValue[effectiveCursor - 1] : "";
@@ -1614,7 +1630,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       nextModel.source,
       nextModel.layers,
       $.model.translation,
-      $.model.currentChapter,
+      rawChapter,
       activeHumanActor(nextModel),
     );
     const todayIso = todayIsoDate();
@@ -1704,7 +1720,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     if (!focused) {
       const savedCanonicalCursor = snapshotCanonicalCursor($.model);
       const wasCanonicalAll =
-        $.model.viewMode === "raw" &&
+        resolveModelSplitLayout($.model).showsRaw &&
         $.model.scriptScope === "all" &&
         $.model.orderMode === "canonical" &&
         resolveRawEditTarget($.model) !== null;
@@ -1727,7 +1743,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           $.model.source,
           $.model.layers,
           $.model.translation,
-          $.model.currentChapter,
+          effectiveRawChapter($.model),
           activeHumanActor($.model),
           $.model.primaryEnabled,
         );
@@ -1746,6 +1762,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
     return $.evolve({
       editorFocused: true,
+      ...( $.model.viewMode === "split" ? { splitCompactPane: "raw" as const } : {}),
       editorCompleteOpen: openComplete,
       editorCompleteIndex: openComplete ? $.model.editorCompleteIndex : 0,
     });
@@ -1765,7 +1782,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.source,
       $.model.layers,
       $.model.translation,
-      $.model.currentChapter,
+      effectiveRawChapter($.model),
       activeHumanActor($.model),
     );
     const todayIso = todayIsoDate();
@@ -1804,7 +1821,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.source,
       $.model.layers,
       $.model.translation,
-      $.model.currentChapter,
+      effectiveRawChapter($.model),
       activeHumanActor($.model),
     );
     const todayIso = todayIsoDate();
@@ -1829,11 +1846,12 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     if (!editTarget) return $.model;
     const tools = getStudyTools();
     const activeText = getActiveEditorText($.model);
+    const rawChapter = effectiveRawChapter($.model);
     const scriptCtx = buildScriptCompleteContext(
       $.model.source,
       $.model.layers,
       $.model.translation,
-      $.model.currentChapter,
+      rawChapter,
       activeHumanActor($.model),
     );
     const todayIso = todayIsoDate();
@@ -1857,7 +1875,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const nextCur = Math.max(0, Math.min(picked.caretOffset, nextActiveText.length));
     const isScoped = $.model.scriptScope !== "all";
     const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
-    const key = `${editTarget.id}:${scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery)}`;
+    const key = `${editTarget.id}:${scopeDraftKey($.model.scriptScope, rawChapter, viewQuery)}`;
     const existingBase =
       isScoped &&
       $.model.chapterEditorDraft &&
@@ -1865,10 +1883,10 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.chapterEditorDraft.sourceSnapshot === editTarget.source
         ? $.model.chapterEditorDraft.baseSource
         : isScoped
-          ? spliceScopedScript(editTarget.source, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation)
+          ? spliceScopedScript(editTarget.source, $.model.scriptScope, rawChapter, "", viewQuery, $.model.translation)
           : "";
     const nextSource = isScoped
-      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, nextActiveText, viewQuery, $.model.translation)
+      ? spliceScopedScript(existingBase, $.model.scriptScope, rawChapter, nextActiveText, viewQuery, $.model.translation)
       : nextActiveText;
     const targetPatch = patchForTargetSource($.model, editTarget, nextSource);
     const nextCtxModel: Model = { ...$.model, ...targetPatch };
@@ -1876,7 +1894,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       nextCtxModel.source,
       nextCtxModel.layers,
       $.model.translation,
-      $.model.currentChapter,
+      rawChapter,
       activeHumanActor(nextCtxModel),
     );
     const { items: nextItems } = computeEditorIntelliSense(
@@ -1929,7 +1947,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     return $.evolve({ editorCompleteOpen: false, editorCompleteManual: false, editorCompleteIndex: 0 });
   },
   SetRawRefHover: ($, { hover }) => {
-    if (!hover || $.model.viewMode !== "raw" || $.model.editorCursors.length > 1) {
+    if (!hover || !resolveModelSplitLayout($.model).showsRaw || $.model.editorCursors.length > 1) {
       return $.model.rawRefHover === null ? $.model : $.evolve({ rawRefHover: null });
     }
     const preview = resolveRawRefPreview(hover.ref, $.model.translation);
@@ -1942,7 +1960,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     $.model.rawUrlHover === url && (url === null || $.model.rawRefHover === null)
       ? $.model
       : $.evolve({
-          rawUrlHover: $.model.viewMode === "raw" && $.model.editorCursors.length <= 1 ? url : null,
+          rawUrlHover: resolveModelSplitLayout($.model).showsRaw && $.model.editorCursors.length <= 1 ? url : null,
           ...(url !== null ? { rawRefHover: null } : {}),
         }),
   FormatSource: ($) => runFormatSource($),
@@ -1952,7 +1970,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       nextSource,
       $.model.openPanel,
       false,
-      $.model.viewMode === "raw" ? scopedViewDisplayLabel($.model) : null,
+      resolveModelSplitLayout($.model).showsRaw ? scopedViewDisplayLabel($.model) : null,
     ),
   ConvertDraftBlocks: ($) => runConvertDraftBlocks($),
   OpenDraftConvert: ($, { line }) => runConvertDraftBlocks($, line),
@@ -2480,7 +2498,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         orderMode: mode,
         rawWindowStart: 0,
         openPanel: fromOmni || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
-        ...(fromOmni ? { viewMode: "raw" as const } : {}),
+        ...(fromOmni && $.model.viewMode !== "split" ? { viewMode: "raw" as const } : {}),
       };
       return $.evolve(nextPatch).run(persistCmd({ ...$.model, ...nextPatch }));
     }
@@ -2495,7 +2513,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         orderMode: mode,
         rawCanonicalCursor: savedCanonicalCursor,
         openPanel: fromOmni || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
-        ...(fromOmni ? { viewMode: "raw" as const } : {}),
+        ...(fromOmni && $.model.viewMode !== "split" ? { viewMode: "raw" as const } : {}),
       }).run(
         OrderWithWasm.make({
           source: editTarget.source,
@@ -2531,7 +2549,8 @@ export function computeScriptDrawerState(
   tools: StudyTools | null,
 ): ScriptDrawerState {
   const { primaryDoc, allTags, allPlans, errorCount } = ws;
-  const isScriptSourceOpen = model.viewMode === "raw";
+  const isScriptSourceOpen = resolveModelSplitLayout(model).showsRaw;
+  const rawChapter = effectiveRawChapter(model);
   const editTarget = resolveRawEditTarget(model);
   const isReadOnly = editTarget === null;
   if (isScriptSourceOpen && isReadOnly) {
@@ -2563,7 +2582,7 @@ export function computeScriptDrawerState(
   const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? null) : null;
   const chapterSlice =
     isScriptSourceOpen && model.scriptScope !== "all"
-      ? extractScopedScript(targetSource, model.scriptScope, model.currentChapter, viewQuery, model.translation)
+      ? extractScopedScript(targetSource, model.scriptScope, rawChapter, viewQuery, model.translation)
       : null;
   const activeEditorText = isScriptSourceOpen ? getActiveEditorText(model, chapterSlice?.text) : "";
   const chapterLineMap = isScriptSourceOpen ? resolveChapterSliceLineMap(model, chapterSlice) : null;
@@ -2576,7 +2595,7 @@ export function computeScriptDrawerState(
         : activeSliceLine;
   const meActor = activeHumanActor(model);
   const primaryGuided = isScriptSourceOpen
-    ? getCachedGuidedDiagnostics(targetSource, targetDoc, activeFullLine, model.currentChapter, todayIso, meActor, tools)
+    ? getCachedGuidedDiagnostics(targetSource, targetDoc, activeFullLine, rawChapter, todayIso, meActor, tools)
     : [];
   const suggestionCount = isScriptSourceOpen
     ? primaryGuided.filter((g) => g.tone === "suggestion").length
@@ -2588,7 +2607,7 @@ export function computeScriptDrawerState(
           model.editorCursor,
           model.translation,
           {
-            currentChapter: model.currentChapter,
+            currentChapter: rawChapter,
             tags: allTags,
             plans: allPlans,
             activeActor: meActor,
@@ -2646,10 +2665,17 @@ export function renderRawTopPill(
   hasConvertDrafts = false,
   canStampToday = false,
   todayIso = todayIsoDate(),
+  opts: { readonly embeddedInSplit?: boolean } = {},
 ) {
-  if (model.viewMode !== "raw") return null;
+  const layout = resolveModelSplitLayout(model);
+  if (!layout.showsRaw) return null;
   const orderOpen = model.openPanel === "order";
-  const chapterLabel = humanRefLabel(model.currentChapter);
+  const rawChapter = effectiveRawChapter(model);
+  const chapterLabel = humanRefLabel(rawChapter);
+  const isSplit = Boolean(opts.embeddedInSplit && layout.isSplitActive);
+  const showUnsyncedStepper = isSplit && !model.splitSyncedToReader && model.scriptScope === "chapter";
+  const prevRawChap = showUnsyncedStepper ? prevLoadedChapter(rawChapter) : null;
+  const nextRawChap = showUnsyncedStepper ? nextLoadedChapter(rawChapter) : null;
 
   const uiOrderMode = model.orderMode;
   const activeSortGroup =
@@ -2687,7 +2713,7 @@ export function renderRawTopPill(
       : "Place cursor on an undated statement to stamp today's date";
 
   return h.div
-    .class("raw-pill-dock", orderOpen && "has-popover")
+    .class("raw-pill-dock", isSplit && "is-split-embedded", orderOpen && "has-popover")
     .attr("role", "toolbar")
     .attr("aria-label", "Raw .leaf controls")
     .children(
@@ -2715,6 +2741,50 @@ export function renderRawTopPill(
                 .children(item.label);
             }),
           ),
+        isSplit
+          ? h.button
+              .class("pill-ico-btn raw-sync-btn", model.splitSyncedToReader && "is-synced")
+              .attr("type", "button")
+              .attr("aria-pressed", model.splitSyncedToReader ? "true" : "false")
+              .attr(
+                "aria-label",
+                model.splitSyncedToReader
+                  ? "Synced with Reader chapter — click to browse Raw independently"
+                  : "Independent Raw chapter — click to sync with Reader",
+              )
+              .attr(
+                "title",
+                model.splitSyncedToReader
+                  ? "Synced with Reader (click to unlock)"
+                  : "Independent Raw chapter (click to sync with Reader)",
+              )
+              .on("click", Msg.ToggleSplitSync())
+              .children(icon(h, model.splitSyncedToReader ? I.link : I.linkBreak, 14))
+          : null,
+        showUnsyncedStepper
+          ? h.div.class("raw-chap-stepper").children(
+              h.button
+                .class("pill-ico-btn raw-chap-step")
+                .attr("type", "button")
+                .attr("disabled", prevRawChap ? undefined : "true")
+                .attr("aria-label", prevRawChap ? `Previous Raw chapter (${humanRefLabel(prevRawChap)})` : "First chapter")
+                .attr("title", prevRawChap ? humanRefLabel(prevRawChap) : "First chapter")
+                .on("click", Msg.StepRawChapter({ delta: -1 }))
+                .children(icon(h, I.chevLeft, 12)),
+              h.span
+                .class("raw-chap-lbl")
+                .attr("title", `Raw .leaf scoped to ${chapterLabel}`)
+                .children(chapterLabel),
+              h.button
+                .class("pill-ico-btn raw-chap-step")
+                .attr("type", "button")
+                .attr("disabled", nextRawChap ? undefined : "true")
+                .attr("aria-label", nextRawChap ? `Next Raw chapter (${humanRefLabel(nextRawChap)})` : "Last chapter")
+                .attr("title", nextRawChap ? humanRefLabel(nextRawChap) : "Last chapter")
+                .on("click", Msg.StepRawChapter({ delta: 1 }))
+                .children(icon(h, I.chevRight, 12)),
+            )
+          : null,
         h.span.class("pill-sep").attr("aria-hidden", "true"),
         h.button
           .class("raw-pill-trigger raw-order-btn", orderOpen && "is-open", sortHasDir && "has-dir")
@@ -2791,6 +2861,15 @@ export function renderRawTopPill(
               ? h.span.class("raw-fmt-lbl").children("Convert")
               : null,
           ),
+        isSplit
+          ? h.button
+              .class("pill-ico-btn raw-flip-btn")
+              .attr("type", "button")
+              .attr("aria-label", "Swap Reader and Raw .leaf sides")
+              .attr("title", model.splitRawSide === "trailing" ? "Move Raw .leaf to left" : "Move Raw .leaf to right")
+              .on("click", Msg.FlipSplitSide())
+              .children(icon(h, I.arrowsLeftRight, 13))
+          : null,
       ),
       orderOpen
         ? h.div
@@ -3156,21 +3235,24 @@ function renderRawEditorBody(
             .attr("enterkeyhint", "enter")
             .attr(
               "placeholder",
-              state.isReadOnly
-                ? model.scriptScope === "chapter"
-                  ? `No entries in ${humanRefLabel(model.currentChapter)} for the active .leaf files — switch scope to All or toggle another file`
-                  : model.scriptScope === "book"
-                    ? `No entries in ${currentBookName(model.currentChapter)} for the active .leaf files — switch scope to All or toggle another file`
-                    : model.scriptScope === "view"
-                      ? `No entries match "${activeSavedView(model)?.query ?? ""}" in the active .leaf files`
-                      : "Active .leaf view is empty"
-                : model.scriptScope === "chapter"
-                  ? `No annotations in ${humanRefLabel(model.currentChapter)} yet — type @${model.currentChapter}.1 or press Ctrl+Space`
-                  : model.scriptScope === "book"
-                    ? `No annotations in ${currentBookName(model.currentChapter)} yet — type @${currentBookCode(model.currentChapter)} or press Ctrl+Space`
-                    : model.scriptScope === "view"
-                      ? `No annotations match "${activeSavedView(model)?.query ?? ""}" yet — switch to All or edit the query`
-                      : undefined,
+              (() => {
+                const rawChapter = effectiveRawChapter(model);
+                return state.isReadOnly
+                  ? model.scriptScope === "chapter"
+                    ? `No entries in ${humanRefLabel(rawChapter)} for the active .leaf files — switch scope to All or toggle another file`
+                    : model.scriptScope === "book"
+                      ? `No entries in ${currentBookName(rawChapter)} for the active .leaf files — switch scope to All or toggle another file`
+                      : model.scriptScope === "view"
+                        ? `No entries match "${activeSavedView(model)?.query ?? ""}" in the active .leaf files`
+                        : "Active .leaf view is empty"
+                  : model.scriptScope === "chapter"
+                    ? `No annotations in ${humanRefLabel(rawChapter)} yet — type @${rawChapter}.1 or press Ctrl+Space`
+                    : model.scriptScope === "book"
+                      ? `No annotations in ${currentBookName(rawChapter)} yet — type @${currentBookCode(rawChapter)} or press Ctrl+Space`
+                      : model.scriptScope === "view"
+                        ? `No annotations match "${activeSavedView(model)?.query ?? ""}" yet — switch to All or edit the query`
+                        : undefined;
+              })(),
             )
             .value(activeEditorText)
             .on("input", ({ value, selectionStart }) =>
@@ -4120,12 +4202,15 @@ export function renderRawWorkspace(
   model: Model,
   tools: StudyTools | null,
   state: ScriptDrawerState,
+  embeddedTopPill: View.Content<Msg> | null = null,
 ) {
-  if (model.viewMode !== "raw") return null;
+  const layout = resolveModelSplitLayout(model);
+  if (!layout.showsRaw) return null;
   return h.main
-    .class("raw-main")
+    .class("raw-main", layout.isSplitActive && "is-split")
     .attr("aria-label", "Raw .leaf source")
     .children(
+      embeddedTopPill,
       h.div.class("raw-editor-host").children(renderRawEditorBody(h, model, tools, state)),
       renderRawRefHoverPopover(h, model),
     );

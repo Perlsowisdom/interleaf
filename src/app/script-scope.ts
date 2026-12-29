@@ -21,6 +21,7 @@ import {
   type AppStep,
   type AppUpdate,
   appendCommitIfChanged,
+  effectiveRawChapter,
   isPrimaryFile,
   type Model,
   Msg,
@@ -341,12 +342,16 @@ export function composeActiveRawSlice(
     | "layers"
     | "scriptScope"
     | "currentChapter"
+    | "viewMode"
+    | "splitSyncedToReader"
+    | "splitRawChapter"
     | "savedViews"
     | "activeViewId"
     | "translation"
     | "orderMode"
   >,
 ): { readonly text: string; readonly blockCount: number } {
+  const rawChapter = effectiveRawChapter(model);
   const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? "") : "";
   if (
     cachedActiveRawKey &&
@@ -354,7 +359,7 @@ export function composeActiveRawSlice(
     cachedActiveRawKey.primaryEnabled === model.primaryEnabled &&
     cachedActiveRawKey.layers === model.layers &&
     cachedActiveRawKey.scriptScope === model.scriptScope &&
-    cachedActiveRawKey.currentChapter === model.currentChapter &&
+    cachedActiveRawKey.currentChapter === rawChapter &&
     cachedActiveRawKey.viewQuery === viewQuery &&
     cachedActiveRawKey.translation === model.translation &&
     cachedActiveRawKey.orderMode === model.orderMode
@@ -374,7 +379,7 @@ export function composeActiveRawSlice(
       ? ""
       : model.scriptScope === "view"
         ? viewQuery
-        : model.currentChapter;
+        : rawChapter;
   const slice = composeActiveRawScript(files, scopeKind, scopeRef, model.translation, model.orderMode);
   const result = { text: slice.text, blockCount: slice.blockCount };
 
@@ -383,7 +388,7 @@ export function composeActiveRawSlice(
     primaryEnabled: model.primaryEnabled,
     layers: model.layers,
     scriptScope: model.scriptScope,
-    currentChapter: model.currentChapter,
+    currentChapter: rawChapter,
     viewQuery,
     translation: model.translation,
     orderMode: model.orderMode,
@@ -483,8 +488,9 @@ export function getActiveEditorText(model: Model, precomputedSlice?: string): st
     return precomputedSlice ?? composeActiveRawSlice(model).text;
   }
   if (model.scriptScope === "all") return editTarget.source;
+  const rawChapter = effectiveRawChapter(model);
   const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? null) : null;
-  const key = `${editTarget.id}:${scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery)}`;
+  const key = `${editTarget.id}:${scopeDraftKey(model.scriptScope, rawChapter, viewQuery)}`;
   if (
     model.chapterEditorDraft &&
     model.chapterEditorDraft.chapter === key &&
@@ -494,7 +500,7 @@ export function getActiveEditorText(model: Model, precomputedSlice?: string): st
   }
   return (
     precomputedSlice ??
-    extractScopedScript(editTarget.source, model.scriptScope, model.currentChapter, viewQuery, model.translation).text
+    extractScopedScript(editTarget.source, model.scriptScope, rawChapter, viewQuery, model.translation).text
   );
 }
 
@@ -505,8 +511,9 @@ export function resolveChapterSliceLineMap(
   if (model.scriptScope === "all") return null;
   const editTarget = resolveRawEditTarget(model);
   if (!editTarget) return null;
+  const rawChapter = effectiveRawChapter(model);
   const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? null) : null;
-  const key = `${editTarget.id}:${scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery)}`;
+  const key = `${editTarget.id}:${scopeDraftKey(model.scriptScope, rawChapter, viewQuery)}`;
   if (
     model.chapterEditorDraft &&
     model.chapterEditorDraft.chapter === key &&
@@ -707,7 +714,7 @@ export function snapshotCanonicalCursor(
   explicitCursor?: number,
 ): number | null {
   if (
-    model.viewMode === "raw" &&
+    (model.viewMode === "raw" || model.viewMode === "split") &&
     model.scriptScope === "all" &&
     model.orderMode === "canonical" &&
     resolveRawEditTarget(model) !== null
@@ -737,7 +744,7 @@ export function nextCanonicalCursor(
   const vm = override?.viewMode ?? model.viewMode;
   const sc = override?.scriptScope ?? model.scriptScope;
   const om = override?.orderMode ?? model.orderMode;
-  if (vm === "raw" && sc === "all" && om === "canonical" && resolveRawEditTarget(model) !== null) {
+  if ((vm === "raw" || vm === "split") && sc === "all" && om === "canonical" && resolveRawEditTarget(model) !== null) {
     return Math.max(0, Math.floor(cursor));
   }
   return model.rawCanonicalCursor;

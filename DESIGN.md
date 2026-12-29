@@ -171,8 +171,8 @@ Four deliberate families, each with one strict job:
   8. `#embed` — Washi Cream (Interactive `interleaf-embed` Playground) + Washi Paper Colophon Footer
 
 ### Responsive Breakpoints
-- **`<= 1120px` (Tablet / Narrow Desktop):** Hero stacks to `1fr`, below-the-fold 2-column grids collapse to `1fr`.
-- **`<= 760px` (Mobile — verified zero horizontal overflow at `390×844`):**
+- **`761px–1120px` (Unfolded iPhone Duo / Foldables / Tablet):** `.il-hero` stays a true 50/50 Folded Crease Spread (`minmax(0, 1fr) minmax(0, 1fr)`, snapping onto physical hinge segments when `@media (horizontal-viewport-segments: 2)` is exposed), while `.il-decade-rail` folds into its horizontal 5-segment strip above the right-leaf workbench so both leaves maintain crisp measure with zero horizontal overflow. Below-the-fold 2-column grids collapse cleanly to `1fr`.
+- **`<= 760px` (Mobile / Folded Outer Screen — verified zero horizontal overflow at `390×844`):**
   - `.il-decade-rail` converts from a `124px` right-edge vertical rail into a horizontal 5-segment strip (`01 1998` – `05 2058`) with bottom `3px` progress bar (`scaleX`).
   - `.il-right-top` hides in favor of compact `.il-mobile-reader-link` in the top vermilion bar.
   - All text inputs (`textarea`, `input[type="text"]`) use `font-size: 16px` to prevent iOS Safari auto-zoom.

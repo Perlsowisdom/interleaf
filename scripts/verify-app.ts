@@ -28,11 +28,19 @@ import {
   activeHumanActor,
   CHAPTER_SLIDE_DURATION_MS,
   chaptersForPendingConvert,
+  effectiveRawChapter,
   getDerivedWorkspace,
   graphUrlForModel,
   isReaderViewActive,
+  resolveModelSplitLayout,
   splitTextWithUrls,
 } from "../src/app/def";
+import {
+  clampSplitRatio,
+  resolveSplitLayout,
+  splitRatioForDividerX,
+  supportsSplit,
+} from "../src/app/split-layout";
 import { PRESETS } from "../src/core/presets";
 import { checkScrollPosition } from "../src/app/gestures";
 import {
@@ -6134,6 +6142,188 @@ date 2026-12-18
       `StagePendingConvert from Brainstorm must park live draftText in ::: fence:\n${tm.source}`,
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// Side-by-side Dual-Pane Split View (iPhone Duo / Foldable / iPad / Desktop)
+// ---------------------------------------------------------------------------
+{
+  // 1. Pure SplitLayout geometry parity with iOS SplitLayoutSpec
+  assert(!supportsSplit(390) && !supportsSplit(599), "Folded widths (< 600px) must stay single-pane");
+  assert(supportsSplit(600) && supportsSplit(844) && supportsSplit(1440), "Unfolded Duo & wide widths (>= 600px) must support split");
+
+  assert(
+    Math.abs(clampSplitRatio(0.1, 1000) - 0.28) < 1e-6 &&
+      Math.abs(clampSplitRatio(0.95, 1000) - 0.72) < 1e-6,
+    "clampSplitRatio must enforce [0.28, 0.72] bounds on desktop widths",
+  );
+  // On 600px width, 260px min pane forces ~0.434..0.566
+  const narrowMin = clampSplitRatio(0.28, 600);
+  assert(narrowMin > 0.42 && narrowMin < 0.45, `600px min pane clamp expected ~0.434, got ${narrowMin}`);
+
+  // Center snap & side flip math
+  assert(
+    splitRatioForDividerX(503, "trailing", 1000, true) === 0.5,
+    "Divider near center (within 1.5%) must snap to 0.5",
+  );
+  assert(
+    Math.abs(splitRatioForDividerX(350, "trailing", 1000, true) - 0.3504) < 0.01,
+    "Trailing raw side: divider at 35% gives ~35% reader ratio",
+  );
+  assert(
+    Math.abs(splitRatioForDividerX(350, "leading", 1000, true) - 0.6496) < 0.01,
+    "Leading raw side: divider at 35% gives ~65% reader ratio",
+  );
+
+  // Hardware hinge alignment (W3C Viewport Segments)
+  const hinged = resolveSplitLayout({
+    viewMode: "split",
+    rawSide: "trailing",
+    readerRatio: 0.5,
+    compactFallbackPane: "reader",
+    viewportWidth: 844,
+    hinge: { leftPaneRatio: 0.492, hingeGapPx: 12 },
+  });
+  assert(
+    hinged.isSplitActive &&
+      hinged.snappedToHardwareHinge &&
+      hinged.dividerWidthPx === 12 &&
+      Math.abs(hinged.leftFraction - 0.492) < 1e-6,
+    "Default 50/50 split must snap onto physical hardware hinge when segments exist",
+  );
+  const draggedOffHinge = resolveSplitLayout({
+    viewMode: "split",
+    rawSide: "trailing",
+    readerRatio: 0.64,
+    compactFallbackPane: "reader",
+    viewportWidth: 844,
+    hinge: { leftPaneRatio: 0.492, hingeGapPx: 12 },
+  });
+  assert(
+    draggedOffHinge.isSplitActive &&
+      !draggedOffHinge.snappedToHardwareHinge &&
+      draggedOffHinge.dividerWidthPx === 1 &&
+      Math.abs(draggedOffHinge.leftFraction - 0.64) < 1e-6,
+    "Dragging off center must release hardware hinge snap cleanly",
+  );
+
+  // 2. Headless App split state transitions, fold/unfold, independent Raw chapter, & rendering
+  const splitInit = App.init({}).model;
+  let sm = step(splitInit, { _tag: "ViewportResized", width: 844 }).model;
+  assert(sm.viewportWidth === 844, "ViewportResized updates viewportWidth");
+
+  // Omnibox offers >split before entering split
+  const preOmni = buildOmniEntries({ ...sm, openPanel: "omni", omniInput: ">split" });
+  assert(
+    preOmni.entries.some((e) => e.id === "a:split" && e.title === "Side-by-side split view"),
+    "Omnibox >split must surface Side-by-side split view command",
+  );
+
+  // Enter split mode
+  sm = step(sm, { _tag: "ToggleSplit" }).model;
+  assert(
+    sm.viewMode === "split" &&
+      sm.splitRawSide === "trailing" &&
+      sm.splitSyncedToReader === true &&
+      resolveModelSplitLayout(sm).isSplitActive,
+    "ToggleSplit must activate side-by-side split view on unfolded Duo width (844px)",
+  );
+
+  const splitHtml = JSON.stringify(App.view(sm, {}));
+  assert(
+    splitHtml.includes("is-split-mode") &&
+      splitHtml.includes("split-stage") &&
+      splitHtml.includes("reader-pane") &&
+      splitHtml.includes("split-divider") &&
+      splitHtml.includes("is-split-embedded"),
+    "Split view DOM must render split-stage, reader-pane, split-divider, and embedded Raw toolbar",
+  );
+
+  // Flip side (trailing -> leading)
+  sm = step(sm, { _tag: "FlipSplitSide" }).model;
+  assert(sm.splitRawSide === "leading", "FlipSplitSide must move Raw .leaf to leading side");
+  assert(
+    JSON.stringify(App.view(sm, {})).includes("is-split-raw-left"),
+    "Leading raw side must apply is-split-raw-left class",
+  );
+
+  // Resize + reset
+  sm = step(sm, { _tag: "SetSplitRatio", ratio: 0.62 }).model;
+  assert(Math.abs(sm.splitRatio - 0.62) < 1e-4, "SetSplitRatio stores clamped ratio");
+  sm = step(sm, { _tag: "ResetSplitRatio" }).model;
+  assert(sm.splitRatio === 0.5, "ResetSplitRatio restores 50/50 crease");
+
+  // Unsynced independent Raw chapter vs synced Reader chapter
+  sm = step(sm, { _tag: "SetScriptScope", scope: "chapter" }).model;
+  sm = step(sm, { _tag: "SelectChapter", chapter: "ROM.8" }).model;
+  assert(
+    sm.viewMode === "split" && sm.currentChapter === "ROM.8" && effectiveRawChapter(sm) === "ROM.8",
+    "SelectChapter must keep split active and keep synced Raw chapter aligned to ROM.8",
+  );
+  sm = step(sm, { _tag: "ToggleSplitSync" }).model;
+  assert(!sm.splitSyncedToReader && sm.splitRawChapter === "ROM.8", "ToggleSplitSync unlocks Raw chapter");
+  sm = step(sm, { _tag: "StepRawChapter", delta: 1 }).model;
+  assert(
+    sm.currentChapter === "ROM.8" && effectiveRawChapter(sm) === "ROM.9",
+    `StepRawChapter must advance Raw independently to ROM.9 while Reader stays on ROM.8 (got ${effectiveRawChapter(sm)})`,
+  );
+  sm = step(sm, { _tag: "SelectChapter", chapter: "PSA.51" }).model;
+  assert(
+    sm.viewMode === "split" && sm.currentChapter === "PSA.51" && effectiveRawChapter(sm) === "ROM.9",
+    "Navigating Reader while unsynced must keep independent Raw chapter parked on ROM.9",
+  );
+  sm = step(sm, { _tag: "ToggleSplitSync" }).model;
+  assert(
+    sm.splitSyncedToReader && effectiveRawChapter(sm) === "PSA.51",
+    "Re-enabling sync must snap Raw chapter back to Reader chapter (PSA.51)",
+  );
+
+  // JumpToRef preserves split mode
+  sm = step(sm, { _tag: "JumpToRef", ref: "ROM.8.1" }).model;
+  assert(sm.viewMode === "split" && sm.currentChapter === "ROM.8", "JumpToRef must preserve split mode");
+
+  // Escape in split blurs editor without closing split
+  sm = step(sm, { _tag: "EditorFocusChanged", focused: true }).model;
+  sm = step(sm, { _tag: "RawEscape", nowMs: 1000 }).model;
+  sm = step(sm, { _tag: "RawEscape", nowMs: 1100 }).model;
+  assert(sm.viewMode === "split" && !sm.editorFocused, "Escape in split mode blurs editor without exiting split");
+
+  // Fold to outer cover screen (390px) -> clean single-pane fallback preserving armed split state
+  sm = step(sm, { _tag: "ViewportResized", width: 390 }).model;
+  const foldedLayout = resolveModelSplitLayout(sm);
+  assert(
+    sm.viewMode === "split" && !foldedLayout.isSplitActive && !foldedLayout.canSplit,
+    "Folding to 390px must fall back to single-pane while keeping split armed",
+  );
+  // Tapping Raw FAB while folded flips compact pane without discarding armed split
+  sm = step(sm, { _tag: "SetViewMode", mode: foldedLayout.showsRaw ? "reader" : "raw" }).model;
+  assert(
+    sm.viewMode === "split" && resolveModelSplitLayout(sm).showsRaw !== foldedLayout.showsRaw,
+    "Compact FAB toggle while folded must flip compact pane while preserving armed split",
+  );
+  // Unfold back to 844px -> side-by-side split resumes automatically
+  sm = step(sm, { _tag: "ViewportResized", width: 844 }).model;
+  assert(resolveModelSplitLayout(sm).isSplitActive, "Unfolding back to 844px must restore side-by-side split automatically");
+
+  // Omnibox inside split exposes Swap and Unsync commands
+  const inSplitOmni = buildOmniEntries({ ...sm, openPanel: "omni", omniInput: ">swap" });
+  assert(
+    inSplitOmni.entries.some((e) => e.id === "a:split-flip"),
+    "Omnibox in split mode must expose Swap panes command",
+  );
+
+  // ToggleSplit exits cleanly back to single-pane Reader
+  sm = step(sm, { _tag: "ToggleSplit" }).model;
+  assert(sm.viewMode === "reader", "ToggleSplit from split returns cleanly to single-pane Reader");
+
+  // 3. Verify Landing unfolded-Duo dual-leaf spread breakpoint & Viewport Segments CSS
+  const landingCss = fs.readFileSync(path.join(process.cwd(), "src/landing/landing.css"), "utf8");
+  assert(
+    landingCss.includes("@media (min-width: 761px) and (max-width: 1120px)") &&
+      landingCss.includes("@media (horizontal-viewport-segments: 2)") &&
+      landingCss.includes("env(viewport-segment-width 0 0"),
+    "landing.css must include unfolded-Duo 761px–1120px 2-column hero spread and W3C Viewport Segments rules",
+  );
 }
 
 console.log(`PASS verify-app (${assertions} assertions)`);

@@ -561,7 +561,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       ImportWithWasm.make({
         filename: file.filename,
         content: file.content,
-        preferConvertPreview: $.model.viewMode === "raw",
+        preferConvertPreview: $.model.viewMode === "raw" || $.model.viewMode === "split",
       }).pipe(Command.map((pending) => Msg.ImportReady({ pending }))),
     );
   },
@@ -800,12 +800,13 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
         : {}),
       ...(closePanel ? { openPanel: "none" as const } : {}),
     };
-    if (jumpChap && $.model.viewMode === "reader") markProgrammaticScroll();
+    const showsReader = $.model.viewMode === "reader" || $.model.viewMode === "split";
+    if (jumpChap && showsReader) markProgrammaticScroll();
     const cmds: AppCmd[] = [
       persistCmd({ ...$.model, ...patch }),
       ...(jumpChap
         ? [
-            ...($.model.viewMode === "reader" ? [scrollToChapterCmd(jumpChap, nextChapters)] : []),
+            ...(showsReader ? [scrollToChapterCmd(jumpChap, nextChapters)] : []),
             ...loadBooksForChapters(nextChapters, $.model.translation),
           ]
         : []),
@@ -833,7 +834,12 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       ...(turningOn && toggled?.editable && !nextPrimaryEnabled ? { activeWriteSpaceId: toggled.id } : {}),
       chapterEditorDraft: null,
       rawWindowStart: 0,
-      ...(closePanel ? { openPanel: "none" as const, viewMode: "reader" as const } : {}),
+      ...(closePanel
+        ? {
+            openPanel: "none" as const,
+            viewMode: $.model.viewMode === "split" ? ("split" as const) : ("reader" as const),
+          }
+        : {}),
     };
     return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
   },

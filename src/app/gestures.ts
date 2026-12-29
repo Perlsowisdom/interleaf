@@ -4,10 +4,16 @@ import {
   clampDockPos,
   clearActiveScrollTarget,
   type DockEdge,
+  getReaderScrollContainer,
   isProgrammaticScrollActive,
   isReaderViewActive,
   Msg,
 } from "./def";
+import {
+  detectHardwareHinge,
+  splitRatioForDividerX,
+  type SplitRawSide,
+} from "./split-layout";
 
 let lastScrollEdgeCheckMs = 0;
 let lastInfiniteScrollY: number | null = null;
@@ -290,7 +296,10 @@ export function checkScrollPosition(
     return undefined;
   }
 
-  const y = Math.max(0, window.scrollY);
+  const container = getReaderScrollContainer();
+  const y = Math.max(0, container ? container.scrollTop : window.scrollY);
+  const viewTop = container ? container.getBoundingClientRect().top : 0;
+  const viewHeight = container ? container.clientHeight : window.innerHeight;
   if (isProgrammaticScrollActive()) {
     lastPillScrollY = y;
     lastInfiniteScrollY = y;
@@ -306,14 +315,16 @@ export function checkScrollPosition(
   let active = currentChapter;
   for (const el of sections) {
     const rect = el.getBoundingClientRect();
-    if (rect.top <= window.innerHeight * 0.25 && rect.bottom > 60) {
+    const relTop = rect.top - viewTop;
+    const relBottom = rect.bottom - viewTop;
+    if (relTop <= viewHeight * 0.25 && relBottom > 60) {
       active = el.dataset.chapter ?? active;
     }
   }
 
   const now = performance.now();
-  const docHeight = document.documentElement.scrollHeight;
-  const remaining = docHeight - (y + window.innerHeight);
+  const docHeight = container ? container.scrollHeight : document.documentElement.scrollHeight;
+  const remaining = docHeight - (y + viewHeight);
   const firstVisible = visibleChapters[0];
   const lastVisible = visibleChapters[visibleChapters.length - 1];
   const hasPrev = Boolean(firstVisible && prevLoadedChapter(firstVisible));
@@ -342,7 +353,7 @@ export function checkScrollPosition(
             nextPillHidden = true;
           }
         }
-      } else if (y + window.innerHeight <= docHeight + 2) {
+      } else if (y + viewHeight <= docHeight + 2) {
         if (pillScrollAccum > 0) pillScrollAccum = 0;
         pillScrollAccum += dy;
         if (pillScrollAccum <= -10) {
@@ -376,3 +387,148 @@ export function checkScrollPosition(
   if (edge === "next") return Msg.AppendNextChapter();
   return undefined;
 }
+
+/**
+ * 60fps pointer-drag gesture on `.split-divider` resizing the Reader / Raw `.leaf` crease.
+ * Updates `--split-left` live without VDOM thrash, snaps smoothly to 50/50 (or hardware hinge),
+ * and commits `Msg.SetSplitRatio` on pointer release.
+ */
+export const splitDividerDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
+  Effect.fnUntraced(function* (queue) {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+
+    let dragging = false;
+    let pointerId = -1;
+    let dividerEl: HTMLElement | null = null;
+    let stageEl: HTMLElement | null = null;
+    let rawSide: SplitRawSide = "trailing";
+    let lastRatio = 0.5;
+
+    const cleanup = () => {
+      dragging = false;
+      pointerId = -1;
+      dividerEl?.classList.remove("is-dragging");
+      stageEl?.classList.remove("is-resizing-split");
+      document.body.classList.remove("is-split-dragging");
+      dividerEl = null;
+      stageEl = null;
+    };
+
+    const onPointerDown = (ev: PointerEvent) => {
+      if (!isReaderViewActive()) return;
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      const target = ev.target;
+      if (!(target instanceof Element)) return;
+      const divider = target.closest<HTMLElement>(".split-divider");
+      if (!divider) return;
+      const stage = divider.closest<HTMLElement>(".split-stage");
+      if (!stage) return;
+
+      if (ev.cancelable) ev.preventDefault();
+      dragging = true;
+      pointerId = ev.pointerId;
+      dividerEl = divider;
+      stageEl = stage;
+      rawSide = stage.dataset.rawSide === "leading" ? "leading" : "trailing";
+      const parsedCur = parseFloat(divider.dataset.readerRatio ?? "0.5");
+      lastRatio = Number.isFinite(parsedCur) ? parsedCur : 0.5;
+      divider.classList.add("is-dragging");
+      stage.classList.add("is-resizing-split");
+      document.body.classList.add("is-split-dragging");
+      try {
+        divider.setPointerCapture(ev.pointerId);
+      } catch {
+        // Ignore synthetic or detached pointer capture errors
+      }
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      if (!dragging || ev.pointerId !== pointerId || !stageEl) return;
+      if (ev.cancelable) ev.preventDefault();
+      const rect = stageEl.getBoundingClientRect();
+      const localX = ev.clientX - rect.left;
+      const hinge = detectHardwareHinge();
+      const nextRatio = splitRatioForDividerX(localX, rawSide, rect.width, true, hinge);
+      lastRatio = nextRatio;
+      const leftFrac = rawSide === "trailing" ? nextRatio : 1 - nextRatio;
+      stageEl.style.setProperty("--split-left", `${(leftFrac * 100).toFixed(3)}%`);
+    };
+
+    const finish = (commit: boolean, ev: PointerEvent) => {
+      if (!dragging || ev.pointerId !== pointerId) return;
+      const activeDivider = dividerEl;
+      const finalRatio = lastRatio;
+      if (activeDivider) {
+        try {
+          if (activeDivider.hasPointerCapture(ev.pointerId)) {
+            activeDivider.releasePointerCapture(ev.pointerId);
+          }
+        } catch {
+          // Ignore release errors
+        }
+      }
+      cleanup();
+      if (commit) {
+        Queue.offerUnsafe(queue, Msg.SetSplitRatio({ ratio: finalRatio }));
+      }
+    };
+
+    const onPointerUp = (ev: PointerEvent) => finish(true, ev);
+    const onPointerCancel = (ev: PointerEvent) => finish(false, ev);
+
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        window.addEventListener("pointerdown", onPointerDown, { passive: false });
+        window.addEventListener("pointermove", onPointerMove, { passive: false });
+        window.addEventListener("pointerup", onPointerUp, { passive: true });
+        window.addEventListener("pointercancel", onPointerCancel, { passive: true });
+      }),
+      () =>
+        Effect.sync(() => {
+          window.removeEventListener("pointerdown", onPointerDown);
+          window.removeEventListener("pointermove", onPointerMove);
+          window.removeEventListener("pointerup", onPointerUp);
+          window.removeEventListener("pointercancel", onPointerCancel);
+          cleanup();
+        }),
+    );
+  }),
+);
+
+/**
+ * Tracks viewport width across browser resizes, orientation turns, and Duo fold/unfold transitions.
+ */
+export const viewportResizeStream: Stream.Stream<Msg> = Stream.callback<Msg>(
+  Effect.fnUntraced(function* (queue) {
+    if (typeof window === "undefined") return;
+    let rafId: number | null = null;
+    let lastW = Math.round(window.innerWidth);
+
+    const emit = () => {
+      rafId = null;
+      const w = Math.round(window.innerWidth);
+      if (w !== lastW && w > 0) {
+        lastW = w;
+        Queue.offerUnsafe(queue, Msg.ViewportResized({ width: w }));
+      }
+    };
+
+    const onResize = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(emit);
+    };
+
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        window.addEventListener("resize", onResize, { passive: true });
+        window.visualViewport?.addEventListener("resize", onResize, { passive: true });
+      }),
+      () =>
+        Effect.sync(() => {
+          window.removeEventListener("resize", onResize);
+          window.visualViewport?.removeEventListener("resize", onResize);
+          if (rafId !== null) window.cancelAnimationFrame(rafId);
+        }),
+    );
+  }),
+);

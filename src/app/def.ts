@@ -65,6 +65,15 @@ import type {
 } from "../study-tools-types";
 import { isSearchWorkerActive } from "../core/search-client";
 import { getStudyTools } from "../study-tools-loader";
+import {
+  DEFAULT_SPLIT_RATIO,
+  detectHardwareHinge,
+  resolveSplitLayout,
+  type ResolvedSplitLayout,
+  type SplitRawSide,
+} from "./split-layout";
+
+export { DEFAULT_SPLIT_RATIO, type ResolvedSplitLayout, type SplitRawSide };
 
 export const Panel = Schema.Literals(["none", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "order", "triage"]);
 export type Panel = typeof Panel.Type;
@@ -75,8 +84,44 @@ export type SpacesTab = typeof SpacesTab.Type;
 export const ImportMode = Schema.Literals(["space", "pick"]);
 export type ImportMode = typeof ImportMode.Type;
 
-export const ViewMode = Schema.Literals(["reader", "raw"]);
+export const ViewMode = Schema.Literals(["reader", "raw", "split"]);
 export type ViewMode = typeof ViewMode.Type;
+
+export const SplitRawSideSchema = Schema.Literals(["leading", "trailing"]);
+export type SplitRawSideVal = typeof SplitRawSideSchema.Type;
+
+export function resolveModelSplitLayout(
+  model: Pick<
+    Model,
+    | "viewMode"
+    | "splitRawSide"
+    | "splitRatio"
+    | "splitCompactPane"
+    | "viewportWidth"
+    | "editorFocused"
+  >,
+): ResolvedSplitLayout {
+  const effectiveCompactFallback: "reader" | "raw" = model.editorFocused
+    ? "raw"
+    : model.splitCompactPane;
+  return resolveSplitLayout({
+    viewMode: model.viewMode,
+    rawSide: model.splitRawSide,
+    readerRatio: model.splitRatio,
+    compactFallbackPane: effectiveCompactFallback,
+    viewportWidth: model.viewportWidth,
+    hinge: detectHardwareHinge(),
+  });
+}
+
+export function effectiveRawChapter(
+  model: Pick<Model, "viewMode" | "currentChapter" | "splitSyncedToReader" | "splitRawChapter">,
+): string {
+  if (model.viewMode === "split" && !model.splitSyncedToReader && model.splitRawChapter) {
+    return model.splitRawChapter;
+  }
+  return model.currentChapter;
+}
 
 export const DockEdge = Schema.Literals(["bottom", "top", "left", "right"]);
 export type DockEdge = typeof DockEdge.Type;
@@ -458,6 +503,13 @@ export const Model = Schema.Struct({
   arrivalSpotlightVerses: Schema.Array(Schema.String),
   openPanel: Panel,
   viewMode: ViewMode,
+  lastSingleViewMode: Schema.Literals(["reader", "raw"]),
+  splitCompactPane: Schema.Literals(["reader", "raw"]),
+  splitRawSide: SplitRawSideSchema,
+  splitRatio: Schema.Number,
+  splitSyncedToReader: Schema.Boolean,
+  splitRawChapter: Schema.NullOr(Schema.String),
+  viewportWidth: Schema.Number,
   chapterPickerBook: Schema.NullOr(Schema.String),
   scriptTab: ScriptTab,
   scriptScope: ScriptScope,
@@ -641,6 +693,15 @@ export const Msg = UiSchema.TaggedEnum({
     scope: Schema.optional(ScriptScope),
     chapter: Schema.optional(Schema.String),
   },
+  ToggleSplit: {},
+  SetSplitSide: { side: SplitRawSideSchema },
+  FlipSplitSide: {},
+  SetSplitRatio: { ratio: Schema.Number },
+  ResetSplitRatio: {},
+  ToggleSplitSync: {},
+  SelectRawChapter: { chapter: Schema.String },
+  StepRawChapter: { delta: Schema.Number },
+  ViewportResized: { width: Schema.Number },
   RawEscape: { nowMs: Schema.optional(Schema.Number) },
   SetDockEdge: { edge: DockEdge, pos: Schema.optional(Schema.Number) },
   PickChapterBook: { book: Schema.NullOr(Schema.String) },
@@ -1514,6 +1575,10 @@ export const I = {
     "M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Zm64-24A16,16,0,1,1,88,80,16,16,0,0,1,104,64ZM216,168H199a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16h97a32,32,0,0,0,62,0h17a8,8,0,0,0,0-16Zm-48,24a16,16,0,1,1,16-16A16,16,0,0,1,168,192Z",
   book:
     "M224,48H160a40,40,0,0,0-32,16A40,40,0,0,0,96,48H32A16,16,0,0,0,16,64V192a16,16,0,0,0,16,16H96a24,24,0,0,1,24,24,8,8,0,0,0,16,0,24,24,0,0,1,24-24h64a16,16,0,0,0,16-16V64A16,16,0,0,0,224,48ZM96,192H32V64H96a24,24,0,0,1,24,24V200A39.81,39.81,0,0,0,96,192Zm128,0H160a39.81,39.81,0,0,0-24,8V88a24,24,0,0,1,24-24h64Z",
+  splitHorizontal:
+    "M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40ZM40,56h80V200H40ZM216,200H136V56h80V200Z",
+  linkBreak:
+    "M192,160h24a8,8,0,0,1,0,16H192a8,8,0,0,1,0-16Zm-24,24a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V192A8,8,0,0,0,168,184ZM64,96H40a8,8,0,0,1,0-16H64a8,8,0,0,1,0,16ZM88,72a8,8,0,0,0,8-8V40a8,8,0,0,0-16,0V64A8,8,0,0,0,88,72Zm51.72,114.34-28.29,28.29a40,40,0,0,1-56.56-56.57l28.28-28.28a8,8,0,1,0-11.31-11.31L43.56,146.75a56,56,0,1,0,79.19,79.2L151,197.66a8,8,0,0,0-11.31-11.32ZM212.44,43.56a56.06,56.06,0,0,0-79.19,0L105,71.84a8,8,0,1,0,11.31,11.31l28.28-28.28a40,40,0,0,1,56.57,56.56l-28.29,28.29a8,8,0,0,0,11.32,11.31l28.28-28.28A56.06,56.06,0,0,0,212.44,43.56Z",
   copy:
     "M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z",
   refresh:
@@ -1595,11 +1660,27 @@ export function isProgrammaticScrollActive(): boolean {
   return typeof performance !== "undefined" && performance.now() < programmaticScrollUntilMs;
 }
 
+/**
+ * Returns the dedicated scrollable Reader pane when side-by-side split view is active,
+ * or `null` in single-pane Reader mode (where the document `window` scrolls).
+ */
+export function getReaderScrollContainer(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const page = document.querySelector<HTMLElement>(".page.is-split-mode");
+  if (!page) return null;
+  return page.querySelector<HTMLElement>(".reader-pane");
+}
+
 export function captureChapterViewportTop(chapter: string): number | null {
   if (typeof window === "undefined" || typeof document === "undefined" || !isReaderViewActive()) return null;
   const sec = document.querySelector<HTMLElement>(`.chapter-section[data-chapter="${chapter}"]`);
   const anchor = sec?.querySelector<HTMLElement>(".chapter-head-row") ?? sec;
-  return anchor ? anchor.getBoundingClientRect().top + window.scrollY : null;
+  if (!anchor) return null;
+  const container = getReaderScrollContainer();
+  if (container) {
+    return anchor.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+  }
+  return anchor.getBoundingClientRect().top + window.scrollY;
 }
 
 export const CHAPTER_SLIDE_DURATION_MS = 85;
@@ -1726,18 +1807,39 @@ export const ScrollToChapter = Command.make(
           return true;
         }
         if (!isDomReady()) return false;
+        const container = getReaderScrollContainer();
         if (toTop) {
           markProgrammaticScroll(180);
-          if (window.scrollY !== 0) window.scrollTo({ top: 0, behavior: "instant" });
+          if (container) {
+            if (container.scrollTop !== 0) container.scrollTo({ top: 0, behavior: "instant" });
+          } else if (window.scrollY !== 0) {
+            window.scrollTo({ top: 0, behavior: "instant" });
+          }
         } else {
           const sec = document.querySelector<HTMLElement>(`.chapter-section[data-chapter="${chapter}"]`);
           if (!sec) return false;
           const anchor = sec.querySelector<HTMLElement>(".chapter-scroll-anchor") ?? sec;
           const marginTop = parseFloat(window.getComputedStyle(anchor).scrollMarginTop) || 44;
-          const targetY = Math.max(0, Math.round(anchor.getBoundingClientRect().top + window.scrollY - marginTop));
-          markProgrammaticScroll(180);
-          if (Math.abs(window.scrollY - targetY) >= 1) {
-            window.scrollTo({ top: targetY, behavior: "instant" });
+          if (container) {
+            const targetY = Math.max(
+              0,
+              Math.round(
+                anchor.getBoundingClientRect().top -
+                  container.getBoundingClientRect().top +
+                  container.scrollTop -
+                  marginTop,
+              ),
+            );
+            markProgrammaticScroll(180);
+            if (Math.abs(container.scrollTop - targetY) >= 1) {
+              container.scrollTo({ top: targetY, behavior: "instant" });
+            }
+          } else {
+            const targetY = Math.max(0, Math.round(anchor.getBoundingClientRect().top + window.scrollY - marginTop));
+            markProgrammaticScroll(180);
+            if (Math.abs(window.scrollY - targetY) >= 1) {
+              window.scrollTo({ top: targetY, behavior: "instant" });
+            }
           }
         }
         if (!didSlide && slideDir !== 0) {
@@ -1802,8 +1904,10 @@ export const RestoreScrollAnchor = Command.make(
       // keeps the active chapter pinned with zero CLS in Chromium/Firefox. Running manual
       // `window.scrollBy` alongside it would double-scroll; fall back only at y === 0 or
       // on engines without native scroll anchoring (e.g., WebKit).
+      const initContainer = getReaderScrollContainer();
+      const initScrollY = initContainer ? initContainer.scrollTop : window.scrollY;
       if (
-        window.scrollY > 0 &&
+        initScrollY > 0 &&
         typeof CSS !== "undefined" &&
         typeof CSS.supports === "function" &&
         CSS.supports("overflow-anchor", "auto")
@@ -1847,12 +1951,19 @@ export const RestoreScrollAnchor = Command.make(
         const sec = document.querySelector<HTMLElement>(`.chapter-section[data-chapter="${chapter}"]`);
         const anchor = sec?.querySelector<HTMLElement>(".chapter-head-row") ?? sec;
         if (!anchor) return false;
-        const nextDocTop = anchor.getBoundingClientRect().top + window.scrollY;
+        const container = getReaderScrollContainer();
+        const nextDocTop = container
+          ? anchor.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
+          : anchor.getBoundingClientRect().top + window.scrollY;
         const delta = nextDocTop - lastDocTop;
         if (Math.abs(delta) > 0.5) {
           lastDocTop = nextDocTop;
           markProgrammaticScroll(120);
-          window.scrollBy({ top: delta, left: 0, behavior: "instant" });
+          if (container) {
+            container.scrollBy({ top: delta, left: 0, behavior: "instant" });
+          } else {
+            window.scrollBy({ top: delta, left: 0, behavior: "instant" });
+          }
           return true;
         }
         return false;
@@ -2974,6 +3085,10 @@ export function persistCmd(m: {
   readonly rawCanonicalCursor?: number | null;
   readonly dockEdge: DockEdge;
   readonly dockPos?: number;
+  readonly viewMode?: ViewMode;
+  readonly splitRawSide?: SplitRawSideVal;
+  readonly splitRatio?: number;
+  readonly splitSyncedToReader?: boolean;
   readonly authorId: string;
   readonly keybindings?: Readonly<Record<string, string>>;
   readonly omniHistory?: readonly string[];
@@ -3003,6 +3118,10 @@ export function persistCmd(m: {
     ...(persistedCanonicalCursor !== undefined ? { rawCanonicalCursor: persistedCanonicalCursor } : {}),
     dockEdge: m.dockEdge,
     ...(m.dockPos !== undefined ? { dockPos: clampDockPos(m.dockPos) } : {}),
+    ...(m.viewMode !== undefined ? { viewMode: m.viewMode } : {}),
+    ...(m.splitRawSide !== undefined ? { splitRawSide: m.splitRawSide } : {}),
+    ...(m.splitRatio !== undefined && Number.isFinite(m.splitRatio) ? { splitRatio: m.splitRatio } : {}),
+    ...(m.splitSyncedToReader !== undefined ? { splitSyncedToReader: m.splitSyncedToReader } : {}),
     authorId: m.authorId,
     ...(m.keybindings && Object.keys(m.keybindings).length > 0 ? { keybindings: { ...m.keybindings } } : {}),
     ...(m.omniHistory && m.omniHistory.length > 0 ? { omniHistory: [...m.omniHistory] } : {}),
@@ -3177,7 +3296,8 @@ export function buildJumpToRefTransition(
       rawWindowStart: 0,
       chapterEditorDraft: model.currentChapter === target.chap ? model.chapterEditorDraft : null,
       openPanel: "none" as Panel,
-      viewMode: "reader" as ViewMode,
+      viewMode: (model.viewMode === "split" ? "split" : "reader") as ViewMode,
+      splitCompactPane: "reader" as const,
       chapterPickerBook: null,
       omniInput: "",
       omniCursor: 0,
