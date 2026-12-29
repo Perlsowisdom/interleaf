@@ -1700,15 +1700,15 @@ export const App = AppDef.make({
           layout.snappedToHardwareHinge && "is-hinge-snapped",
         )
         .attr("data-raw-side", model.splitRawSide)
-        .attr(
-          "style",
-          layout.isSplitActive
-            ? `--split-left: ${(layout.leftFraction * 100).toFixed(3)}%; --split-divider-w: ${layout.dividerWidthPx}px`
-            : undefined,
-        )
         .children(
           h.div
             .class("reader-pane")
+            .attr(
+              "style",
+              layout.isSplitActive && model.splitRawSide === "trailing"
+                ? `flex-basis: calc(${(layout.leftFraction * 100).toFixed(3)}% - ${(layout.dividerWidthPx / 2).toFixed(1)}px)`
+                : "",
+            )
             .on("scroll", () =>
               layout.isSplitActive
                 ? checkScrollPosition(
@@ -2523,6 +2523,12 @@ export const App = AppDef.make({
                 .attr("aria-valuenow", String(Math.round(layout.clampedReaderRatio * 100)))
                 .attr("tabindex", "0")
                 .attr("data-reader-ratio", layout.clampedReaderRatio.toFixed(4))
+                .attr(
+                  "style",
+                  layout.dividerWidthPx !== 1
+                    ? `flex-basis: ${layout.dividerWidthPx}px; width: ${layout.dividerWidthPx}px`
+                    : undefined,
+                )
                 .attr("title", "Drag to resize — double-click to reset 50/50")
                 .on("dblclick", Msg.ResetSplitRatio())
                 .on("keydown", ({ key }) => {
@@ -2538,7 +2544,16 @@ export const App = AppDef.make({
       // =====================================================================
       // LAYER 0B — RAW .LEAF WORKSPACE (full-page or side-by-side Split pane)
       // =====================================================================
-      renderRawWorkspace(h, model, tools, scriptState, splitRawTopPill),
+      renderRawWorkspace(
+        h,
+        model,
+        tools,
+        scriptState,
+        splitRawTopPill,
+        layout.isSplitActive && model.splitRawSide === "leading"
+          ? `flex-basis: calc(${(layout.leftFraction * 100).toFixed(3)}% - ${(layout.dividerWidthPx / 2).toFixed(1)}px)`
+          : "",
+      ),
         ),
 
       // =====================================================================

@@ -4227,12 +4227,14 @@ export function renderRawWorkspace(
   tools: StudyTools | null,
   state: ScriptDrawerState,
   embeddedTopPill: View.Content<Msg> | null = null,
+  splitInlineStyle?: string,
 ) {
   const layout = resolveModelSplitLayout(model);
   if (!layout.showsRaw) return null;
   return h.main
     .class("raw-main", layout.isSplitActive && "is-split")
     .attr("aria-label", "Raw .leaf source")
+    .attr("style", splitInlineStyle)
     .children(
       embeddedTopPill,
       h.div.class("raw-editor-host").children(renderRawEditorBody(h, model, tools, state)),

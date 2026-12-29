@@ -44,12 +44,15 @@ import {
 } from "../demo-provider";
 import { getStudyTools } from "../study-tools-loader";
 import {
+  AnimateSplitCrease,
+  AnimateSplitFlip,
   type AppCmd,
   type AppHandlerMap,
   type AppUpdate,
   blankStudyAuthorSlug,
   buildJumpToRefTransition,
   captureChapterViewportTop,
+  captureSplitPanePositions,
   clampDockPos,
   consumeRawEscape,
   currentNavOrigin,
@@ -399,16 +402,24 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       return $.model;
     }
     if ($.model.viewMode === "split") {
+      const prevPos = captureSplitPanePositions();
       const next = { ...$.model, splitRawSide: side };
-      return $.evolve({ splitRawSide: side }).run(persistCmd(next));
+      return $.evolve({ splitRawSide: side }).run(
+        persistCmd(next),
+        ...(prevPos ? [AnimateSplitFlip.make(prevPos)] : []),
+      );
     }
     return enterRawOrSplit($, "split", { side });
   },
   FlipSplitSide: ($) => {
     const nextSide = $.model.splitRawSide === "leading" ? ("trailing" as const) : ("leading" as const);
     if ($.model.viewMode === "split") {
+      const prevPos = captureSplitPanePositions();
       const next = { ...$.model, splitRawSide: nextSide };
-      return $.evolve({ splitRawSide: nextSide }).run(persistCmd(next));
+      return $.evolve({ splitRawSide: nextSide }).run(
+        persistCmd(next),
+        ...(prevPos ? [AnimateSplitFlip.make(prevPos)] : []),
+      );
     }
     return enterRawOrSplit($, "split", { side: nextSide });
   },
@@ -421,7 +432,10 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   ResetSplitRatio: ($) => {
     if (Math.abs($.model.splitRatio - DEFAULT_SPLIT_RATIO) < 0.0005) return $.model;
     const next = { ...$.model, splitRatio: DEFAULT_SPLIT_RATIO };
-    return $.evolve({ splitRatio: DEFAULT_SPLIT_RATIO }).run(persistCmd(next));
+    return $.evolve({ splitRatio: DEFAULT_SPLIT_RATIO }).run(
+      persistCmd(next),
+      AnimateSplitCrease.make(),
+    );
   },
   ToggleSplitSync: ($) => {
     const nextSynced = !$.model.splitSyncedToReader;

@@ -10,8 +10,11 @@ import {
   Msg,
 } from "./def";
 import {
+  DEFAULT_SPLIT_RATIO,
   detectHardwareHinge,
   splitRatioForDividerX,
+  supportsSplit,
+  type HardwareHingeGeometry,
   type SplitRawSide,
 } from "./split-layout";
 
@@ -389,9 +392,11 @@ export function checkScrollPosition(
 }
 
 /**
- * 60fps pointer-drag gesture on `.split-divider` resizing the Reader / Raw `.leaf` crease.
- * Updates `--split-left` live without VDOM thrash, snaps smoothly to 50/50 (or hardware hinge),
- * and commits `Msg.SetSplitRatio` on pointer release.
+ * 60/120fps pointer-drag gesture on `.split-divider` resizing the Reader / Raw `.leaf` crease.
+ * Caches stage bounds once on pointerdown (zero layout thrash), coalesces high-frequency
+ * pointermove events to 1 update per vsync (`requestAnimationFrame`), writes integer pixels
+ * during drag to prevent subpixel text shimmer, uses a gentle 5px center detent without any
+ * jarring 40px dead-zone jump, and commits `Msg.SetSplitRatio` cleanly on release.
  */
 export const splitDividerDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
   Effect.fnUntraced(function* (queue) {
@@ -401,10 +406,24 @@ export const splitDividerDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
     let pointerId = -1;
     let dividerEl: HTMLElement | null = null;
     let stageEl: HTMLElement | null = null;
+    let leftPaneEl: HTMLElement | null = null;
     let rawSide: SplitRawSide = "trailing";
-    let lastRatio = 0.5;
+    let stageLeft = 0;
+    let stageWidth = 1;
+    let dividerWidth = 1;
+    let activeHinge: HardwareHingeGeometry | null = null;
+    let lastRatio = DEFAULT_SPLIT_RATIO;
+    let latestClientX = 0;
+    let rafId: number | null = null;
 
-    const cleanup = () => {
+    const cleanup = (commitPercent?: number) => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (leftPaneEl && commitPercent !== undefined) {
+        leftPaneEl.style.flexBasis = `calc(${(commitPercent * 100).toFixed(3)}% - ${(dividerWidth / 2).toFixed(1)}px)`;
+      }
       dragging = false;
       pointerId = -1;
       dividerEl?.classList.remove("is-dragging");
@@ -412,6 +431,34 @@ export const splitDividerDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
       document.body.classList.remove("is-split-dragging");
       dividerEl = null;
       stageEl = null;
+      leftPaneEl = null;
+      activeHinge = null;
+    };
+
+    const applyDragFrame = () => {
+      rafId = null;
+      if (!dragging || !leftPaneEl) return;
+      const localX = latestClientX - stageLeft;
+      let nextRatio = splitRatioForDividerX(localX, rawSide, stageWidth, false, activeHinge);
+      // Gentle <= 5px magnetic center detent (never a wide sticky dead-zone jump).
+      const centerFraction = activeHinge
+        ? activeHinge.leftPaneRatio
+        : DEFAULT_SPLIT_RATIO;
+      const centerX = centerFraction * stageWidth;
+      if (Math.abs(localX - centerX) <= 5) {
+        nextRatio = DEFAULT_SPLIT_RATIO;
+      }
+      lastRatio = nextRatio;
+      const leftFrac =
+        nextRatio === DEFAULT_SPLIT_RATIO && activeHinge
+          ? activeHinge.leftPaneRatio
+          : rawSide === "trailing"
+            ? nextRatio
+            : 1 - nextRatio;
+      // Mutate flexBasis directly on the visual left pane (ZERO ancestor CSS-variable cascade
+      // across thousands of syntax tokens) in integer pixels to eliminate subpixel text shimmer.
+      const leftPx = Math.round(leftFrac * (stageWidth - dividerWidth));
+      leftPaneEl.style.flexBasis = `${leftPx}px`;
     };
 
     const onPointerDown = (ev: PointerEvent) => {
@@ -425,13 +472,24 @@ export const splitDividerDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
       if (!stage) return;
 
       if (ev.cancelable) ev.preventDefault();
+      const rect = stage.getBoundingClientRect();
+      stageLeft = rect.left;
+      stageWidth = Math.max(1, rect.width);
+      dividerWidth = Math.max(1, Math.round(divider.getBoundingClientRect().width) || 1);
+      activeHinge = detectHardwareHinge();
+      rawSide = stage.dataset.rawSide === "leading" ? "leading" : "trailing";
+      leftPaneEl = stage.querySelector<HTMLElement>(
+        rawSide === "leading" ? ".raw-main.is-split" : ".reader-pane",
+      );
+      if (!leftPaneEl) return;
       dragging = true;
       pointerId = ev.pointerId;
       dividerEl = divider;
       stageEl = stage;
-      rawSide = stage.dataset.rawSide === "leading" ? "leading" : "trailing";
       const parsedCur = parseFloat(divider.dataset.readerRatio ?? "0.5");
-      lastRatio = Number.isFinite(parsedCur) ? parsedCur : 0.5;
+      lastRatio = Number.isFinite(parsedCur) ? parsedCur : DEFAULT_SPLIT_RATIO;
+      latestClientX = ev.clientX;
+      stage.classList.remove("is-animating-split");
       divider.classList.add("is-dragging");
       stage.classList.add("is-resizing-split");
       document.body.classList.add("is-split-dragging");
@@ -445,19 +503,27 @@ export const splitDividerDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
     const onPointerMove = (ev: PointerEvent) => {
       if (!dragging || ev.pointerId !== pointerId || !stageEl) return;
       if (ev.cancelable) ev.preventDefault();
-      const rect = stageEl.getBoundingClientRect();
-      const localX = ev.clientX - rect.left;
-      const hinge = detectHardwareHinge();
-      const nextRatio = splitRatioForDividerX(localX, rawSide, rect.width, true, hinge);
-      lastRatio = nextRatio;
-      const leftFrac = rawSide === "trailing" ? nextRatio : 1 - nextRatio;
-      stageEl.style.setProperty("--split-left", `${(leftFrac * 100).toFixed(3)}%`);
+      latestClientX = ev.clientX;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(applyDragFrame);
+      }
     };
 
     const finish = (commit: boolean, ev: PointerEvent) => {
       if (!dragging || ev.pointerId !== pointerId) return;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+        applyDragFrame();
+      }
       const activeDivider = dividerEl;
       const finalRatio = lastRatio;
+      const commitLeftFrac =
+        finalRatio === DEFAULT_SPLIT_RATIO && activeHinge
+          ? activeHinge.leftPaneRatio
+          : rawSide === "trailing"
+            ? finalRatio
+            : 1 - finalRatio;
       if (activeDivider) {
         try {
           if (activeDivider.hasPointerCapture(ev.pointerId)) {
@@ -467,7 +533,7 @@ export const splitDividerDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
           // Ignore release errors
         }
       }
-      cleanup();
+      cleanup(commit ? commitLeftFrac : undefined);
       if (commit) {
         Queue.offerUnsafe(queue, Msg.SetSplitRatio({ ratio: finalRatio }));
       }
@@ -497,25 +563,48 @@ export const splitDividerDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
 
 /**
  * Tracks viewport width across browser resizes, orientation turns, and Duo fold/unfold transitions.
+ * Emits immediately when crossing the 600px split threshold (instant fold/unfold), and debounces
+ * non-threshold width updates so continuous window resizing triggers zero VDOM re-renders per frame.
  */
 export const viewportResizeStream: Stream.Stream<Msg> = Stream.callback<Msg>(
   Effect.fnUntraced(function* (queue) {
     if (typeof window === "undefined") return;
     let rafId: number | null = null;
-    let lastW = Math.round(window.innerWidth);
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastDispatchedW = Math.round(window.innerWidth);
+    let lastCanSplit = supportsSplit(lastDispatchedW);
 
-    const emit = () => {
-      rafId = null;
-      const w = Math.round(window.innerWidth);
-      if (w !== lastW && w > 0) {
-        lastW = w;
+    const dispatchWidth = (w: number) => {
+      if (w > 0 && w !== lastDispatchedW) {
+        lastDispatchedW = w;
+        lastCanSplit = supportsSplit(w);
         Queue.offerUnsafe(queue, Msg.ViewportResized({ width: w }));
       }
     };
 
+    const checkThreshold = () => {
+      rafId = null;
+      const w = Math.round(window.innerWidth);
+      if (w <= 0) return;
+      const canNow = supportsSplit(w);
+      if (canNow !== lastCanSplit) {
+        if (settleTimer !== null) {
+          clearTimeout(settleTimer);
+          settleTimer = null;
+        }
+        dispatchWidth(w);
+        return;
+      }
+      if (settleTimer !== null) clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        dispatchWidth(Math.round(window.innerWidth));
+      }, 150);
+    };
+
     const onResize = () => {
       if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(emit);
+      rafId = window.requestAnimationFrame(checkThreshold);
     };
 
     yield* Effect.acquireRelease(
@@ -528,6 +617,7 @@ export const viewportResizeStream: Stream.Stream<Msg> = Stream.callback<Msg>(
           window.removeEventListener("resize", onResize);
           window.visualViewport?.removeEventListener("resize", onResize);
           if (rafId !== null) window.cancelAnimationFrame(rafId);
+          if (settleTimer !== null) clearTimeout(settleTimer);
         }),
     );
   }),

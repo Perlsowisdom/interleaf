@@ -1755,6 +1755,99 @@ function triggerChapterSlide(dir: number): void {
   };
 }
 
+let activeSplitFlipAnims: Animation[] = [];
+let activeSplitAnimTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function captureSplitPanePositions(): {
+  readonly readerLeft: number;
+  readonly rawLeft: number;
+  readonly dividerLeft: number;
+} | null {
+  if (typeof document === "undefined") return null;
+  const stage = document.querySelector<HTMLElement>(".split-stage.is-active");
+  if (!stage) return null;
+  const reader = stage.querySelector<HTMLElement>(".reader-pane");
+  const raw = stage.querySelector<HTMLElement>(".raw-main.is-split");
+  const divider = stage.querySelector<HTMLElement>(".split-divider");
+  if (!reader || !raw || !divider) return null;
+  return {
+    readerLeft: reader.getBoundingClientRect().left,
+    rawLeft: raw.getBoundingClientRect().left,
+    dividerLeft: divider.getBoundingClientRect().left,
+  };
+}
+
+/**
+ * Pure GPU-composited FLIP animation when swapping Reader & Raw `.leaf` sides (`Left <-> Right`).
+ * Animates only `transform: translate3d(...)` so zero layout reflow runs during the glide.
+ */
+export const AnimateSplitFlip = Command.make(
+  "AnimateSplitFlip",
+  {
+    args: {
+      readerLeft: Schema.Number,
+      rawLeft: Schema.Number,
+      dividerLeft: Schema.Number,
+    },
+  },
+  ({ readerLeft, rawLeft, dividerLeft }) =>
+    Effect.sync(() => {
+      if (typeof window === "undefined" || typeof document === "undefined") return Component.noop;
+      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return Component.noop;
+      for (const a of activeSplitFlipAnims) a.cancel();
+      activeSplitFlipAnims = [];
+      window.requestAnimationFrame(() => {
+        const stage = document.querySelector<HTMLElement>(".split-stage.is-active");
+        if (!stage) return;
+        const pairs: ReadonlyArray<readonly [HTMLElement | null, number]> = [
+          [stage.querySelector<HTMLElement>(".reader-pane"), readerLeft],
+          [stage.querySelector<HTMLElement>(".raw-main.is-split"), rawLeft],
+          [stage.querySelector<HTMLElement>(".split-divider"), dividerLeft],
+        ];
+        const nextAnims: Animation[] = [];
+        for (const [el, prevX] of pairs) {
+          if (!el || typeof el.animate !== "function") continue;
+          const dx = prevX - el.getBoundingClientRect().left;
+          if (Math.abs(dx) < 2) continue;
+          const anim = el.animate(
+            [
+              { transform: `translate3d(${dx}px, 0, 0)` },
+              { transform: "translate3d(0, 0, 0)" },
+            ],
+            {
+              duration: 240,
+              easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+              fill: "none",
+            },
+          );
+          nextAnims.push(anim);
+        }
+        activeSplitFlipAnims = nextAnims;
+      });
+      return Component.noop;
+    }),
+);
+
+/**
+ * Enables a brief smooth flex-basis transition for discrete crease snaps (Reset 50/50, keyboard nudge)
+ * without ever lagging pointer drags or OS window resizes.
+ */
+export const AnimateSplitCrease = Command.make("AnimateSplitCrease", {}, () =>
+  Effect.sync(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") return Component.noop;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return Component.noop;
+    const stage = document.querySelector<HTMLElement>(".split-stage.is-active");
+    if (!stage) return Component.noop;
+    stage.classList.add("is-animating-split");
+    if (activeSplitAnimTimer !== null) clearTimeout(activeSplitAnimTimer);
+    activeSplitAnimTimer = setTimeout(() => {
+      activeSplitAnimTimer = null;
+      stage.classList.remove("is-animating-split");
+    }, 230);
+    return Component.noop;
+  }),
+);
+
 /**
  * Deterministic instant scroll positioning for chapter turns and jumps, immune to keyed DOM
  * reorders, 5ms time-sliced VDOM commits, and browser `overflow-anchor` fights.
