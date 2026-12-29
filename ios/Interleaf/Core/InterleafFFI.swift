@@ -3,13 +3,39 @@ import InterleafCoreFFI
 
 /// Thread-safe Swift bridge into the zero-dependency Rust `interleaf-core` and `interleaf-import` engine.
 enum InterleafFFI {
+    private struct PhraseSpanCacheKey: Hashable {
+        let text: String
+        let quote: String
+        let all: Bool
+    }
+
+    private struct DocQueryPayload: Encodable {
+        let query: String
+        let doc: ParsedDocument
+        let activeTranslation: String
+        let includeComputedRules: Bool
+    }
+
+    private struct DocRulesPayload: Encodable {
+        let doc: ParsedDocument
+        let activeTranslation: String
+    }
+
+    private struct DocMutationPayload: Encodable {
+        let op: String
+        let doc: ParsedDocument
+        let ref: String
+    }
+
     private static let decoder = JSONDecoder()
     private static let encoder = JSONEncoder()
     private static let syncLock = NSLock()
+    private static let phraseCacheLock = NSLock()
     nonisolated(unsafe) private static var lastCorpusSig = ""
     nonisolated(unsafe) private static var lastCorpusRevision: Int = -1
     nonisolated(unsafe) private static var lastCorpusCount: Int = -1
     nonisolated(unsafe) private static var searchPackLoaded = false
+    nonisolated(unsafe) private static var phraseSpanCache: [PhraseSpanCacheKey: [CorePhraseSpan]] = [:]
 
     private static func takeString(_ ptr: UnsafeMutablePointer<CChar>?) -> String {
         guard let ptr else { return "" }
@@ -22,9 +48,9 @@ enum InterleafFFI {
         return String(data: data, encoding: .utf8)
     }
 
-    private static func docJSONObject(_ doc: ParsedDocument) -> Any? {
-        guard let data = try? encoder.encode(doc) else { return nil }
-        return try? JSONSerialization.jsonObject(with: data)
+    private static func encodeCodableJSON<T: Encodable>(_ value: T) -> String? {
+        guard let data = try? encoder.encode(value) else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     // MARK: - Parse, Merge, Format & Order
@@ -155,6 +181,14 @@ enum InterleafFFI {
 
     // MARK: - Corpus, Queries & Rules
 
+    static func markCorpusRevisionSynced(_ corpusRevision: Int, verseCount: Int) {
+        syncLock.lock()
+        if !lastCorpusSig.isEmpty && lastCorpusCount == verseCount {
+            lastCorpusRevision = corpusRevision
+        }
+        syncLock.unlock()
+    }
+
     static func ensureCorpusSynced(_ verses: [VerseEntry], corpusRevision: Int? = nil) {
         if let rev = corpusRevision {
             syncLock.lock()
@@ -176,9 +210,9 @@ enum InterleafFFI {
         syncLock.lock()
         defer { syncLock.unlock() }
         if sig == lastCorpusSig {
+            lastCorpusCount = verses.count
             if let rev = corpusRevision {
                 lastCorpusRevision = rev
-                lastCorpusCount = verses.count
             }
             return
         }
@@ -186,9 +220,9 @@ enum InterleafFFI {
         if verses.isEmpty {
             _ = "".withCString { takeString(interleaf_load_corpus($0)) }
             lastCorpusSig = sig
+            lastCorpusCount = 0
             if let rev = corpusRevision {
                 lastCorpusRevision = rev
-                lastCorpusCount = 0
             }
             return
         }
@@ -205,12 +239,11 @@ enum InterleafFFI {
         let tsv = lines.joined(separator: "\n")
         _ = tsv.withCString { takeString(interleaf_load_corpus($0)) }
         lastCorpusSig = sig
+        lastCorpusCount = verses.count
         if let rev = corpusRevision {
             lastCorpusRevision = rev
-            lastCorpusCount = verses.count
         } else {
             lastCorpusRevision = -1
-            lastCorpusCount = -1
         }
     }
 
@@ -247,14 +280,12 @@ enum InterleafFFI {
         corpusRevision: Int? = nil
     ) -> CoreQueryResult {
         ensureCorpusSynced(verses, corpusRevision: corpusRevision)
-        guard let docObj = docJSONObject(doc),
-              let str = encodeJSON([
-                  "query": query,
-                  "doc": docObj,
-                  "activeTranslation": activeTranslation.rawValue,
-                  "includeComputedRules": includeComputedRules,
-              ])
-        else {
+        guard let str = encodeCodableJSON(DocQueryPayload(
+            query: query,
+            doc: doc,
+            activeTranslation: activeTranslation.rawValue,
+            includeComputedRules: includeComputedRules
+        )) else {
             return CoreQueryResult(ok: false, error: "Encoding error", hint: nil, hintQuery: nil, target: "artifacts", groupBy: nil, total: 0, count: 0, items: [])
         }
         let out = str.withCString { takeString(interleaf_evaluate_query($0)) }
@@ -274,12 +305,10 @@ enum InterleafFFI {
     ) -> [MarkArtifact] {
         guard !doc.rules.isEmpty, !verses.isEmpty else { return [] }
         ensureCorpusSynced(verses, corpusRevision: corpusRevision)
-        guard let docObj = docJSONObject(doc),
-              let str = encodeJSON([
-                  "doc": docObj,
-                  "activeTranslation": translation.rawValue,
-              ])
-        else {
+        guard let str = encodeCodableJSON(DocRulesPayload(
+            doc: doc,
+            activeTranslation: translation.rawValue
+        )) else {
             return []
         }
         let out = str.withCString { takeString(interleaf_evaluate_rules($0)) }
@@ -299,12 +328,10 @@ enum InterleafFFI {
     ) -> ParsedDocument {
         guard doc.rules.contains(where: { !$0.applyTags.isEmpty }) else { return doc }
         ensureCorpusSynced(verses, corpusRevision: corpusRevision)
-        guard let docObj = docJSONObject(doc),
-              let str = encodeJSON([
-                  "doc": docObj,
-                  "activeTranslation": translation.rawValue,
-              ])
-        else {
+        guard let str = encodeCodableJSON(DocRulesPayload(
+            doc: doc,
+            activeTranslation: translation.rawValue
+        )) else {
             return doc
         }
         let out = str.withCString { takeString(interleaf_apply_tag_rules($0)) }
@@ -479,9 +506,7 @@ enum InterleafFFI {
     }
 
     static func applyDocMutation(op: String, doc: ParsedDocument, ref: String) -> String {
-        guard let docObj = docJSONObject(doc),
-              let str = encodeJSON(["op": op, "doc": docObj, "ref": ref])
-        else {
+        guard let str = encodeCodableJSON(DocMutationPayload(op: op, doc: doc, ref: ref)) else {
             return "[]"
         }
         return str.withCString { takeString(interleaf_apply_mutation($0)) }
@@ -663,6 +688,14 @@ enum InterleafFFI {
         all: Bool = false
     ) -> [CorePhraseSpan] {
         guard !text.isEmpty, !quote.isEmpty else { return [] }
+        let key = PhraseSpanCacheKey(text: text, quote: quote, all: all)
+        phraseCacheLock.lock()
+        if let hit = phraseSpanCache[key] {
+            phraseCacheLock.unlock()
+            return hit
+        }
+        phraseCacheLock.unlock()
+
         let payload: [String: Any] = [
             "text": text,
             "quote": quote,
@@ -670,12 +703,20 @@ enum InterleafFFI {
         ]
         guard let str = encodeJSON(payload) else { return [] }
         let out = str.withCString { takeString(interleaf_find_phrase_spans($0)) }
-        guard !out.isEmpty, out != "[]",
-              let outData = out.data(using: .utf8),
-              let spans = try? decoder.decode([CorePhraseSpan].self, from: outData)
-        else {
-            return []
+        let spans: [CorePhraseSpan]
+        if !out.isEmpty, out != "[]",
+           let outData = out.data(using: .utf8),
+           let decoded = try? decoder.decode([CorePhraseSpan].self, from: outData) {
+            spans = decoded
+        } else {
+            spans = []
         }
+        phraseCacheLock.lock()
+        if phraseSpanCache.count >= 4_096 {
+            phraseSpanCache.removeAll(keepingCapacity: true)
+        }
+        phraseSpanCache[key] = spans
+        phraseCacheLock.unlock()
         return spans
     }
 

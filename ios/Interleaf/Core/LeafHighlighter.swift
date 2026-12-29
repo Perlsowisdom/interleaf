@@ -720,6 +720,16 @@ enum LeafHighlighter {
         result.append(chunk)
     }
 
+    private struct NoteLineCacheKey: Hashable {
+        let raw: String
+        let isDark: Bool
+        let fontStyle: NoteRenderedFontStyle
+        let fontSizeTenths: Int
+    }
+
+    private static let noteLineCacheLock = NSLock()
+    nonisolated(unsafe) private static var noteLineCache: [NoteLineCacheKey: AttributedString] = [:]
+
     /// Builds a SwiftUI `AttributedString` for rendered note prose turning every `[[ref]]` wiki link,
     /// `@BOOK.CH.V` mention, `http(s)://` URL, and lightweight `*italic*` / `**bold**` emphasis into styled runs.
     static func attributedNoteLine(
@@ -728,11 +738,30 @@ enum LeafHighlighter {
         fontStyle: NoteRenderedFontStyle = .serif,
         fontSize: CGFloat = 15
     ) -> AttributedString {
+        let key = NoteLineCacheKey(
+            raw: raw,
+            isDark: palette.isDark,
+            fontStyle: fontStyle,
+            fontSizeTenths: Int((fontSize * 10).rounded())
+        )
+        noteLineCacheLock.lock()
+        if let hit = noteLineCache[key] {
+            noteLineCacheLock.unlock()
+            return hit
+        }
+        noteLineCacheLock.unlock()
+
         var result = AttributedString()
         for part in splitNoteEmphasis(raw) {
             if part.kind == .marker { continue }
             appendStyledChunk(part.text, emph: part.kind, fontStyle: fontStyle, fontSize: fontSize, to: &result, palette: palette)
         }
+        noteLineCacheLock.lock()
+        if noteLineCache.count >= 2_048 {
+            noteLineCache.removeAll(keepingCapacity: true)
+        }
+        noteLineCache[key] = result
+        noteLineCacheLock.unlock()
         return result
     }
 

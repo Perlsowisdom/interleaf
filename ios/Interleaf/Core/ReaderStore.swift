@@ -249,20 +249,26 @@ final class ReaderStore {
                 }
                 if viewMode == .raw && isPrimarySolo && openPanel == .none && selection == nil && engraveRequest == nil {
                     // Separate in time: while typing in Raw solo, only parse primaryDoc for live diagnostics
-                    // and defer Reader-only rule/index derivation until returning to Reader or opening a panel.
-                    self.primaryDoc = InterleafFFI.parseDocument(source)
+                    // and defer Reader-only rule/index derivation and disk writes until returning or settling.
+                    let parsed = InterleafFFI.parseDocument(source)
+                    self.primaryDoc = parsed
+                    self.primaryProposals = Self.collectPrimaryProposals(from: parsed)
                     self.readerWorkspaceDirty = true
+                    persistStateDebouncedForRaw()
                 } else if viewMode == .split && isPrimarySolo && openPanel == .none && selection == nil && engraveRequest == nil {
-                    // In Split view, parse immediately for 0ms Raw diagnostics and lightly debounce Reader recompute.
-                    self.primaryDoc = InterleafFFI.parseDocument(source)
+                    // In Split view, parse immediately for 0ms Raw diagnostics and lightly debounce Reader recompute & disk writes.
+                    let parsed = InterleafFFI.parseDocument(source)
+                    self.primaryDoc = parsed
+                    self.primaryProposals = Self.collectPrimaryProposals(from: parsed)
                     self.readerWorkspaceDirty = true
                     scheduleSplitWorkspaceRecompute()
+                    persistStateDebouncedForRaw()
                 } else {
                     splitLiveRecomputeTask?.cancel()
                     splitLiveRecomputeTask = nil
                     recomputeWorkspace()
+                    persistState()
                 }
-                persistState()
                 let hasSyntaxErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
                 if !isApplyingRemoteSync && !hasSyntaxErrors && isAccountWorkspace && accountGrant != nil {
                     accountSync.sendEdit(source, forceUnion: false)
@@ -595,10 +601,17 @@ final class ReaderStore {
     var commits: [StudyCommit] = []
 
     // Reading navigation
+    @ObservationIgnored private var isIncrementalStreamExtend = false
     var visibleChapters: [String] {
         didSet {
             if visibleChapters != oldValue && !isBatchingLayerUpdate && hasLargeActiveLayer {
-                recomputeWorkspace()
+                if isIncrementalStreamExtend {
+                    scheduleLargeLayerWorkspaceRefresh()
+                } else {
+                    largeLayerRefreshTask?.cancel()
+                    largeLayerRefreshTask = nil
+                    recomputeWorkspace()
+                }
             }
         }
     }
@@ -988,6 +1001,7 @@ final class ReaderStore {
 
     // Derived workspace (recomputed whenever source, layers, translation, or corpus changes)
     private(set) var primaryDoc: ParsedDocument = .empty
+    private(set) var primaryProposals: [TriageProposalItem] = []
     private(set) var activeEditableLayerDoc: ParsedDocument = .empty
     private(set) var mergedDoc: ParsedDocument = .empty
     private(set) var workspaceRevision: Int = 0
@@ -1008,6 +1022,8 @@ final class ReaderStore {
     private var lastCorpusRevision: Int = -1
     private var toastDismissTask: Task<Void, Never>?
     private var prefsPersistTask: Task<Void, Never>?
+    @ObservationIgnored private var rawPersistTask: Task<Void, Never>?
+    @ObservationIgnored private var largeLayerRefreshTask: Task<Void, Never>?
     private let accountOAuth = RouteBibleOAuthCoordinator()
     private let accountSync = RouteBibleLiveSyncClient()
     private var isApplyingRemoteSync: Bool = false
@@ -1149,11 +1165,24 @@ final class ReaderStore {
         }
     }
 
+    private func scheduleLargeLayerWorkspaceRefresh() {
+        largeLayerRefreshTask?.cancel()
+        largeLayerRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self, self.hasLargeActiveLayer else { return }
+            self.largeLayerRefreshTask = nil
+            self.recomputeWorkspace()
+        }
+    }
+
     func recomputeWorkspace() {
+        largeLayerRefreshTask?.cancel()
+        largeLayerRefreshTask = nil
         readerWorkspaceDirty = false
         lastCorpusRevision = corpus.revision
         let primary = InterleafFFI.parseDocument(source)
         self.primaryDoc = primary
+        self.primaryProposals = Self.collectPrimaryProposals(from: primary)
 
         let enabled = layers.filter(\.enabled)
         if !primaryEnabled, enabled.count == 1, enabled[0].isEditable {
@@ -1719,7 +1748,9 @@ final class ReaderStore {
               let next = BibleCanon.nextChapter(after: last),
               !visibleChapters.contains(next)
         else { return false }
+        isIncrementalStreamExtend = true
         visibleChapters.append(next)
+        isIncrementalStreamExtend = false
         return true
     }
 
@@ -1729,12 +1760,14 @@ final class ReaderStore {
               let prev = BibleCanon.prevChapter(before: first),
               !visibleChapters.contains(prev)
         else { return false }
+        isIncrementalStreamExtend = true
         visibleChapters.insert(prev, at: 0)
         if visibleChapters.count > Self.maxStreamChapters,
            let curIdx = visibleChapters.firstIndex(of: currentChapter),
            curIdx <= visibleChapters.count - 4 {
             visibleChapters.removeLast()
         }
+        isIncrementalStreamExtend = false
         return true
     }
 
@@ -2006,10 +2039,6 @@ final class ReaderStore {
             }
         }
         return unskipped + deferred
-    }
-
-    var primaryProposals: [TriageProposalItem] {
-        Self.collectPrimaryProposals(from: primaryDoc)
     }
 
     var orderedTriageQueue: [TriageProposalItem] {
@@ -5012,7 +5041,7 @@ final class ReaderStore {
         persistState()
     }
 
-    static func resolveSaveableQuery(_ raw: String) -> String? {
+    nonisolated static func resolveSaveableQuery(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if trimmed.hasPrefix("#"), trimmed.count > 1, !trimmed.contains(where: \.isWhitespace) {
@@ -5156,10 +5185,32 @@ final class ReaderStore {
     }
 
     func flushPendingPersistence() {
+        if rawPersistTask != nil {
+            rawPersistTask?.cancel()
+            rawPersistTask = nil
+            persistState()
+        }
+        if prefsPersistTask != nil {
+            prefsPersistTask?.cancel()
+            prefsPersistTask = nil
+            persistPrefsNow()
+        }
         Self.statePersistQueue.sync {}
     }
 
+    private func persistStateDebouncedForRaw() {
+        rawPersistTask?.cancel()
+        rawPersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self else { return }
+            self.rawPersistTask = nil
+            self.persistState()
+        }
+    }
+
     private func persistState() {
+        rawPersistTask?.cancel()
+        rawPersistTask = nil
         let leafURL = documentsDir.appendingPathComponent(Self.primaryFileName)
         let sourceSnapshot = source
         let genBox = persistGen

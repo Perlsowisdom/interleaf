@@ -23,7 +23,14 @@ struct RootReaderView: View {
 
     var body: some View {
         let p = store.palette
-        let isDockHidden = dockHiddenByScroll || keyboardVisible || store.selection != nil || store.openPanel != .none || store.engraveRequest != nil || store.pendingConvert != nil
+        let isDockHidden = dockHiddenByScroll
+            || keyboardVisible
+            || store.selection != nil
+            || store.openPanel != .none
+            || store.engraveRequest != nil
+            || store.pendingConvert != nil
+            || store.pendingSheetAction != nil
+            || pendingFileImporter
 
         GeometryReader { geo in
             let canSplit = SplitLayoutSpec.supportsSplit(containerWidth: geo.size.width)
@@ -51,7 +58,8 @@ struct RootReaderView: View {
                 SplitPaneLayout(geometry: layout, dividerHitThickness: 16) {
                     ReaderStreamView(
                         store: store,
-                        dockHidden: readerDockHidden
+                        dockHidden: readerDockHidden,
+                        effectiveDockHidden: isDockHidden
                     )
                     .clipped()
                     .opacity(layout.showsReader ? 1 : 0)
@@ -64,6 +72,7 @@ struct RootReaderView: View {
                         RawWorkspaceView(
                             store: store,
                             dockHidden: rawDockHidden,
+                            effectiveDockHidden: isDockHidden,
                             keyboardVisible: keyboardVisible,
                             isSplitMode: layout.isSplitActive,
                             onRequestImportFile: { fileImporterPresented = true },
@@ -141,17 +150,17 @@ struct RootReaderView: View {
                 }
 
                 // Layer 0 — Floating Liquid Glass Pill + Sibling Reader/Raw FAB
+                // Pure GPU translation keeps opacity == 1.0 and scale == 1.0 so iOS 26 Liquid Glass
+                // never enters offscreen group-opacity compositing or flashes its live backdrop.
                 FloatingDockView(
                     store: store,
                     canSplit: canSplit,
                     isSplitActive: layout.isSplitActive
                 )
-                .offset(y: isDockHidden ? 96 : 0)
-                .scaleEffect(isDockHidden ? 0.94 : 1.0, anchor: .bottom)
-                .opacity(isDockHidden ? 0 : 1)
+                .offset(y: isDockHidden ? 130 : 0)
                 .allowsHitTesting(!isDockHidden)
                 .accessibilityHidden(isDockHidden)
-                .animation(InterleafMotion.snap, value: isDockHidden)
+                .animation(reduceMotion ? nil : InterleafMotion.dockSpring, value: isDockHidden)
                 .zIndex(20)
             }
             .onAppear {
@@ -173,8 +182,26 @@ struct RootReaderView: View {
             dockHiddenByScroll = false
         }
         .onChange(of: store.openPanel) { _, newPanel in
-            if newPanel == .none {
+            if newPanel == .none
+                && store.selection == nil
+                && store.engraveRequest == nil
+                && store.pendingSheetAction == nil
+                && !pendingFileImporter {
                 dockHiddenByScroll = false
+            }
+        }
+        .onChange(of: store.selection) { oldSel, newSel in
+            if oldSel == nil, newSel != nil {
+                if store.pendingNotePrefill != nil {
+                    passageDetent = .large
+                } else if let compare = store.xrefCompare {
+                    passageDetent = PassageSheetView.preferredDetent(
+                        for: compare,
+                        artifacts: store.mergedDoc.artifacts
+                    )
+                } else {
+                    passageDetent = .medium
+                }
             }
         }
         .preferredColorScheme(store.theme.colorScheme)
@@ -504,9 +531,17 @@ struct RootReaderView: View {
             let selected = detents.contains(candidate) ? candidate : .height(baseH)
             return FastSheetDetentSpec(detents: detents, selected: selected)
         case .passage:
+            let resolvedPassageDetent: PresentationDetent = {
+                if passageDetent != .medium { return passageDetent }
+                if store.pendingNotePrefill != nil { return .large }
+                if let compare = store.xrefCompare {
+                    return PassageSheetView.preferredDetent(for: compare, artifacts: store.mergedDoc.artifacts)
+                }
+                return .medium
+            }()
             return FastSheetDetentSpec(
                 detents: [.medium, .fraction(0.76), .large],
-                selected: FastDetent.fromSwiftUI(passageDetent, fallback: .medium)
+                selected: FastDetent.fromSwiftUI(resolvedPassageDetent, fallback: .medium)
             )
         case .spaces:
             return FastSheetDetentSpec(
@@ -758,9 +793,7 @@ struct RootReaderView: View {
 
     private func handleStepChapterCommand(delta: Int) {
         guard activeSheet == nil else { return }
-        let moved = withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-            delta < 0 ? store.goToPreviousChapter() : store.goToNextChapter()
-        }
+        let moved = delta < 0 ? store.goToPreviousChapter() : store.goToNextChapter()
         if moved {
             dockHiddenByScroll = false
             InterleafHaptics.medium()
@@ -892,6 +925,16 @@ enum RootSheetKind: Equatable {
     case triage
     case engraver(EngraveRequest)
     case convert
+
+    /// True when both sheets occupy the same logical slot (e.g. extending a verse range
+    /// inside `.passage` updates `PassageSheetView` in place without tearing down `@State` or keyboard).
+    func isSameSlot(as other: RootSheetKind) -> Bool {
+        if self == other { return true }
+        if case .passage = self, case .passage = other {
+            return true
+        }
+        return false
+    }
 }
 
 enum ReaderBareKeyAction: Equatable {
@@ -1364,8 +1407,10 @@ private struct FastSheetHost: UIViewControllerRepresentable {
 
             let target = parent.activeSheet
 
-            // 1. Same sheet still active -> update theme, dynamic fold/unfold environment & detents/size in place (<= 80ms)
-            if let target, target == presentedSheet, let hc = presentedHC {
+            // 1. Same sheet slot still active -> update theme, dynamic fold/unfold environment & detents/size
+            // in place without resetting SwiftUI `@State` or dismissing the keyboard.
+            if let target, let current = presentedSheet, target.isSameSlot(as: current), let hc = presentedHC {
+                presentedSheet = target
                 let style: UIUserInterfaceStyle = parent.isDark ? .dark : .light
                 if hc.overrideUserInterfaceStyle != style {
                     hc.overrideUserInterfaceStyle = style
@@ -1560,27 +1605,33 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             appliedDetentSpec = parent.detentSpec
             appliedPresentationMode = mode
 
-            // Note: keep initial alpha >= 0.2 (> 0.01 UIKit hidden threshold) so first-responder focus
-            // and software keyboard presentation succeed immediately on frame 1.
+            // Present with animated:false so UIKit's stock ~400ms transition never blocks interaction,
+            // then run a crisp <=80ms GPU transform slide while keeping `sheetView.alpha == 1.0`
+            // (zero dimming-scrim bleed-through flash) and fading the dimming backdrop in sync.
             activePresenter.present(hc, animated: false) { [weak self] in
                 guard let self, let h = self.hostVC else { return }
                 self.sync(host: h)
             }
-            if let sheetView = hc.presentationController?.presentedView {
-                sheetView.alpha = 0.2
+            if let pc = hc.presentationController, let sheetView = pc.presentedView {
+                let backdropViews = (pc.containerView?.subviews ?? []).filter { $0 !== sheetView }
+                for bv in backdropViews {
+                    bv.alpha = 0
+                }
                 switch mode {
                 case .desktopFormSheet:
                     sheetView.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
                 case .compactBottomSheet:
-                    sheetView.transform = CGAffineTransform(translationX: 0, y: 18)
+                    sheetView.transform = CGAffineTransform(translationX: 0, y: 24)
                 }
                 UIView.animate(
                     withDuration: InterleafMotion.snapDuration,
                     delay: 0,
                     options: [.curveEaseOut, .allowUserInteraction]
                 ) {
-                    sheetView.alpha = 1
                     sheetView.transform = .identity
+                    for bv in backdropViews {
+                        bv.alpha = 1
+                    }
                 }
             }
         }

@@ -108,6 +108,42 @@ final class VerseDragHitRegistry {
 struct FlowingParagraphView: UIViewRepresentable {
     static let spotlightDimFactor: CGFloat = 0.42
 
+    private static let regexCacheLock = NSLock()
+    nonisolated(unsafe) private static var regexCache: [String: NSRegularExpression] = [:]
+
+    private static func cachedCaseInsensitiveRegex(_ pattern: String) -> NSRegularExpression? {
+        regexCacheLock.lock()
+        if let hit = regexCache[pattern] {
+            regexCacheLock.unlock()
+            return hit
+        }
+        regexCacheLock.unlock()
+        guard let compiled = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else {
+            return nil
+        }
+        regexCacheLock.lock()
+        if regexCache.count >= 1_024 {
+            regexCache.removeAll(keepingCapacity: true)
+        }
+        regexCache[pattern] = compiled
+        regexCacheLock.unlock()
+        return compiled
+    }
+
+    fileprivate struct QuickRenderKey: Equatable {
+        let firstRef: String
+        let count: Int
+        let translation: BibleTranslation
+        let v11n: VersificationMode
+        let layout: ReaderLayout
+        let fontFamily: ReaderFontFamily
+        let isDark: Bool
+        let workspaceRevision: Int
+        let corpusRevision: Int
+        let selectedSubset: [String]
+        let spotlightSubset: [String]
+    }
+
     fileprivate struct RenderKey: Equatable {
         let firstRef: String
         let count: Int
@@ -159,13 +195,7 @@ struct FlowingParagraphView: UIViewRepresentable {
     let onDragSelectEnded: () -> Void
     let onDragSelectCancelled: () -> Void
 
-    private func currentRenderKey() -> RenderKey {
-        let selSub = selectedVerses.isEmpty
-            ? []
-            : verses.compactMap { selectedVerses.contains($0.ref) ? $0.ref : nil }
-        let spotSub = spotlightVerses.isEmpty
-            ? []
-            : verses.compactMap { spotlightVerses.contains($0.ref) ? $0.ref : nil }
+    private func currentRenderKey(selectedSubset selSub: [String], spotlightSubset spotSub: [String]) -> RenderKey {
         var hasher = Hasher()
         for verse in verses {
             let ref = verse.ref
@@ -290,7 +320,31 @@ struct FlowingParagraphView: UIViewRepresentable {
         context.coordinator.onDragSelectCancelled = onDragSelectCancelled
         hitRegistry.register(tv)
 
-        let key = currentRenderKey()
+        let selSub = selectedVerses.isEmpty
+            ? []
+            : verses.compactMap { selectedVerses.contains($0.ref) ? $0.ref : nil }
+        let spotSub = spotlightVerses.isEmpty
+            ? []
+            : verses.compactMap { spotlightVerses.contains($0.ref) ? $0.ref : nil }
+        let quickKey = QuickRenderKey(
+            firstRef: verses.first?.ref ?? "",
+            count: verses.count,
+            translation: translation,
+            v11n: v11n,
+            layout: layout,
+            fontFamily: fontFamily,
+            isDark: palette.isDark,
+            workspaceRevision: workspaceRevision,
+            corpusRevision: corpus.revision,
+            selectedSubset: selSub,
+            spotlightSubset: spotSub
+        )
+        if context.coordinator.lastQuickKey == quickKey {
+            return
+        }
+        context.coordinator.lastQuickKey = quickKey
+
+        let key = currentRenderKey(selectedSubset: selSub, spotlightSubset: spotSub)
         let prevKey = context.coordinator.lastRenderKey
         if prevKey == key {
             return
@@ -447,7 +501,7 @@ struct FlowingParagraphView: UIViewRepresentable {
                     var hitAny = false
                     for pair in alignedWords where pair.code == code {
                         let escaped = NSRegularExpression.escapedPattern(for: pair.word)
-                        if let re = try? NSRegularExpression(pattern: "\\b\(escaped)\\b", options: .caseInsensitive) {
+                        if let re = Self.cachedCaseInsensitiveRegex("\\b\(escaped)\\b") {
                             for match in re.matches(in: fullText, range: NSRange(location: 0, length: nsText.length)) {
                                 pushSpan(match.range.location, match.range.location + match.range.length, rm.style)
                                 hitAny = true
@@ -470,7 +524,7 @@ struct FlowingParagraphView: UIViewRepresentable {
                                 .map { NSRegularExpression.escapedPattern(for: $0) }
                             return words.isEmpty ? nil : "\\b(?:\(words.joined(separator: "|")))\\b"
                         }
-                        if let pat = pattern, let re = try? NSRegularExpression(pattern: pat, options: .caseInsensitive) {
+                        if let pat = pattern, let re = Self.cachedCaseInsensitiveRegex(pat) {
                             for match in re.matches(in: fullText, range: NSRange(location: 0, length: nsText.length)) {
                                 pushSpan(match.range.location, match.range.location + match.range.length, rm.style)
                             }
@@ -777,6 +831,7 @@ struct FlowingParagraphView: UIViewRepresentable {
         var onDragSelectMoved: (CGPoint) -> Void
         var onDragSelectEnded: () -> Void
         var onDragSelectCancelled: () -> Void
+        fileprivate var lastQuickKey: QuickRenderKey?
         fileprivate var lastRenderKey: RenderKey?
         var lastMeasuredWidth: CGFloat = 0
         var lastMeasuredHeight: CGFloat = 0

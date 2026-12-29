@@ -123,15 +123,21 @@ struct ScrollDockTracker {
     var lastY: CGFloat = 0
     var anchorY: CGFloat = 0
     var scrollingDown: Bool = false
+    var lastToggleAt: CFTimeInterval = -.infinity
+
+    /// Cooldown between opposite-direction dock toggles to prevent rapid flicker/oscillation.
+    static let minToggleInterval: CFTimeInterval = 0.28
 
     mutating func beginDrag(at y: CGFloat) {
-        lastY = y
-        anchorY = y
+        let clamped = max(0, y)
+        lastY = clamped
+        anchorY = clamped
     }
 
     mutating func reset(at y: CGFloat = 0) {
-        lastY = y
-        anchorY = y
+        let clamped = max(0, y)
+        lastY = clamped
+        anchorY = clamped
         scrollingDown = false
     }
 
@@ -140,20 +146,28 @@ struct ScrollDockTracker {
         newY: CGFloat,
         maxY: CGFloat,
         isUserDriven: Bool,
-        currentlyHidden: Bool
+        currentlyHidden: Bool,
+        isActivelyDragging: Bool = true,
+        timestamp: CFTimeInterval? = nil
     ) -> Bool? {
         let oldY = lastY
-        lastY = newY
 
-        // Top of content or short non-scrollable content -> always show dock
+        // Top of content, top rubber-band overscroll (`newY < 0`), or short non-scrollable content -> always show dock
         if newY <= 24 || maxY <= 24 {
-            anchorY = newY
+            let clamped = max(0, newY)
+            lastY = clamped
+            anchorY = clamped
             scrollingDown = false
-            return currentlyHidden ? false : nil
+            if currentlyHidden {
+                if let ts = timestamp { lastToggleAt = ts }
+                return false
+            }
+            return nil
         }
 
         // Ignore programmatic scroll jumps and layout hydration shifts
         guard isUserDriven else {
+            lastY = newY
             anchorY = newY
             return nil
         }
@@ -167,30 +181,49 @@ struct ScrollDockTracker {
             return nil
         }
 
+        lastY = newY
         let delta = newY - oldY
         guard abs(delta) >= 1 else { return nil }
 
+        // Reject sudden single-frame layout/prepend teleports as non-user shifts
+        if abs(delta) > 240 {
+            anchorY = newY
+            return nil
+        }
+
+        let withinCooldown: Bool = {
+            guard let ts = timestamp else { return false }
+            return (ts - lastToggleAt) < Self.minToggleInterval
+        }()
+
         if delta > 0 {
             if !scrollingDown {
+                // While decelerating upward, ignore tiny downward LazyVStack height-correction jitter
+                guard isActivelyDragging || delta > 32 else { return nil }
                 scrollingDown = true
                 anchorY = oldY
             } else if oldY < anchorY {
                 anchorY = oldY
             }
-            if !currentlyHidden && newY > 48 && (newY - anchorY) > 28 {
+            if !currentlyHidden && !withinCooldown && newY > 52 && (newY - anchorY) > 32 {
                 anchorY = newY
+                if let ts = timestamp { lastToggleAt = ts }
                 return true
             }
         } else {
             if scrollingDown {
+                // While decelerating downward, ignore tiny upward LazyVStack height-correction jitter
+                guard isActivelyDragging || (-delta) > 32 else { return nil }
                 scrollingDown = false
                 anchorY = oldY
             } else if oldY > anchorY {
                 // Monotonic high-water guard: anchorY can never stay trapped below newY while scrolling up
                 anchorY = oldY
             }
-            if currentlyHidden && (anchorY - newY) > 12 {
+            let revealThreshold: CGFloat = isActivelyDragging ? 16 : 36
+            if currentlyHidden && !withinCooldown && (anchorY - newY) > revealThreshold {
                 anchorY = newY
+                if let ts = timestamp { lastToggleAt = ts }
                 return false
             }
         }
@@ -208,9 +241,11 @@ private final class ChapterScrollMetricsBox {
     var lastOffsetY: CGFloat = 0
     var dockTracker = ScrollDockTracker()
     var scrollingDown: Bool { dockTracker.scrollingDown }
+    var isInteracting: Bool = false
     var isUserScrolling: Bool = false
     var isDecelerating: Bool = false
     var suppressEdgeLoadsUntil: CFTimeInterval = 0
+    var suppressDockUntil: CFTimeInterval = 0
     var lastEdgeLoadAt: CFTimeInterval = 0
     var prependAnchor: (chapter: String, lastTopY: CGFloat, expiresAt: CFTimeInterval)?
 }
@@ -283,17 +318,6 @@ private struct HorizontalChapterSwipeGesture: UIGestureRecognizerRepresentable {
 
 /// Layer 0 — Calm book-style flowing Scripture stream with bidirectional infinite scroll,
 /// quiet top/bottom chapter turn controls, chapter-level read logging, and inline margin previews.
-private struct HorizontalChapterSlideModifier: ViewModifier {
-    let offsetX: CGFloat
-    let opacity: Double
-
-    func body(content: Content) -> some View {
-        content
-            .offset(x: offsetX)
-            .opacity(opacity)
-    }
-}
-
 struct ReaderStreamView: View {
     private struct ScrollMetrics: Equatable {
         let offsetY: Int
@@ -304,6 +328,7 @@ struct ReaderStreamView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: ReaderStore
     @Binding var dockHidden: Bool
+    var effectiveDockHidden: Bool? = nil
 
     @State private var scrollMetrics = ChapterScrollMetricsBox()
     @State private var scrollPosition = ScrollPosition()
@@ -313,18 +338,8 @@ struct ReaderStreamView: View {
     @State private var dragSelectedVerses: Set<String> = []
     @State private var dragRangeLabel: String?
     @State private var lastTappedVerseRef: String?
-
-    private var chapterTurnTransition: AnyTransition {
-        guard !reduceMotion, store.chapterTurnDirection != 0 else { return .identity }
-        let fromX: CGFloat = store.chapterTurnDirection > 0 ? 36 : -36
-        return .asymmetric(
-            insertion: .modifier(
-                active: HorizontalChapterSlideModifier(offsetX: fromX, opacity: 0.35),
-                identity: HorizontalChapterSlideModifier(offsetX: 0, opacity: 1)
-            ),
-            removal: .opacity
-        )
-    }
+    @State private var chapterSlideOffsetX: CGFloat = 0
+    @State private var chapterSlideOpacity: Double = 1.0
 
     var body: some View {
         let p = store.palette
@@ -334,6 +349,7 @@ struct ReaderStreamView: View {
         let selectedSet = dragSelectedVerses.isEmpty
             ? Set(store.selection?.verses ?? [])
             : dragSelectedVerses
+        let veilHidden = effectiveDockHidden ?? dockHidden
 
         ScrollViewReader { proxy in
             ScrollView {
@@ -374,12 +390,15 @@ struct ReaderStreamView: View {
             }
             .id(store.streamEpoch)
             .scrollPosition($scrollPosition)
-            .transition(chapterTurnTransition)
+            .offset(x: chapterSlideOffsetX)
+            .opacity(chapterSlideOpacity)
             .background(p.bg)
             .scrollIndicators(.hidden)
             .onAppear {
                 scrollMetrics.visibleChapters = store.visibleChapters
-                scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.55
+                let now = CACurrentMediaTime()
+                scrollMetrics.suppressEdgeLoadsUntil = now + 0.55
+                scrollMetrics.suppressDockUntil = now + 0.55
                 alignInitialScrollPosition(proxy: proxy)
             }
             .onChange(of: store.visibleChapters) { _, next in
@@ -394,22 +413,27 @@ struct ReaderStreamView: View {
                 alignInitialScrollPosition(proxy: proxy)
             }
             .onChange(of: store.streamEpoch) { _, _ in
+                let now = CACurrentMediaTime()
                 scrollPosition = ScrollPosition()
                 scrollMetrics.chapterTopY = [:]
                 scrollMetrics.currentY = 0
                 scrollMetrics.lastOffsetY = 0
                 scrollMetrics.dockTracker.reset(at: 0)
+                scrollMetrics.isInteracting = false
                 scrollMetrics.isUserScrolling = false
                 scrollMetrics.isDecelerating = false
                 scrollMetrics.prependAnchor = nil
-                scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.55
+                scrollMetrics.suppressEdgeLoadsUntil = now + 0.55
+                scrollMetrics.suppressDockUntil = now + 0.55
                 scrollMetrics.visibleChapters = store.visibleChapters
                 alignInitialScrollPosition(proxy: proxy)
+                triggerChapterTurnSlideIfNeeded()
             }
             .onScrollPhaseChange { _, newPhase in
                 if newPhase == .interacting {
                     scrollMetrics.dockTracker.beginDrag(at: scrollMetrics.lastOffsetY)
                 }
+                scrollMetrics.isInteracting = (newPhase == .interacting)
                 scrollMetrics.isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
                 scrollMetrics.isDecelerating = (newPhase == .decelerating)
             }
@@ -456,7 +480,7 @@ struct ReaderStreamView: View {
         .overlay {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
-                BottomReadingVeil(color: p.bg, dockHidden: dockHidden)
+                BottomReadingVeil(color: p.bg, dockHidden: veilHidden)
             }
             .ignoresSafeArea(.container, edges: .bottom)
             .allowsHitTesting(false)
@@ -517,10 +541,29 @@ struct ReaderStreamView: View {
         dragRangeLabel = nil
     }
 
-    private func handleHorizontalSwipe(forward: Bool) {
-        let moved: Bool = withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-            forward ? store.goToNextChapter() : store.goToPreviousChapter()
+    private func triggerChapterTurnSlideIfNeeded() {
+        let dir = store.chapterTurnDirection
+        guard !reduceMotion, dir != 0 else {
+            chapterSlideOffsetX = 0
+            chapterSlideOpacity = 1.0
+            return
         }
+        var snapTx = Transaction()
+        snapTx.disablesAnimations = true
+        withTransaction(snapTx) {
+            chapterSlideOffsetX = dir > 0 ? 28 : -28
+            chapterSlideOpacity = 0.55
+        }
+        DispatchQueue.main.async {
+            withAnimation(InterleafMotion.snap) {
+                chapterSlideOffsetX = 0
+                chapterSlideOpacity = 1.0
+            }
+        }
+    }
+
+    private func handleHorizontalSwipe(forward: Bool) {
+        let moved = forward ? store.goToNextChapter() : store.goToPreviousChapter()
         if moved {
             dockHidden = false
             InterleafHaptics.medium()
@@ -553,11 +596,24 @@ struct ReaderStreamView: View {
             }
         }
 
+        // Ignore LazyVStack content-size anchor reflows (where both maxOffsetY and offsetY shift
+        // together as offscreen paragraphs materialize or a previous chapter prepends).
+        let dMaxY = new.maxOffsetY - old.maxOffsetY
+        let dOffsetY = new.offsetY - old.offsetY
+        let isLayoutAnchorShift = abs(dMaxY) > 16 && (
+            abs(dOffsetY - dMaxY) <= 28 || abs(dMaxY) > 120
+        )
+        let dockUserDriven = scrollMetrics.isUserScrolling
+            && now >= scrollMetrics.suppressDockUntil
+            && !isLayoutAnchorShift
+
         if let nextHidden = scrollMetrics.dockTracker.update(
             newY: newY,
             maxY: maxOffsetY,
-            isUserDriven: scrollMetrics.isUserScrolling,
-            currentlyHidden: dockHidden
+            isUserDriven: dockUserDriven,
+            currentlyHidden: dockHidden,
+            isActivelyDragging: scrollMetrics.isInteracting,
+            timestamp: now
         ) {
             dockHidden = nextHidden
         }
@@ -581,6 +637,7 @@ struct ReaderStreamView: View {
            ) {
             let oldTop = scrollMetrics.chapterTopY[anchorChap] ?? 14
             scrollMetrics.prependAnchor = (chapter: anchorChap, lastTopY: oldTop, expiresAt: now + 0.75)
+            scrollMetrics.suppressDockUntil = now + 0.65
             scrollMetrics.lastEdgeLoadAt = now
             DispatchQueue.main.async {
                 _ = store.prependPrevChapter()
@@ -592,6 +649,7 @@ struct ReaderStreamView: View {
             scrollingDown: scrollMetrics.scrollingDown,
             hasNextChapter: hasNext
         ) {
+            scrollMetrics.suppressDockUntil = now + 0.25
             scrollMetrics.lastEdgeLoadAt = now
             DispatchQueue.main.async {
                 _ = store.appendNextChapter()
@@ -756,8 +814,10 @@ struct ReaderStreamView: View {
                    oldAnchorTopY: anchor.lastTopY,
                    newAnchorTopY: newTop
                ) {
+                let now = CACurrentMediaTime()
                 scrollMetrics.prependAnchor = (chapter: chapKey, lastTopY: newTop, expiresAt: anchor.expiresAt)
-                scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.25
+                scrollMetrics.suppressEdgeLoadsUntil = now + 0.25
+                scrollMetrics.suppressDockUntil = now + 0.45
                 scrollMetrics.lastOffsetY = compensatedY
                 scrollMetrics.dockTracker.reset(at: compensatedY)
                 var tx = Transaction()
@@ -877,7 +937,14 @@ struct ReaderStreamView: View {
         }
 
         // Paragraphs & USFM section headings — flattened directly into LazyVStack so each paragraph materializes lazily
-        let sections = ReaderSectionGrouping.group(blocks: blocks, chapterKey: chapKey)
+        let sections = store.corpus.sectionsForChapter(chapKey)
+        let chapterPrefix = "\(chapKey)."
+        let chapterSelected: Set<String> = selectedSet.isEmpty
+            ? []
+            : Set(selectedSet.filter { $0.hasPrefix(chapterPrefix) })
+        let chapterSpotlight: Set<String> = spotlightActive
+            ? Set(store.arrivalSpotlightVerses.filter { $0.hasPrefix(chapterPrefix) })
+            : []
         ForEach(sections) { section in
             let sectionNotes = store.layout == .paragraph ? collectMarginNotes(verseRefs: section.verses) : []
 
@@ -930,9 +997,12 @@ struct ReaderStreamView: View {
             ForEach(section.paragraphs) { para in
                 let loadedVerses = para.verses.compactMap { store.corpus.verse($0) }
                 if !loadedVerses.isEmpty {
-                    let paraSpotlight: Set<String> = spotlightActive
-                        ? Set(para.verses.filter { store.arrivalSpotlightVerses.contains($0) })
-                        : []
+                    let paraSelected: Set<String> = chapterSelected.isEmpty
+                        ? []
+                        : Set(para.verses.filter { chapterSelected.contains($0) })
+                    let paraSpotlight: Set<String> = chapterSpotlight.isEmpty
+                        ? []
+                        : Set(para.verses.filter { chapterSpotlight.contains($0) })
                     let isParaDimmed = spotlightActive && paraSpotlight.isEmpty
 
                     VStack(alignment: .leading, spacing: 8) {
@@ -949,7 +1019,7 @@ struct ReaderStreamView: View {
                             incomingXrefsByVerse: store.incomingXrefsByVerse,
                             chainsByVerse: store.chainsByVerse,
                             readsByVerse: store.readsByVerse,
-                            selectedVerses: selectedSet,
+                            selectedVerses: paraSelected,
                             spotlightVerses: paraSpotlight,
                             workspaceRevision: store.workspaceRevision,
                             corpus: store.corpus,
@@ -1053,9 +1123,7 @@ struct ReaderStreamView: View {
                 Button {
                     InterleafHaptics.soft()
                     dockHidden = false
-                    withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                        store.stepChapter(to: chapPrev, direction: -1)
-                    }
+                    store.stepChapter(to: chapPrev, direction: -1)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.left")
@@ -1083,9 +1151,7 @@ struct ReaderStreamView: View {
                 Button {
                     InterleafHaptics.soft()
                     dockHidden = false
-                    withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                        store.stepChapter(to: chapNext, direction: 1)
-                    }
+                    store.stepChapter(to: chapNext, direction: 1)
                 } label: {
                     HStack(spacing: 6) {
                         Text(BibleCanon.humanRefLabel(chapNext))
@@ -1128,13 +1194,19 @@ struct ReaderStreamView: View {
             }
             performScroll()
             // LazyVStack may still be measuring the pre-buffered previous chapter on frame 0;
-            // re-confirm alignment after the first layout pass if the user hasn't started scrolling.
+            // re-confirm alignment only if the chapter header actually drifted after layout.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
                 guard store.streamEpoch == epoch,
                       store.currentChapter == targetChap,
                       !scrollMetrics.isUserScrolling
                 else { return }
-                scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.45
+                let expectedTop = scrollMetrics.chapterTopY[targetChap] ?? 0
+                guard expectedTop > 24 && abs(scrollMetrics.lastOffsetY - max(0, expectedTop - 14)) > 16 else {
+                    return
+                }
+                let now = CACurrentMediaTime()
+                scrollMetrics.suppressEdgeLoadsUntil = now + 0.45
+                scrollMetrics.suppressDockUntil = now + 0.45
                 performScroll()
             }
             if let prev = store.visibleChapters.first, !store.corpus.isChapterHydrated(prev) {
@@ -1147,7 +1219,9 @@ struct ReaderStreamView: View {
     private func scrollToPendingRef(proxy: ScrollViewProxy, animated: Bool) {
         guard let target = store.scrollToRef else { return }
         store.scrollToRef = nil
-        scrollMetrics.suppressEdgeLoadsUntil = CACurrentMediaTime() + 0.45
+        let now = CACurrentMediaTime()
+        scrollMetrics.suppressEdgeLoadsUntil = now + 0.45
+        scrollMetrics.suppressDockUntil = now + 0.45
         let parts = target.split(separator: ".")
         let chapTarget = parts.count >= 2 ? "\(parts[0]).\(parts[1])" : target
         let targetBlockId: String? = {

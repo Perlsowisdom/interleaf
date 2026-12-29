@@ -149,6 +149,7 @@ final class BibleCorpus {
     private var curatedLayouts: [String: [ChapterBlock]] = [:]
     private var chapterHeadings: [String: [(Int, String)]] = [:]
     private var generatedLayoutCache: [String: [ChapterBlock]] = [:]
+    private var sectionGroupCache: [String: [ChapterSectionGroup]] = [:]
     private var fullLoadInFlight = false
     private var searchPackLoadInFlight = false
     private var extractPackLoadInFlight = false
@@ -172,9 +173,10 @@ final class BibleCorpus {
     init() {
         loadBundledSeedSynchronously()
         let seedVerses = verses
+        let initialRev = revision
         if !seedVerses.isEmpty {
             Task.detached(priority: .utility) {
-                InterleafFFI.ensureCorpusSynced(seedVerses)
+                InterleafFFI.ensureCorpusSynced(seedVerses, corpusRevision: initialRev)
             }
         }
     }
@@ -245,6 +247,17 @@ final class BibleCorpus {
 
         generatedLayoutCache[chapterRef] = blocks
         return blocks
+    }
+
+    func sectionsForChapter(_ chapterRef: String) -> [ChapterSectionGroup] {
+        if let cached = sectionGroupCache[chapterRef] {
+            return cached
+        }
+        let blocks = layoutForChapter(chapterRef)
+        guard !blocks.isEmpty else { return [] }
+        let grouped = ReaderSectionGrouping.group(blocks: blocks, chapterKey: chapterRef)
+        sectionGroupCache[chapterRef] = grouped
+        return grouped
     }
 
     func suggestXrefs(for ref: String) -> [SuggestedXref] {
@@ -651,6 +664,7 @@ final class BibleCorpus {
                         self.fullLoadInFlight = false
                         self.fullLoadError = nil
                         self.revision += 1
+                        InterleafFFI.markCorpusRevisionSynced(self.revision, verseCount: self.verses.count)
                         self.prewarmCachedSearchPackIfAvailable()
                     }
                     // Silently upgrade older cached packs that only had the 847-verse showcase xref slice
@@ -680,6 +694,7 @@ final class BibleCorpus {
                     self.isFullCorpusLoaded = true
                     self.fullLoadError = nil
                     self.revision += 1
+                    InterleafFFI.markCorpusRevisionSynced(self.revision, verseCount: self.verses.count)
                     self.prewarmCachedSearchPackIfAvailable()
                 } else {
                     self.fullLoadError = "Connect to download the full offline Bible (3.2 MB)."
@@ -694,16 +709,19 @@ final class BibleCorpus {
             verseByRef = payload.verseByRef
             versesByChapter = payload.versesByChapter
             generatedLayoutCache.removeAll()
+            sectionGroupCache.removeAll()
         }
         if !payload.curatedLayouts.isEmpty {
             for (k, v) in payload.curatedLayouts {
                 curatedLayouts[k] = v
             }
             generatedLayoutCache.removeAll()
+            sectionGroupCache.removeAll()
         }
         if !payload.chapterHeadings.isEmpty {
             chapterHeadings = payload.chapterHeadings
             generatedLayoutCache.removeAll()
+            sectionGroupCache.removeAll()
         }
         if !payload.lexicon.isEmpty {
             strongsLexicon = payload.lexicon

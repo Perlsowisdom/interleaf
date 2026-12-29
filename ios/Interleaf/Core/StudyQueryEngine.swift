@@ -122,7 +122,7 @@ enum StudyQueryEngine {
             let entry = corpus.strongs(code)
             let predicate = "strongs = \(code)"
             let whereExpr = scopeClause.map { "\($0) and \(predicate)" } ?? predicate
-            let matches = evaluateVerseWhere(whereExpr, verses: corpus.verses, translation: translation, doc: doc)
+            let matches = evaluateVerseWhere(whereExpr, verses: corpus.verses, translation: translation, doc: doc, corpusRevision: corpus.revision)
             let label = entry.map { "\(code) \($0.lemma) (\($0.translit))" } ?? code
             let cleanedGloss = entry.map { cleanStrongsGloss($0.gloss, fallback: $0.translit) }
             let ruleName: String
@@ -154,7 +154,7 @@ enum StudyQueryEngine {
             let escaped = phrase.replacingOccurrences(of: "\"", with: "\\\"")
             let predicate = "text contains \"\(escaped)\""
             let whereExpr = scopeClause.map { "\($0) and \(predicate)" } ?? predicate
-            let matches = evaluateVerseWhere(whereExpr, verses: corpus.verses, translation: translation, doc: doc)
+            let matches = evaluateVerseWhere(whereExpr, verses: corpus.verses, translation: translation, doc: doc, corpusRevision: corpus.revision)
             let ruleName: String
             switch draft.scope {
             case .all: ruleName = "\"\(phrase)\""

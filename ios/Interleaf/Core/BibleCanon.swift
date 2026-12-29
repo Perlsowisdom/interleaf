@@ -75,11 +75,15 @@ enum BibleCanon {
         return allChapters[idx - 1]
     }
 
-    // Lightweight caches around Rust C-FFI reference calls for 120Hz scrolling
+    // Lightweight caches around Rust C-FFI reference calls for 120Hz scrolling.
+    // Cap well above the 1,189 chapters of Scripture (and typical multi-thousand-artifact layers)
+    // so large workspaces never thrash cache entries during recomputeWorkspace().
+    private static let maxCacheEntries = 32_768
     private static let cacheLock = NSLock()
     nonisolated(unsafe) private static var parseCache: [String: ParsedRef?] = [:]
     nonisolated(unsafe) private static var expandCache: [String: [String]] = [:]
     nonisolated(unsafe) private static var labelCache: [String: String] = [:]
+    nonisolated(unsafe) private static var scopeCache: [String: Bool] = [:]
 
     static func parseRef(_ raw: String) -> ParsedRef? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -93,7 +97,7 @@ enum BibleCanon {
 
         let parsed = InterleafFFI.parseRef(s)
         cacheLock.lock()
-        if parseCache.count >= 1024 { parseCache.removeAll(keepingCapacity: true) }
+        if parseCache.count >= maxCacheEntries { parseCache.removeAll(keepingCapacity: true) }
         parseCache[s] = parsed
         cacheLock.unlock()
         return parsed
@@ -109,14 +113,27 @@ enum BibleCanon {
 
         let verses = InterleafFFI.expandRef(ref)
         cacheLock.lock()
-        if expandCache.count >= 1024 { expandCache.removeAll(keepingCapacity: true) }
+        if expandCache.count >= maxCacheEntries { expandCache.removeAll(keepingCapacity: true) }
         expandCache[ref] = verses
         cacheLock.unlock()
         return verses
     }
 
     static func refInScope(_ ref: String, scope: String) -> Bool {
-        InterleafFFI.refInScope(ref, scope: scope)
+        let key = "\(ref)|\(scope)"
+        cacheLock.lock()
+        if let cached = scopeCache[key] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let result = InterleafFFI.refInScope(ref, scope: scope)
+        cacheLock.lock()
+        if scopeCache.count >= maxCacheEntries { scopeCache.removeAll(keepingCapacity: true) }
+        scopeCache[key] = result
+        cacheLock.unlock()
+        return result
     }
 
     static func humanRefLabel(_ ref: String) -> String {
@@ -129,7 +146,7 @@ enum BibleCanon {
 
         let label = InterleafFFI.humanRefLabel(ref)
         cacheLock.lock()
-        if labelCache.count >= 1024 { labelCache.removeAll(keepingCapacity: true) }
+        if labelCache.count >= maxCacheEntries { labelCache.removeAll(keepingCapacity: true) }
         labelCache[ref] = label
         cacheLock.unlock()
         return label

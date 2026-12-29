@@ -10,6 +10,7 @@ struct RawWorkspaceView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Bindable var store: ReaderStore
     @Binding var dockHidden: Bool
+    var effectiveDockHidden: Bool? = nil
     var keyboardVisible: Bool = false
     var isSplitMode: Bool = false
     var onRequestImportFile: (() -> Void)? = nil
@@ -39,7 +40,16 @@ struct RawWorkspaceView: View {
     @State private var findBlurToken: Int = 0
     @State private var guideShowAll: Bool = false
     @State private var needsFormat: Bool = false
+    @State private var hasScopedConvertDrafts: Bool = false
     @State private var formatCheckTask: Task<Void, Never>? = nil
+    @State private var cachedIntelliSense = LeafIntelliSenseResult(context: "idle", label: "", items: [])
+    @State private var cachedCanStampToday: Bool = false
+    @State private var cachedCursorRef: String? = nil
+    @State private var cachedCursorURL: URL? = nil
+    @State private var intelliSenseTask: Task<Void, Never>? = nil
+    @State private var scopedSpliceTask: Task<Void, Never>? = nil
+    @State private var pendingScopedDraft: String? = nil
+    @State private var cachedFindResult = ScriptFindResult(matches: [], error: nil)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var rawScopeNS
 
@@ -58,7 +68,32 @@ struct RawWorkspaceView: View {
         return df
     }()
 
+    private struct FindParamsKey: Equatable {
+        let open: Bool
+        let query: String
+        let caseSensitive: Bool
+        let wholeWord: Bool
+        let useRegex: Bool
+    }
+
+    private var findParamsKey: FindParamsKey {
+        FindParamsKey(
+            open: findOpen,
+            query: findQuery,
+            caseSensitive: findCaseSensitive,
+            wholeWord: findWholeWord,
+            useRegex: findUseRegex
+        )
+    }
+
     var body: some View {
+        attachStoreObservers(
+            attachEditorObservers(workspaceContent)
+        )
+    }
+
+    @ViewBuilder
+    private var workspaceContent: some View {
         let p = store.palette
         let isReadOnly = !store.isRawEditable
         let diags = isReadOnly ? [] : store.activeRawDocument.diagnostics
@@ -119,11 +154,10 @@ struct RawWorkspaceView: View {
                 Spacer(minLength: 6)
 
                 // Quiet borderless utility actions: conditional Convert / Format, Find, and overflow Menu (Order, Format, Import, Docs)
-                let activeTextForBadges = currentActiveText()
                 let hasConvertDrafts = !isReadOnly && (
                     store.rawScope == .all
                         ? (!store.activeRawDocument.drafts.isEmpty || diags.contains(where: { $0.code == "W007" }))
-                        : (ReaderStore.hasConvertDrafts(in: activeTextForBadges)
+                        : (hasScopedConvertDrafts
                             || store.activeRawDocument.drafts.contains(where: { $0.ownerRef == nil && $0.hint == nil }))
                 )
                 let showFormatDirty = !isReadOnly && !hasConvertDrafts && needsFormat
@@ -139,6 +173,7 @@ struct RawWorkspaceView: View {
                         InterleafHaptics.tap()
                         findOpen.toggle()
                         if findOpen {
+                            flushPendingScopedSplice()
                             if !isReadOnly {
                                 store.rawScope = .all
                             } else {
@@ -148,24 +183,16 @@ struct RawWorkspaceView: View {
                             editorBridge.resignFirstResponder()
                             activeFindField = .query
                             findQueryFocusToken += 1
-                            let searchText = currentActiveText()
-                            if !findQuery.isEmpty {
-                                let res = ScriptFindReplaceEngine.findAll(
-                                    in: searchText,
-                                    query: findQuery,
-                                    caseSensitive: findCaseSensitive,
-                                    wholeWord: findWholeWord,
-                                    useRegex: findUseRegex
-                                )
-                                if !res.matches.isEmpty {
-                                    let idx = ((findActiveIndex % res.matches.count) + res.matches.count) % res.matches.count
-                                    editorBridge.pendingScrollSelect = false
-                                    editorBridge.pendingScrollRange = res.matches[idx]
-                                }
+                            refreshFindResult()
+                            if !cachedFindResult.matches.isEmpty {
+                                let idx = ((findActiveIndex % cachedFindResult.matches.count) + cachedFindResult.matches.count) % cachedFindResult.matches.count
+                                editorBridge.pendingScrollSelect = false
+                                editorBridge.pendingScrollRange = cachedFindResult.matches[idx]
                             }
                         } else {
                             activeFindField = nil
                             findBlurToken += 1
+                            cachedFindResult = ScriptFindResult(matches: [], error: nil)
                         }
                     } label: {
                         Image(systemName: "magnifyingglass")
@@ -300,15 +327,7 @@ struct RawWorkspaceView: View {
             Rectangle().fill(p.border).frame(height: 1).zIndex(10)
 
             let activeText = currentActiveText()
-            let findResult = findOpen && !findQuery.isEmpty
-                ? ScriptFindReplaceEngine.findAll(
-                    in: activeText,
-                    query: findQuery,
-                    caseSensitive: findCaseSensitive,
-                    wholeWord: findWholeWord,
-                    useRegex: findUseRegex
-                )
-                : ScriptFindResult(matches: [], error: nil)
+            let findResult = findOpen ? cachedFindResult : ScriptFindResult(matches: [], error: nil)
             let safeFindIdx = findResult.matches.isEmpty
                 ? 0
                 : ((findActiveIndex % findResult.matches.count) + findResult.matches.count) % findResult.matches.count
@@ -415,120 +434,13 @@ struct RawWorkspaceView: View {
                 isEditing: isEditing,
                 jumpedLine: jumpedDiagLine
             )
-            let activeLineText: String = {
-                let ns = activeText as NSString
-                let clamped = max(0, min(cursorUTF16, ns.length))
-                let prefix = ns.substring(to: clamped)
-                if let nl = prefix.lastIndex(of: "\n") {
-                    return String(prefix[prefix.index(after: nl)...])
-                }
-                return prefix
-            }()
-            let intelliSense: LeafIntelliSenseResult = {
-                guard !isReadOnly && isEditing && activeFindField == nil else {
-                    return LeafIntelliSenseResult(context: "idle", label: "", items: [])
-                }
-                var verseTexts: [String: String] = [:]
-                for ref in BibleCanon.extractProseRefs(activeLineText).prefix(4) {
-                    for v in InterleafFFI.expandRef(ref).prefix(6) {
-                        if let text = store.corpus.verse(v)?.text(for: store.translation) {
-                            verseTexts[v] = text
-                        }
-                    }
-                }
-                if let wlRange = activeLineText.range(of: "[[", options: .backwards) {
-                    let afterWl = String(activeLineText[wlRange.upperBound...])
-                    if !afterWl.contains("]]"), let parsed = InterleafFFI.parseRef(afterWl.trimmingCharacters(in: .whitespaces)) {
-                        for v in InterleafFFI.expandRef(parsed.canonical).prefix(6) {
-                            if let text = store.corpus.verse(v)?.text(for: store.translation) {
-                                verseTexts[v] = text
-                            }
-                        }
-                    }
-                }
-                let activeAnchorRef: String? = {
-                    let ns = activeText as NSString
-                    let clamped = max(0, min(cursorUTF16, ns.length))
-                    let prefix = ns.substring(to: clamped)
-                    let lines = prefix.split(separator: "\n", omittingEmptySubsequences: false)
-                    for rawLine in lines.dropLast().reversed() {
-                        let t = rawLine.trimmingCharacters(in: .whitespaces)
-                        if t.hasPrefix("@") {
-                            let head = String(t.dropFirst()).split(separator: "#", maxSplits: 1).first.map(String.init) ?? ""
-                            return InterleafFFI.parseRef(head.trimmingCharacters(in: .whitespaces))?.canonical
-                        }
-                        if t.hasPrefix("rule \"") { return nil }
-                        if t.hasPrefix("chain \"") {
-                            if let arrowRange = activeLineText.range(of: "->", options: .backwards) {
-                                let beforeArrow = String(activeLineText[..<arrowRange.lowerBound])
-                                let lastSeg = beforeArrow.components(separatedBy: "->").last?.trimmingCharacters(in: .whitespaces) ?? ""
-                                return InterleafFFI.parseRef(lastSeg)?.canonical
-                            }
-                            return nil
-                        }
-                    }
-                    return nil
-                }()
-                let xrefPack = store.corpus.xrefIntelliSensePayload(
-                    anchorRef: activeAnchorRef,
-                    translation: store.translation,
-                    docSource: store.activeRawSource,
-                    existingVerseTexts: verseTexts
-                )
-                var providerPayload: [String: Any] = [
-                    "activeTranslation": store.translation.rawValue,
-                ]
-                if let firstVerse = xrefPack.firstVerseText {
-                    providerPayload["verseText"] = firstVerse
-                }
-                if !xrefPack.verseTexts.isEmpty {
-                    providerPayload["verseTexts"] = xrefPack.verseTexts
-                }
-                if !xrefPack.xrefs.isEmpty {
-                    providerPayload["xrefs"] = xrefPack.xrefs
-                }
-                let isBlankActiveLine = activeLineText.trimmingCharacters(in: .whitespaces).isEmpty
-                if store.corpus.isSearchPackLoaded {
-                    InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
-                }
-                return InterleafFFI.completeLeaf(
-                    mode: "script",
-                    text: activeText,
-                    cursor: cursorUTF16,
-                    manual: isBlankActiveLine,
-                    scope: store.rawScope == .view ? "all" : store.rawScope.rawValue,
-                    currentChapter: store.effectiveRawChapter,
-                    todayIso: Self.isoDayFormatter.string(from: Date()),
-                    activeActor: store.activeHumanActor,
-                    source: store.activeRawSource,
-                    provider: providerPayload
-                )
-            }()
+            let intelliSense = (!isReadOnly && isEditing && activeFindField == nil)
+                ? cachedIntelliSense
+                : LeafIntelliSenseResult(context: "idle", label: "", items: [])
             let todayIso = Self.isoDayFormatter.string(from: Date())
-            let canStampToday: Bool = {
-                guard !isReadOnly && isEditing && activeFindField == nil,
-                      !activeText.isEmpty,
-                      !intelliSense.items.contains(where: { $0.label == "today" }) else {
-                    return false
-                }
-                let ns = activeText as NSString
-                let clamped = max(0, min(cursorUTF16, ns.length))
-                let activeSliceLine = ns.substring(to: clamped).reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
-                return LeafMutations.batchApplyLines(
-                    source: activeText,
-                    lines: [activeSliceLine],
-                    action: "stampDate",
-                    value: todayIso,
-                    actor: store.activeHumanActor,
-                    date: todayIso
-                ) != activeText
-            }()
-            let cursorRef: String? = isEditing
-                ? LeafHighlighter.refAtUTF16Offset(cursorUTF16, in: activeText)
-                : nil
-            let cursorURL: URL? = isEditing && cursorRef == nil
-                ? LeafHighlighter.urlAtUTF16Offset(cursorUTF16, in: activeText)
-                : nil
+            let canStampToday = !isReadOnly && isEditing && activeFindField == nil && cachedCanStampToday
+            let cursorRef: String? = isEditing ? cachedCursorRef : nil
+            let cursorURL: URL? = (isEditing && cursorRef == nil) ? cachedCursorURL : nil
             let editorPlaceholder: String = {
                 if isReadOnly {
                     switch store.rawScope {
@@ -649,7 +561,7 @@ struct RawWorkspaceView: View {
             }
             .overlay(alignment: .bottom) {
                 if showEditorBottomBleed {
-                    BottomReadingVeil(color: p.bg, dockHidden: dockHidden)
+                    BottomReadingVeil(color: p.bg, dockHidden: effectiveDockHidden ?? dockHidden)
                 }
             }
             .clipped()
@@ -734,107 +646,164 @@ struct RawWorkspaceView: View {
                 scheduleFormatCheck(immediate: true)
             }
         }
-        .onAppear {
-            syncChapterDraft(force: true)
-            if store.isRawEditable {
-                jumpForOrderMode(store.orderMode)
-                if store.activeRawDocument.diagnostics.contains(where: { $0.code == "W007" }) {
+    }
+
+    private func attachEditorObservers<V: View>(_ content: V) -> some View {
+        content
+            .onAppear {
+                syncChapterDraft(force: true)
+                if store.isRawEditable {
+                    jumpForOrderMode(store.orderMode)
+                    if store.activeRawDocument.diagnostics.contains(where: { $0.code == "W007" }) {
+                        store.corpus.loadFullCorpusIfNeeded()
+                        store.corpus.loadSearchPackIfNeeded()
+                    }
+                }
+                scheduleFormatCheck(immediate: true)
+                refreshFindResult()
+                scheduleIntelliSenseRefresh(immediate: true)
+                InterleafCommandHub.shared.onRawOpenFind = { withReplace in
+                    openFindBar(withReplace: withReplace)
+                }
+                InterleafCommandHub.shared.onRawCloseFind = {
+                    guard findOpen else { return false }
+                    closeFindBar()
+                    return true
+                }
+                InterleafCommandHub.shared.onRawFormat = {
+                    guard store.isRawEditable else { return }
+                    applyFormatPreservingPosition()
+                }
+            }
+            .onDisappear {
+                store.recordCanonicalCursorIfActive(liveCursorUTF16)
+                store.setRawEditorFocused(false)
+                flushPendingScopedSplice()
+                formatCheckTask?.cancel()
+                formatCheckTask = nil
+                intelliSenseTask?.cancel()
+                intelliSenseTask = nil
+                InterleafCommandHub.shared.onRawOpenFind = nil
+                InterleafCommandHub.shared.onRawCloseFind = nil
+                InterleafCommandHub.shared.onRawFormat = nil
+            }
+            .onChange(of: cursorUTF16) { _, newCursor in
+                store.recordCanonicalCursorIfActive(newCursor)
+                scheduleIntelliSenseRefresh(immediate: false)
+            }
+            .onChange(of: editorIsFocused) { _, focused in
+                if focused {
+                    scheduleIntelliSenseRefresh(immediate: true)
+                } else {
+                    intelliSenseTask?.cancel()
+                    intelliSenseTask = nil
+                    cachedIntelliSense = LeafIntelliSenseResult(context: "idle", label: "", items: [])
+                    cachedCanStampToday = false
+                    cachedCursorRef = nil
+                    cachedCursorURL = nil
+                }
+            }
+            .onChange(of: keyboardVisible) { _, visible in
+                if visible {
+                    scheduleIntelliSenseRefresh(immediate: true)
+                }
+            }
+            .onChange(of: activeFindField) { _, field in
+                if field == nil {
+                    scheduleIntelliSenseRefresh(immediate: true)
+                }
+            }
+            .onChange(of: findParamsKey) { _, _ in
+                refreshFindResult()
+            }
+            .onChange(of: chapterDraft) { _, _ in
+                if findOpen { refreshFindResult() }
+                scheduleIntelliSenseRefresh(immediate: false)
+            }
+    }
+
+    private func attachStoreObservers<V: View>(_ content: V) -> some View {
+        content
+            .onChange(of: store.effectiveRawChapter) { _, nextChapter in
+                flushPendingScopedSplice()
+                syncChapterDraft(force: true)
+                scheduleFormatCheck(immediate: true)
+                scrollAllScopeToChapterIfSynced(nextChapter)
+                if findOpen { refreshFindResult() }
+            }
+            .onChange(of: store.splitSyncedToReader) { _, isSynced in
+                flushPendingScopedSplice()
+                syncChapterDraft(force: true)
+                scheduleFormatCheck(immediate: true)
+                if isSynced {
+                    scrollAllScopeToChapterIfSynced(store.effectiveRawChapter)
+                }
+                if findOpen { refreshFindResult() }
+            }
+            .onChange(of: store.rawScope) { oldScope, newScope in
+                if oldScope == .all && store.orderMode == .canonical && store.isRawEditable {
+                    let loc = max(0, liveCursorUTF16)
+                    if store.rawCanonicalCursor != loc {
+                        store.rawCanonicalCursor = loc
+                    }
+                }
+                flushPendingScopedSplice()
+                syncChapterDraft(force: true)
+                if newScope == .all && !findOpen {
+                    jumpForOrderMode(store.orderMode)
+                }
+                scheduleFormatCheck(immediate: true)
+                if findOpen { refreshFindResult() }
+            }
+            .onChange(of: store.activeViewId) { _, _ in
+                flushPendingScopedSplice()
+                syncChapterDraft(force: true)
+                scheduleFormatCheck(immediate: true)
+                if findOpen { refreshFindResult() }
+            }
+            .onChange(of: store.translation) { _, _ in
+                if store.rawScope == .view {
+                    flushPendingScopedSplice()
+                    syncChapterDraft(force: true)
+                    scheduleFormatCheck(immediate: true)
+                    if findOpen { refreshFindResult() }
+                }
+            }
+            .onChange(of: store.workspaceRevision) { _, _ in
+                if !store.isRawEditable {
+                    findReplaceExpanded = false
+                    syncChapterDraft(force: true)
+                } else if lastSyncedScopeKey.hasPrefix("composed:") || store.activeRawSource != lastSyncedSource {
+                    if store.activeRawSource != editorBridge.lastLocalSource || lastSyncedScopeKey.hasPrefix("composed:") {
+                        syncChapterDraft(force: true)
+                    }
+                }
+                if store.isRawEditable && store.activeRawDocument.diagnostics.contains(where: { $0.code == "W007" }) {
                     store.corpus.loadFullCorpusIfNeeded()
                     store.corpus.loadSearchPackIfNeeded()
                 }
+                scheduleFormatCheck(immediate: false)
+                if findOpen { refreshFindResult() }
             }
-            scheduleFormatCheck(immediate: true)
-            InterleafCommandHub.shared.onRawOpenFind = { withReplace in
-                openFindBar(withReplace: withReplace)
-            }
-            InterleafCommandHub.shared.onRawCloseFind = {
-                guard findOpen else { return false }
-                closeFindBar()
-                return true
-            }
-            InterleafCommandHub.shared.onRawFormat = {
-                guard store.isRawEditable else { return }
-                applyFormatPreservingPosition()
-            }
-        }
-        .onDisappear {
-            store.recordCanonicalCursorIfActive(liveCursorUTF16)
-            store.setRawEditorFocused(false)
-            formatCheckTask?.cancel()
-            formatCheckTask = nil
-            InterleafCommandHub.shared.onRawOpenFind = nil
-            InterleafCommandHub.shared.onRawCloseFind = nil
-            InterleafCommandHub.shared.onRawFormat = nil
-        }
-        .onChange(of: cursorUTF16) { _, newCursor in
-            store.recordCanonicalCursorIfActive(newCursor)
-        }
-        .onChange(of: store.effectiveRawChapter) { _, nextChapter in
-            syncChapterDraft(force: true)
-            scheduleFormatCheck(immediate: true)
-            scrollAllScopeToChapterIfSynced(nextChapter)
-        }
-        .onChange(of: store.splitSyncedToReader) { _, isSynced in
-            syncChapterDraft(force: true)
-            scheduleFormatCheck(immediate: true)
-            if isSynced {
-                scrollAllScopeToChapterIfSynced(store.effectiveRawChapter)
-            }
-        }
-        .onChange(of: store.rawScope) { oldScope, newScope in
-            if oldScope == .all && store.orderMode == .canonical && store.isRawEditable {
-                let loc = max(0, liveCursorUTF16)
-                if store.rawCanonicalCursor != loc {
-                    store.rawCanonicalCursor = loc
-                }
-            }
-            syncChapterDraft(force: true)
-            if newScope == .all && !findOpen {
-                jumpForOrderMode(store.orderMode)
-            }
-            scheduleFormatCheck(immediate: true)
-        }
-        .onChange(of: store.activeViewId) { _, _ in
-            syncChapterDraft(force: true)
-            scheduleFormatCheck(immediate: true)
-        }
-        .onChange(of: store.translation) { _, _ in
-            if store.rawScope == .view {
-                syncChapterDraft(force: true)
-                scheduleFormatCheck(immediate: true)
-            }
-        }
-        .onChange(of: store.workspaceRevision) { _, _ in
-            if !store.isRawEditable {
-                findReplaceExpanded = false
-                syncChapterDraft(force: true)
-            } else if lastSyncedScopeKey.hasPrefix("composed:") || store.activeRawSource != lastSyncedSource {
-                if store.activeRawSource != editorBridge.lastLocalSource || lastSyncedScopeKey.hasPrefix("composed:") {
+            .onChange(of: store.orderMode) { _, _ in
+                if !store.isRawEditable {
                     syncChapterDraft(force: true)
                 }
+                scheduleFormatCheck(immediate: true)
+                if findOpen { refreshFindResult() }
             }
-            if store.isRawEditable && store.activeRawDocument.diagnostics.contains(where: { $0.code == "W007" }) {
-                store.corpus.loadFullCorpusIfNeeded()
-                store.corpus.loadSearchPackIfNeeded()
+            .onChange(of: store.source) { _, newVal in
+                if store.isPrimarySolo && newVal != lastSyncedSource && newVal != editorBridge.lastLocalSource {
+                    syncChapterDraft(force: true)
+                }
+                if store.isPrimarySolo && store.primaryDoc.diagnostics.contains(where: { $0.code == "W007" }) {
+                    store.corpus.loadFullCorpusIfNeeded()
+                    store.corpus.loadSearchPackIfNeeded()
+                }
+                scheduleFormatCheck(immediate: false)
+                if findOpen { refreshFindResult() }
+                scheduleIntelliSenseRefresh(immediate: false)
             }
-            scheduleFormatCheck(immediate: false)
-        }
-        .onChange(of: store.orderMode) { _, _ in
-            if !store.isRawEditable {
-                syncChapterDraft(force: true)
-            }
-            scheduleFormatCheck(immediate: true)
-        }
-        .onChange(of: store.source) { _, newVal in
-            if store.isPrimarySolo && newVal != lastSyncedSource && newVal != editorBridge.lastLocalSource {
-                syncChapterDraft(force: true)
-            }
-            if store.isPrimarySolo && store.primaryDoc.diagnostics.contains(where: { $0.code == "W007" }) {
-                store.corpus.loadFullCorpusIfNeeded()
-                store.corpus.loadSearchPackIfNeeded()
-            }
-            scheduleFormatCheck(immediate: false)
-        }
     }
 
     @ViewBuilder
@@ -1035,6 +1004,7 @@ struct RawWorkspaceView: View {
     }
 
     private func applyConvertPreservingPosition() {
+        flushPendingScopedSplice()
         editorBridge.resignFirstResponder()
         if store.rawScope == .all {
             store.prepareConvertDraftBlocks()
@@ -1124,6 +1094,7 @@ struct RawWorkspaceView: View {
     }
 
     private func applyFormatPreservingPosition() {
+        flushPendingScopedSplice()
         let prevText = currentActiveText()
         let didFormat = store.rawScope == .all
             ? store.formatSource()
@@ -1230,6 +1201,7 @@ struct RawWorkspaceView: View {
     }
 
     private func openFindBar(withReplace: Bool) {
+        flushPendingScopedSplice()
         if store.isRawEditable {
             store.rawScope = .all
         } else {
@@ -1241,6 +1213,7 @@ struct RawWorkspaceView: View {
         }
         findNotice = nil
         editorBridge.resignFirstResponder()
+        refreshFindResult()
         if withReplace && store.isRawEditable && !findQuery.isEmpty {
             activeFindField = .replace
             findReplaceFocusToken += 1
@@ -1255,12 +1228,186 @@ struct RawWorkspaceView: View {
         activeFindField = nil
         findBlurToken += 1
         findNotice = nil
+        cachedFindResult = ScriptFindResult(matches: [], error: nil)
+    }
+
+    private func refreshFindResult() {
+        guard findOpen, !findQuery.isEmpty else {
+            cachedFindResult = ScriptFindResult(matches: [], error: nil)
+            return
+        }
+        cachedFindResult = ScriptFindReplaceEngine.findAll(
+            in: currentActiveText(),
+            query: findQuery,
+            caseSensitive: findCaseSensitive,
+            wholeWord: findWholeWord,
+            useRegex: findUseRegex
+        )
+    }
+
+    private func scheduleIntelliSenseRefresh(immediate: Bool) {
+        intelliSenseTask?.cancel()
+        let isReadOnly = !store.isRawEditable
+        let isEditing = keyboardVisible || editorIsFocused || editorBridge.isEditing
+        guard isEditing else {
+            cachedIntelliSense = LeafIntelliSenseResult(context: "idle", label: "", items: [])
+            cachedCanStampToday = false
+            cachedCursorRef = nil
+            cachedCursorURL = nil
+            return
+        }
+        let activeText = currentActiveText()
+        let cursor = cursorUTF16
+        let wantCompletions = !isReadOnly && activeFindField == nil
+        let ns = activeText as NSString
+        let clamped = max(0, min(cursor, ns.length))
+        let prefix = ns.substring(to: clamped)
+        let activeLineText: String = {
+            if let nl = prefix.lastIndex(of: "\n") {
+                return String(prefix[prefix.index(after: nl)...])
+            }
+            return prefix
+        }()
+        let isBlankActiveLine = activeLineText.trimmingCharacters(in: .whitespaces).isEmpty
+        let scopeStr = store.rawScope == .view ? "all" : store.rawScope.rawValue
+        let chapterSnap = store.effectiveRawChapter
+        let todaySnap = Self.isoDayFormatter.string(from: Date())
+        let actorSnap = store.activeHumanActor
+        let sourceSnap = store.activeRawSource
+        let trRaw = store.translation.rawValue
+        let isSearchPackLoaded = store.corpus.isSearchPackLoaded
+        let versesSnap = (wantCompletions && isSearchPackLoaded) ? store.corpus.verses : []
+        let corpusRevSnap = store.corpus.revision
+
+        var verseTexts: [String: String] = [:]
+        var xrefRowsSnap: [(ref: String, source: String, votes: Int?, verseHits: Int)] = []
+        var firstVerseSnap: String? = nil
+        if wantCompletions {
+            for ref in BibleCanon.extractProseRefs(activeLineText).prefix(4) {
+                for v in BibleCanon.expandRefToVerses(ref).prefix(6) {
+                    if let text = store.corpus.verse(v)?.text(for: store.translation) {
+                        verseTexts[v] = text
+                    }
+                }
+            }
+            if let wlRange = activeLineText.range(of: "[[", options: .backwards) {
+                let afterWl = String(activeLineText[wlRange.upperBound...])
+                if !afterWl.contains("]]"), let parsed = BibleCanon.parseRef(afterWl.trimmingCharacters(in: .whitespaces)) {
+                    for v in BibleCanon.expandRefToVerses(parsed.canonical).prefix(6) {
+                        if let text = store.corpus.verse(v)?.text(for: store.translation) {
+                            verseTexts[v] = text
+                        }
+                    }
+                }
+            }
+            let activeAnchorRef: String? = {
+                let lines = prefix.split(separator: "\n", omittingEmptySubsequences: false)
+                for rawLine in lines.dropLast().reversed() {
+                    let t = rawLine.trimmingCharacters(in: .whitespaces)
+                    if t.hasPrefix("@") {
+                        let head = String(t.dropFirst()).split(separator: "#", maxSplits: 1).first.map(String.init) ?? ""
+                        return BibleCanon.parseRef(head.trimmingCharacters(in: .whitespaces))?.canonical
+                    }
+                    if t.hasPrefix("rule \"") { return nil }
+                    if t.hasPrefix("chain \"") {
+                        if let arrowRange = activeLineText.range(of: "->", options: .backwards) {
+                            let beforeArrow = String(activeLineText[..<arrowRange.lowerBound])
+                            let lastSeg = beforeArrow.components(separatedBy: "->").last?.trimmingCharacters(in: .whitespaces) ?? ""
+                            return BibleCanon.parseRef(lastSeg)?.canonical
+                        }
+                        return nil
+                    }
+                }
+                return nil
+            }()
+            let xrefPack = store.corpus.xrefIntelliSensePayload(
+                anchorRef: activeAnchorRef,
+                translation: store.translation,
+                docSource: sourceSnap,
+                existingVerseTexts: verseTexts
+            )
+            verseTexts = xrefPack.verseTexts
+            firstVerseSnap = xrefPack.firstVerseText
+            xrefRowsSnap = xrefPack.xrefs.compactMap { row in
+                guard let ref = row["ref"] as? String, let src = row["source"] as? String else { return nil }
+                return (ref: ref, source: src, votes: row["votes"] as? Int, verseHits: (row["verseHits"] as? Int) ?? 1)
+            }
+        }
+        let verseTextsSnap = verseTexts
+        let xrefsSnap = xrefRowsSnap
+        let firstVerseTextSnap = firstVerseSnap
+        let activeSliceLine = prefix.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
+
+        intelliSenseTask = Task {
+            if !immediate && !isBlankActiveLine {
+                try? await Task.sleep(for: .milliseconds(55))
+                guard !Task.isCancelled else { return }
+            }
+            let (refHit, urlHit, compRes, stampable) = await Task.detached(priority: .userInitiated) { () -> (String?, URL?, LeafIntelliSenseResult, Bool) in
+                let ref = LeafHighlighter.refAtUTF16Offset(cursor, in: activeText)
+                let url = ref == nil ? LeafHighlighter.urlAtUTF16Offset(cursor, in: activeText) : nil
+                guard wantCompletions else {
+                    return (ref, url, LeafIntelliSenseResult(context: "idle", label: "", items: []), false)
+                }
+                var providerPayload: [String: Any] = ["activeTranslation": trRaw]
+                if let firstVerseTextSnap {
+                    providerPayload["verseText"] = firstVerseTextSnap
+                }
+                if !verseTextsSnap.isEmpty {
+                    providerPayload["verseTexts"] = verseTextsSnap
+                }
+                if !xrefsSnap.isEmpty {
+                    providerPayload["xrefs"] = xrefsSnap.map { row -> [String: Any] in
+                        var dict: [String: Any] = ["ref": row.ref, "source": row.source]
+                        if let v = row.votes { dict["votes"] = v }
+                        if row.verseHits > 1 { dict["verseHits"] = row.verseHits }
+                        return dict
+                    }
+                }
+                if isSearchPackLoaded {
+                    InterleafFFI.ensureCorpusSynced(versesSnap, corpusRevision: corpusRevSnap)
+                }
+                let res = InterleafFFI.completeLeaf(
+                    mode: "script",
+                    text: activeText,
+                    cursor: cursor,
+                    manual: isBlankActiveLine,
+                    scope: scopeStr,
+                    currentChapter: chapterSnap,
+                    todayIso: todaySnap,
+                    activeActor: actorSnap,
+                    source: sourceSnap,
+                    provider: providerPayload
+                )
+                let canStamp: Bool = {
+                    guard !activeText.isEmpty,
+                          !res.items.contains(where: { $0.label == "today" }) else {
+                        return false
+                    }
+                    return LeafMutations.batchApplyLines(
+                        source: activeText,
+                        lines: [activeSliceLine],
+                        action: "stampDate",
+                        value: todaySnap,
+                        actor: actorSnap,
+                        date: todaySnap
+                    ) != activeText
+                }()
+                return (ref, url, res, canStamp)
+            }.value
+            guard !Task.isCancelled else { return }
+            cachedCursorRef = refHit
+            cachedCursorURL = urlHit
+            cachedIntelliSense = compRes
+            cachedCanStampToday = stampable
+        }
     }
 
     private func scheduleFormatCheck(immediate: Bool) {
         formatCheckTask?.cancel()
         guard store.isRawEditable else {
             needsFormat = false
+            hasScopedConvertDrafts = false
             return
         }
         let src = store.activeRawSource
@@ -1274,15 +1421,19 @@ struct RawWorkspaceView: View {
                 try? await Task.sleep(for: .milliseconds(250))
             }
             guard !Task.isCancelled else { return }
-            let dirty = await Task.detached(priority: .utility) {
+            let (dirty, hasDrafts) = await Task.detached(priority: .utility) { () -> (Bool, Bool) in
                 if isAll {
                     let preserveLines = hasErrors || ReaderStore.hasEmptyRefBlock(src)
-                    return ReaderStore.computeNeedsCanonicalFormat(source: src, mode: mode, preserveLines: preserveLines)
+                    return (
+                        ReaderStore.computeNeedsCanonicalFormat(source: src, mode: mode, preserveLines: preserveLines),
+                        false
+                    )
                 }
                 guard !activeSlice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return false
+                    return (false, false)
                 }
-                return LeafMutations.formatScopedScript(fullSource: src, sliceText: activeSlice, mode: mode).changed
+                let fmt = LeafMutations.formatScopedScript(fullSource: src, sliceText: activeSlice, mode: mode)
+                return (fmt.changed, fmt.hasConvertDrafts)
             }.value
             guard !Task.isCancelled else { return }
             await MainActor.run {
@@ -1292,6 +1443,7 @@ struct RawWorkspaceView: View {
                     && (isAll || chapterDraft == activeSlice)
                 {
                     needsFormat = dirty
+                    hasScopedConvertDrafts = hasDrafts
                 }
             }
         }
@@ -1375,6 +1527,50 @@ struct RawWorkspaceView: View {
         }
     }
 
+    private func commitScopedDraft(_ draft: String, params: (kind: String, ref: String)) {
+        if params.kind == "query" {
+            InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
+        }
+        let base = chapterBaseSource.isEmpty
+            ? LeafMutations.spliceScopedScript(
+                fullSource: store.activeRawSource,
+                scopeKind: params.kind,
+                scopeRef: params.ref,
+                editedText: "",
+                translation: store.translation
+            )
+            : chapterBaseSource
+        chapterBaseSource = base
+        let spliced = LeafMutations.spliceScopedScript(
+            fullSource: base,
+            scopeKind: params.kind,
+            scopeRef: params.ref,
+            editedText: draft,
+            translation: store.translation
+        )
+        editorBridge.lastLocalSource = spliced
+        lastSyncedSource = spliced
+        store.setActiveRawSource(spliced)
+        let slice = LeafMutations.extractScopedScriptSlice(
+            source: spliced,
+            scopeKind: params.kind,
+            scopeRef: params.ref,
+            translation: store.translation
+        )
+        chapterLineMap = slice.lineMap
+        sliceBlockCount = slice.blockCount
+        scheduleFormatCheck(immediate: false)
+    }
+
+    private func flushPendingScopedSplice() {
+        scopedSpliceTask?.cancel()
+        scopedSpliceTask = nil
+        guard let draft = pendingScopedDraft else { return }
+        pendingScopedDraft = nil
+        guard store.isRawEditable, let params = activeScopeParams() else { return }
+        commitScopedDraft(draft, params: params)
+    }
+
     private var activeTextBinding: Binding<String> {
         Binding(
             get: {
@@ -1384,49 +1580,39 @@ struct RawWorkspaceView: View {
                 guard store.isRawEditable else { return }
                 jumpedDiagLine = nil
                 guard let params = activeScopeParams() else {
+                    scopedSpliceTask?.cancel()
+                    scopedSpliceTask = nil
+                    pendingScopedDraft = nil
                     editorBridge.lastLocalSource = newValue
                     lastSyncedSource = newValue
                     store.setActiveRawSource(newValue)
                     return
                 }
-                if params.kind == "query" {
-                    InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
-                }
                 chapterDraft = newValue
-                let base = chapterBaseSource.isEmpty
-                    ? LeafMutations.spliceScopedScript(
-                        fullSource: store.activeRawSource,
-                        scopeKind: params.kind,
-                        scopeRef: params.ref,
-                        editedText: "",
-                        translation: store.translation
-                    )
-                    : chapterBaseSource
-                chapterBaseSource = base
-                let spliced = LeafMutations.spliceScopedScript(
-                    fullSource: base,
-                    scopeKind: params.kind,
-                    scopeRef: params.ref,
-                    editedText: newValue,
-                    translation: store.translation
-                )
-                editorBridge.lastLocalSource = spliced
-                lastSyncedSource = spliced
-                store.setActiveRawSource(spliced)
-                let slice = LeafMutations.extractScopedScriptSlice(
-                    source: spliced,
-                    scopeKind: params.kind,
-                    scopeRef: params.ref,
-                    translation: store.translation
-                )
-                chapterLineMap = slice.lineMap
-                sliceBlockCount = slice.blockCount
-                scheduleFormatCheck(immediate: false)
+                pendingScopedDraft = newValue
+                scopedSpliceTask?.cancel()
+                scopedSpliceTask = Task {
+                    try? await Task.sleep(for: .milliseconds(140))
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        guard pendingScopedDraft == newValue,
+                              store.isRawEditable,
+                              let currentParams = activeScopeParams(),
+                              currentParams.kind == params.kind && currentParams.ref == params.ref
+                        else { return }
+                        pendingScopedDraft = nil
+                        scopedSpliceTask = nil
+                        commitScopedDraft(newValue, params: currentParams)
+                    }
+                }
             }
         )
     }
 
     private func syncChapterDraft(force: Bool) {
+        scopedSpliceTask?.cancel()
+        scopedSpliceTask = nil
+        pendingScopedDraft = nil
         if !store.isRawEditable {
             let params = activeScopeParams()
             let composed = store.composeActiveRawSlice(scopeKind: params?.kind, scopeRef: params?.ref)
@@ -1434,6 +1620,7 @@ struct RawWorkspaceView: View {
             chapterLineMap = []
             sliceBlockCount = composed.blockCount
             chapterBaseSource = ""
+            hasScopedConvertDrafts = false
             lastSyncedScopeKey = "composed:\(currentScopeKey()):\(store.workspaceRevision):\(store.orderMode.rawValue)"
             return
         }
@@ -1460,11 +1647,13 @@ struct RawWorkspaceView: View {
                     editedText: "",
                     translation: store.translation
                 )
+                hasScopedConvertDrafts = slice.text.contains(":::") && ReaderStore.hasConvertDrafts(in: slice.text)
             } else {
                 chapterDraft = ""
                 chapterLineMap = []
                 sliceBlockCount = 0
                 chapterBaseSource = ""
+                hasScopedConvertDrafts = false
             }
             editorBridge.lastLocalSource = activeFull
             lastSyncedSource = activeFull
@@ -1494,29 +1683,11 @@ struct RawWorkspaceView: View {
 
     private func resolvedActiveFullLine(in activeText: String) -> Int? {
         let activeFull = store.activeRawSource
-        let lineMap: [Int?]
-        if let params = activeScopeParams() {
-            if chapterLineMap.isEmpty {
-                if params.kind == "query" {
-                    InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
-                }
-                lineMap = LeafMutations.extractScopedScriptSlice(
-                    source: activeFull,
-                    scopeKind: params.kind,
-                    scopeRef: params.ref,
-                    translation: store.translation
-                ).lineMap
-            } else {
-                lineMap = chapterLineMap
-            }
-        } else {
-            lineMap = []
-        }
         return Self.resolveActiveFullLine(
             activeText: activeText,
             cursorUTF16: cursorUTF16,
             isAllScope: store.rawScope == .all,
-            chapterLineMap: lineMap,
+            chapterLineMap: activeScopeParams() != nil ? chapterLineMap : [],
             chapterBaseSource: chapterBaseSource,
             fullSource: activeFull
         )
@@ -2156,9 +2327,14 @@ struct RawWorkspaceView: View {
         if store.rawScope == .all {
             store.setActiveRawSource(updated)
             syncChapterDraft(force: true)
-        } else {
-            activeTextBinding.wrappedValue = updated
+        } else if let params = activeScopeParams() {
+            scopedSpliceTask?.cancel()
+            scopedSpliceTask = nil
+            pendingScopedDraft = nil
+            chapterDraft = updated
+            commitScopedDraft(updated, params: params)
         }
+        refreshFindResult()
     }
 
     private func replaceCurrentMatch(in activeText: String, matches: [NSRange], activeIdx: Int) {
@@ -4199,16 +4375,15 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             let newY = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
             let maxY = max(0, scrollView.contentSize.height + scrollView.adjustedContentInset.top + scrollView.adjustedContentInset.bottom - scrollView.bounds.height)
             let panState = scrollView.panGestureRecognizer.state
-            let isUserScroll = scrollView.isDragging
-                || scrollView.isDecelerating
-                || scrollView.isTracking
-                || panState == .began
-                || panState == .changed
+            let isActivelyDragging = scrollView.isDragging || scrollView.isTracking || panState == .began || panState == .changed
+            let isUserScroll = isActivelyDragging || scrollView.isDecelerating
             if let nextHidden = dockTracker.update(
                 newY: newY,
                 maxY: maxY,
                 isUserDriven: isUserScroll,
-                currentlyHidden: parent.dockHidden
+                currentlyHidden: parent.dockHidden,
+                isActivelyDragging: isActivelyDragging,
+                timestamp: CACurrentMediaTime()
             ) {
                 parent.dockHidden = nextHidden
             }

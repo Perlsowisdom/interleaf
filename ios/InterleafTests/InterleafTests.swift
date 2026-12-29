@@ -5086,4 +5086,69 @@ by human:dylan
             .compactBottomSheet
         )
     }
+
+    @MainActor
+    func testDockStabilityFontCacheAndSameSlotSheetUpdates() {
+        // 1. ScrollDockTracker resists deceleration micro-jitter, single-frame prepend teleports,
+        // top overscroll bounce, and rapid oscillation within the cooldown window.
+        var tracker = ScrollDockTracker()
+        var hidden = false
+        tracker.beginDrag(at: 100)
+        if let next = tracker.update(newY: 160, maxY: 2000, isUserDriven: true, currentlyHidden: hidden, isActivelyDragging: true, timestamp: 1.0) {
+            hidden = next
+        }
+        XCTAssertTrue(hidden, "Deliberate downward drag >32pt past y=52 must hide dock")
+
+        // Tiny upward height-correction jitter (-18pt) during downward deceleration must NOT flash dock back
+        XCTAssertNil(
+            tracker.update(newY: 142, maxY: 2000, isUserDriven: true, currentlyHidden: hidden, isActivelyDragging: false, timestamp: 1.5),
+            "Deceleration micro-jitter must not reverse dock direction"
+        )
+
+        // Immediate upward drag within minToggleInterval cooldown (1.05s - 1.0s < 0.28s) must not flicker
+        XCTAssertNil(
+            tracker.update(newY: 120, maxY: 2000, isUserDriven: true, currentlyHidden: hidden, isActivelyDragging: true, timestamp: 1.05),
+            "Cooldown window must suppress rapid hide/show oscillation"
+        )
+
+        // Single-frame layout/prepend teleport (+1800pt) must re-anchor silently without toggling
+        tracker.reset(at: 200)
+        XCTAssertNil(
+            tracker.update(newY: 2000, maxY: 4000, isUserDriven: true, currentlyHidden: false, isActivelyDragging: true, timestamp: 2.0),
+            "Single-frame prepend jump >240pt must not trigger dock hide"
+        )
+
+        // Top negative rubber-band bounce clamps cleanly to 0 and reveals dock
+        XCTAssertEqual(
+            tracker.update(newY: -32, maxY: 2000, isUserDriven: true, currentlyHidden: true, isActivelyDragging: true, timestamp: 3.0),
+            false
+        )
+        XCTAssertEqual(tracker.lastY, 0)
+
+        // 2. InterleafFonts returns cached UIFont instances in O(1) without repeated CoreText allocations
+        let serifA = InterleafFonts.uiReadingFont(family: .serif, size: 19)
+        let serifB = InterleafFonts.uiReadingFont(family: .serif, size: 19)
+        XCTAssertTrue(serifA === serifB, "Cached variable UIFont must reuse exact instance")
+        let monoA = InterleafFonts.uiMonoFont(14.5, weight: .regular)
+        let monoB = InterleafFonts.uiMonoFont(14.5, weight: .regular)
+        XCTAssertTrue(monoA === monoB, "Cached HelixMono UIFont must reuse exact instance")
+
+        // 3. RootSheetKind.isSameSlot keeps PassageSheetView in place when extending selection
+        let s1 = PassageSelection(anchor: "ROM.8.1", focus: "ROM.8.1", canonical: "ROM.8.1", verses: ["ROM.8.1"], isChapterOrBook: false)
+        let s2 = PassageSelection(anchor: "ROM.8.1", focus: "ROM.8.2", canonical: "ROM.8.1-2", verses: ["ROM.8.1", "ROM.8.2"], isChapterOrBook: false)
+        XCTAssertNotEqual(RootSheetKind.passage(s1), RootSheetKind.passage(s2))
+        XCTAssertTrue(RootSheetKind.passage(s1).isSameSlot(as: .passage(s2)))
+        XCTAssertFalse(RootSheetKind.passage(s1).isSameSlot(as: .omnibox))
+
+        // 4. Cached ReaderStore.primaryProposals stays in sync across Raw solo typing & Reader modes
+        let store = ReaderStore()
+        store.accountGrant = nil
+        store.isAccountWorkspace = false
+        store.viewMode = .raw
+        store.source = "by human:dylan\n\n@ROM.8.1\n  note \"AI draft\" [by ai:gemini-4-neon]\n"
+        XCTAssertEqual(store.primaryProposals.count, 1)
+        store.source = "by human:dylan\n\n@ROM.8.1\n  note \"Human note\"\n"
+        XCTAssertEqual(store.primaryProposals.count, 0)
+        store.flushPendingPersistence()
+    }
 }

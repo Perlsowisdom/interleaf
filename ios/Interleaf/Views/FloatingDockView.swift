@@ -61,7 +61,7 @@ struct FloatingDockView: View {
                             Label("Clear history", systemImage: "xmark.circle")
                         }
                     }
-                    .transition(.scale(scale: 0.82).combined(with: .opacity))
+                    .transition(.identity)
                 }
 
                 // Main Reader Pill — Native iOS 26 interactive Liquid Glass capsule
@@ -154,10 +154,7 @@ struct FloatingDockView: View {
 
                     // Previous chapter button (`‹`)
                     Button {
-                        let moved = withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                            store.goToPreviousChapter()
-                        }
-                        if moved {
+                        if store.goToPreviousChapter() {
                             InterleafHaptics.soft()
                         }
                     } label: {
@@ -188,6 +185,7 @@ struct FloatingDockView: View {
                             .padding(.horizontal, compact ? 3 : 6)
                             .frame(height: 44)
                             .contentShape(Rectangle())
+                            .transaction { $0.animation = nil }
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
@@ -196,10 +194,7 @@ struct FloatingDockView: View {
 
                     // Next chapter button (`›`)
                     Button {
-                        let moved = withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
-                            store.goToNextChapter()
-                        }
-                        if moved {
+                        if store.goToNextChapter() {
                             InterleafHaptics.soft()
                         }
                     } label: {
@@ -369,6 +364,7 @@ struct FloatingDockView: View {
                 .frame(height: 50)
                 .glassEffect(.regular, in: .capsule)
                 .glassEffectID("readerPill", in: glassNamespace)
+                .animation(nil, value: store.currentChapter)
 
                 // Sibling Circular Native Liquid Glass FAB: Toggles Reader <-> Raw `.leaf`
                 // Instant non-animated mode flip keeps the Liquid Glass pill & FAB completely steady (zero flash).
@@ -409,8 +405,8 @@ struct FloatingDockView: View {
 struct LiquidGlassCircleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.93 : 1.0)
             .glassEffect(.regular, in: .circle)
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
             .contentShape(Circle())
             .animation(InterleafMotion.press, value: configuration.isPressed)
     }

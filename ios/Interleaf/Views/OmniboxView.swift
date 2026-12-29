@@ -31,6 +31,7 @@ struct OmniboxView: View {
     @State private var cachedQueryParts: CoreQueryParts = .empty
     @State private var cachedCompletions: [LeafIntelliSenseItem] = []
     @State private var cachedSaveableQuery: String? = nil
+    @State private var refreshTask: Task<Void, Never>? = nil
 
     private static let queryTargets = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains", "drafts"]
 
@@ -80,9 +81,11 @@ struct OmniboxView: View {
         .onAppear {
             store.ensureReaderWorkspaceFresh()
             store.corpus.loadSearchPackIfNeeded()
-            refreshCachedResults()
+            scheduleRefresh(debounced: false)
         }
         .onDisappear {
+            refreshTask?.cancel()
+            refreshTask = nil
             blurToken += 1
             inputFocused = false
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -90,7 +93,7 @@ struct OmniboxView: View {
         .onChange(of: store.omniInput) { _, _ in
             selectedIndex = 0
             keyboardNavActive = false
-            refreshCachedResults()
+            scheduleRefresh(debounced: true)
         }
         .onChange(of: store.filterSearch) { _, _ in
             selectedFilterIndex = 0
@@ -101,13 +104,13 @@ struct OmniboxView: View {
             keyboardNavActive = false
         }
         .onChange(of: store.workspaceRevision) { _, _ in
-            refreshCachedResults()
+            scheduleRefresh(debounced: false)
         }
         .onChange(of: store.translation) { _, _ in
-            refreshCachedResults()
+            scheduleRefresh(debounced: false)
         }
         .onChange(of: store.corpus.revision) { _, _ in
-            refreshCachedResults()
+            scheduleRefresh(debounced: false)
         }
         .alert("Save Query View", isPresented: $saveViewAlertOpen) {
             TextField("View name", text: $saveViewNameDraft)
@@ -310,30 +313,6 @@ struct OmniboxView: View {
     }
 
     // MARK: - Unified Query Token Bar (Single-Source Rust `parse_query_parts` + `complete_leaf`)
-
-    private func resolveQueryParts(_ input: String) -> CoreQueryParts {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .empty }
-        let parsed = InterleafFFI.parseQueryParts(trimmed)
-        if parsed.isStructured {
-            return parsed
-        }
-        // Keep the target pill visible mid-typing (e.g. `verses where `)
-        let first = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map { String($0).lowercased() } ?? ""
-        if Self.queryTargets.contains(first) {
-            return CoreQueryParts(
-                ok: false,
-                isStructured: true,
-                target: first,
-                whereExpr: "",
-                clauses: [],
-                groupBy: nil,
-                orderBy: nil,
-                limit: nil
-            )
-        }
-        return .empty
-    }
 
     private func rebuildQuery(
         target: String,
@@ -1390,7 +1369,7 @@ struct OmniboxView: View {
                             }
                             .padding(.horizontal, 4)
 
-                            VStack(spacing: 0) {
+                            LazyVStack(spacing: 0) {
                                 ForEach(Array(group.entries.enumerated()), id: \.element.id) { idx, entry in
                                     resultRow(entry, isActive: entry.id == activeEntryId, endLineByLine: endLineByLine, palette: p)
                                         .id(entry.id)
@@ -1542,13 +1521,200 @@ struct OmniboxView: View {
 
     // MARK: - Query Evaluation & Human Formatting
 
-    private func refreshCachedResults() {
+    private struct PrefetchedOmniFFI: Sendable {
+        let queryParts: CoreQueryParts
+        let liftedTargetless: String?
+        let structuredResult: CoreQueryResult?
+        let structuredGuide: CoreQueryGuideResult?
+        let structuredFixedResult: CoreQueryResult?
+        let scriptureSearch: CoreScriptureSearchResponse?
+        let naturalLiftGuide: CoreQueryGuideResult?
+        let completions: [LeafIntelliSenseItem]
+        let saveableQuery: String?
+    }
+
+    private func scheduleRefresh(debounced: Bool) {
+        refreshTask?.cancel()
         let input = store.omniInput
-        cachedQueryParts = resolveQueryParts(input)
-        let res = computeResults()
-        cachedResults = res
-        cachedCompletions = computeQueryCompletions(for: input)
-        cachedSaveableQuery = (res.error == nil && res.guide == nil) ? ReaderStore.resolveSaveableQuery(input) : nil
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            refreshTask = nil
+            cachedQueryParts = .empty
+            cachedResults = OmniResults(entries: [], totalMatches: 0, error: nil, guide: nil)
+            cachedCompletions = []
+            cachedSaveableQuery = nil
+            return
+        }
+
+        let filesSnap = store.activeLeafFiles
+        let sourceSnap = store.source
+        let translationSnap = store.translation
+        let versesSnap = store.corpus.verses
+        let corpusRevSnap = store.corpus.revision
+        let actorSnap = store.activeHumanActor
+        let tagsSnap = store.allTags.map(\.tag)
+        let tagsWithCountsSnap = store.allTags.prefix(20).map { ($0.tag, $0.count) }
+        let currentChapterSnap = store.currentChapter
+        let loadedChaptersSnap: [String] = {
+            var chapters: [String] = [currentChapterSnap]
+            for ch in store.corpus.versesByChapter.keys where ch != currentChapterSnap {
+                chapters.append(ch)
+                if chapters.count >= 12 { break }
+            }
+            return chapters
+        }()
+        let strongsHintsSnap = strongsHints(for: trimmed)
+        let completionStrongsSnap: [(code: String, lemma: String, translit: String, gloss: String)] = input.lowercased().contains("strongs")
+            ? strongsHintsSnap.map { h in
+                let code = h["code"] ?? ""
+                let entry = store.corpus.strongs(code)
+                return (code, entry?.lemma ?? "", h["translit"] ?? "", h["gloss"] ?? "")
+            }
+            : []
+        let queryTargetsSnap = Self.queryTargets
+
+        refreshTask = Task {
+            if debounced {
+                try? await Task.sleep(for: .milliseconds(55))
+                guard !Task.isCancelled else { return }
+            }
+
+            let prefetched = await Task.detached(priority: .userInitiated) { () -> PrefetchedOmniFFI in
+                // 1. Query parts
+                let parsedParts = InterleafFFI.parseQueryParts(trimmed)
+                let resolvedParts: CoreQueryParts
+                if parsedParts.isStructured {
+                    resolvedParts = parsedParts
+                } else {
+                    let first = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map { String($0).lowercased() } ?? ""
+                    if queryTargetsSnap.contains(first) {
+                        resolvedParts = CoreQueryParts(
+                            ok: false,
+                            isStructured: true,
+                            target: first,
+                            whereExpr: "",
+                            clauses: [],
+                            groupBy: nil,
+                            orderBy: nil,
+                            limit: nil
+                        )
+                    } else {
+                        resolvedParts = .empty
+                    }
+                }
+
+                // 2. Structured query evaluation OR natural-language Scripture search + guide lift
+                let lower = trimmed.lowercased()
+                let firstWord = lower.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+                let isExplicitTarget = queryTargetsSnap.contains(firstWord)
+                let liftedTargetless = isExplicitTarget ? nil : InterleafFFI.liftQuery(trimmed)
+                let isStructuredInput = isExplicitTarget || liftedTargetless != nil || LeafHighlighter.isStructuredQueryLike(trimmed)
+
+                var structuredResult: CoreQueryResult? = nil
+                var structuredGuide: CoreQueryGuideResult? = nil
+                var structuredFixedResult: CoreQueryResult? = nil
+                var scriptureSearch: CoreScriptureSearchResponse? = nil
+                var naturalLiftGuide: CoreQueryGuideResult? = nil
+
+                if isStructuredInput {
+                    let queryText = liftedTargetless ?? trimmed
+                    InterleafFFI.ensureCorpusSynced(versesSnap, corpusRevision: corpusRevSnap)
+                    let coreRes = InterleafFFI.evaluateQuery(
+                        queryText,
+                        files: filesSnap,
+                        activeTranslation: translationSnap,
+                        includeComputedRules: true
+                    )
+                    structuredResult = coreRes
+                    if !coreRes.ok || coreRes.items.isEmpty {
+                        let g = InterleafFFI.guideQuery(
+                            queryText,
+                            error: coreRes.error,
+                            activeActor: actorSnap,
+                            tags: tagsSnap,
+                            strongs: strongsHintsSnap
+                        )
+                        structuredGuide = g
+                        if let norm = g.normalized {
+                            structuredFixedResult = InterleafFFI.evaluateQuery(
+                                norm.query,
+                                files: filesSnap,
+                                activeTranslation: translationSnap,
+                                includeComputedRules: true
+                            )
+                        }
+                    }
+                } else {
+                    let isStrongsCode = trimmed.range(of: #"^[GHgh]\d{1,5}$"#, options: .regularExpression) != nil
+                    let isQuoted = trimmed.count >= 3 &&
+                        ((trimmed.hasPrefix("\"") && trimmed.hasSuffix("\"")) || (trimmed.hasPrefix("'") && trimmed.hasSuffix("'")))
+                    let cleanedText = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                    if cleanedText.count >= 2 && !trimmed.hasPrefix("#") && !trimmed.hasPrefix("@") && !isStrongsCode && !isQuoted {
+                        scriptureSearch = InterleafFFI.searchScripture(
+                            query: trimmed,
+                            verses: versesSnap,
+                            activeTranslation: translationSnap,
+                            limit: 25,
+                            corpusRevision: corpusRevSnap
+                        )
+                    }
+                    if !trimmed.hasPrefix("#") && !trimmed.hasPrefix("@") && trimmed.count >= 3 {
+                        naturalLiftGuide = InterleafFFI.guideQuery(
+                            trimmed,
+                            activeActor: actorSnap,
+                            tags: tagsSnap,
+                            strongs: strongsHintsSnap
+                        )
+                    }
+                }
+
+                // 3. Query IntelliSense completions
+                let completions: [LeafIntelliSenseItem]
+                if !trimmed.hasPrefix("#") && !trimmed.hasPrefix(">") {
+                    let tagsPayload: [[String: Any]] = tagsWithCountsSnap.map { ["tag": $0.0, "count": $0.1] }
+                    let strongsPayload: [[String: Any]] = completionStrongsSnap.map {
+                        ["code": $0.code, "lemma": $0.lemma, "translit": $0.translit, "gloss": $0.gloss]
+                    }
+                    let provider: [String: Any] = [
+                        "activeTranslation": translationSnap.rawValue,
+                        "loadedChapters": loadedChaptersSnap,
+                        "tags": tagsPayload,
+                        "strongs": strongsPayload,
+                    ]
+                    completions = InterleafFFI.completeLeaf(
+                        mode: "query",
+                        text: input,
+                        cursor: input.utf16.count,
+                        manual: false,
+                        activeActor: actorSnap,
+                        source: sourceSnap,
+                        provider: provider
+                    ).items
+                } else {
+                    completions = []
+                }
+
+                let saveable = ReaderStore.resolveSaveableQuery(input)
+                return PrefetchedOmniFFI(
+                    queryParts: resolvedParts,
+                    liftedTargetless: liftedTargetless,
+                    structuredResult: structuredResult,
+                    structuredGuide: structuredGuide,
+                    structuredFixedResult: structuredFixedResult,
+                    scriptureSearch: scriptureSearch,
+                    naturalLiftGuide: naturalLiftGuide,
+                    completions: completions,
+                    saveableQuery: saveable
+                )
+            }.value
+
+            guard !Task.isCancelled, store.omniInput == input else { return }
+            cachedQueryParts = prefetched.queryParts
+            let res = computeResults(prefetched: prefetched)
+            cachedResults = res
+            cachedCompletions = prefetched.completions
+            cachedSaveableQuery = (res.error == nil && res.guide == nil) ? prefetched.saveableQuery : nil
+        }
     }
 
     private func strongsHints(for query: String) -> [[String: String]] {
@@ -1568,44 +1734,6 @@ struct OmniboxView: View {
         }
         let hits = store.corpus.searchStrongsLexicon(term, limit: 4)
         return hits.map { ["code": $0.code, "translit": $0.translit, "gloss": $0.gloss] }
-    }
-
-    private func computeQueryCompletions(for input: String) -> [LeafIntelliSenseItem] {
-        let trimmed = input.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("#"), !trimmed.hasPrefix(">") else { return [] }
-        let strongsPayload: [[String: Any]] = input.lowercased().contains("strongs")
-            ? strongsHints(for: input).map { h in
-                let code = h["code"] ?? ""
-                let entry = store.corpus.strongs(code)
-                return [
-                    "code": code,
-                    "lemma": entry?.lemma ?? "",
-                    "translit": h["translit"] ?? "",
-                    "gloss": h["gloss"] ?? "",
-                ]
-            }
-            : []
-        let tagsPayload: [[String: Any]] = store.allTags.prefix(20).map { ["tag": $0.tag, "count": $0.count] }
-        var loadedChapters: [String] = [store.currentChapter]
-        for ch in store.corpus.versesByChapter.keys where ch != store.currentChapter {
-            loadedChapters.append(ch)
-            if loadedChapters.count >= 12 { break }
-        }
-        let provider: [String: Any] = [
-            "activeTranslation": store.translation.rawValue,
-            "loadedChapters": loadedChapters,
-            "tags": tagsPayload,
-            "strongs": strongsPayload,
-        ]
-        return InterleafFFI.completeLeaf(
-            mode: "query",
-            text: input,
-            cursor: input.utf16.count,
-            manual: false,
-            activeActor: store.activeHumanActor,
-            source: store.source,
-            provider: provider
-        ).items
     }
 
     private func formatGroupHeader(_ groupKey: String) -> String {
@@ -1931,12 +2059,10 @@ struct OmniboxView: View {
         return list
     }
 
-    private func computeResults() -> OmniResults {
+    private func computeResults(prefetched: PrefetchedOmniFFI) -> OmniResults {
         let raw = store.omniInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return OmniResults(entries: [], totalMatches: 0, error: nil, guide: nil) }
         let lower = raw.lowercased()
-        let meActor = store.activeHumanActor
-        let tagList = store.allTags.map(\.tag)
 
         // 0. Explicit `>` Command Palette mode: 4 crisp sections, zero Scripture/Note collisions
         if raw.hasPrefix(">") {
@@ -2047,50 +2173,24 @@ struct OmniboxView: View {
         }
 
         // 1. Structured or targetless Part II QL query (`verses where ...`, `artifacts where ...`, `NT -> OT`, `ref in ...`, etc.)
-        let firstWord = lower.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
-        let isExplicitTarget = Self.queryTargets.contains(firstWord)
-        let liftedTargetless = isExplicitTarget ? nil : InterleafFFI.liftQuery(raw)
-        let isStructuredInput = isExplicitTarget || liftedTargetless != nil || LeafHighlighter.isStructuredQueryLike(raw)
-        if isStructuredInput {
-            let queryText = liftedTargetless ?? raw
-            InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
-            let files = store.activeLeafFiles
-            var coreRes = InterleafFFI.evaluateQuery(
-                queryText,
-                files: files,
-                activeTranslation: store.translation,
-                includeComputedRules: true
-            )
+        if var coreRes = prefetched.structuredResult {
             var prefixEntries: [OmniEntry] = []
-            if !coreRes.ok || coreRes.items.isEmpty {
-                let guide = InterleafFFI.guideQuery(
-                    queryText,
-                    error: coreRes.error,
-                    activeActor: meActor,
-                    tags: tagList,
-                    strongs: strongsHints(for: queryText)
-                )
-                if let norm = guide.normalized {
-                    let fixedRes = InterleafFFI.evaluateQuery(
-                        norm.query,
-                        files: files,
-                        activeTranslation: store.translation,
-                        includeComputedRules: true
-                    )
-                    if fixedRes.ok && (!coreRes.ok || fixedRes.items.count > coreRes.items.count) {
-                        prefixEntries.append(OmniEntry(
-                            id: "fix:\(norm.query)",
-                            section: "Queries",
-                            icon: "checkmark",
-                            title: Self.formatReadableText(norm.query),
-                            subtitle: "\(norm.summary) (\(fixedRes.total) match\(fixedRes.total == 1 ? "" : "es"))",
-                            isSerifSubtitle: false,
-                            blame: nil,
-                            line: nil,
-                            action: .query(norm.query)
-                        ))
-                        coreRes = fixedRes
-                    }
+            if !coreRes.ok || coreRes.items.isEmpty, let guide = prefetched.structuredGuide {
+                if let norm = guide.normalized,
+                   let fixedRes = prefetched.structuredFixedResult,
+                   fixedRes.ok && (!coreRes.ok || fixedRes.items.count > coreRes.items.count) {
+                    prefixEntries.append(OmniEntry(
+                        id: "fix:\(norm.query)",
+                        section: "Queries",
+                        icon: "checkmark",
+                        title: Self.formatReadableText(norm.query),
+                        subtitle: "\(norm.summary) (\(fixedRes.total) match\(fixedRes.total == 1 ? "" : "es"))",
+                        isSerifSubtitle: false,
+                        blame: nil,
+                        line: nil,
+                        action: .query(norm.query)
+                    ))
+                    coreRes = fixedRes
                 }
                 if !coreRes.ok {
                     return OmniResults(entries: prefixEntries, totalMatches: 0, error: coreRes.error, guide: guide)
@@ -2490,14 +2590,7 @@ struct OmniboxView: View {
                 entries.append(stageEntry)
             }
 
-            if !isQuoted {
-                let det = InterleafFFI.searchScripture(
-                    query: raw,
-                    verses: store.corpus.verses,
-                    activeTranslation: store.translation,
-                    limit: 25,
-                    corpusRevision: store.corpus.revision
-                )
+            if !isQuoted, let det = prefetched.scriptureSearch {
                 if det.ok && !det.results.isEmpty {
                     verseMatchTotal = det.results.count
                     for hit in det.results {
@@ -2554,33 +2647,27 @@ struct OmniboxView: View {
 
         // 4b. Single-source Rust natural-language shorthand lift (`unread in ROM`, `my notes`,
         // `study questions`, `backlinks Isa 53`, `grace in romans`)
-        if parsedDirectRef == nil && !raw.hasPrefix("#") && !raw.hasPrefix("@") && raw.count >= 3 {
-            let guideLift = InterleafFFI.guideQuery(
-                raw,
-                activeActor: meActor,
-                tags: tagList,
-                strongs: strongsHints(for: raw)
-            )
-            if let lifted = guideLift.lifted {
-                let alreadyListed = entries.contains(where: {
-                    if case .query(let q) = $0.action {
-                        return q.lowercased() == lifted.query.lowercased()
-                    }
-                    return false
-                })
-                if !alreadyListed {
-                    entries.insert(OmniEntry(
-                        id: "lift:\(lifted.query)",
-                        section: "Queries",
-                        icon: "play.fill",
-                        title: lifted.label,
-                        subtitle: Self.formatReadableText(lifted.query),
-                        isSerifSubtitle: false,
-                        blame: nil,
-                        line: nil,
-                        action: .query(lifted.query)
-                    ), at: 0)
+        if parsedDirectRef == nil && !raw.hasPrefix("#") && !raw.hasPrefix("@") && raw.count >= 3,
+           let guideLift = prefetched.naturalLiftGuide,
+           let lifted = guideLift.lifted {
+            let alreadyListed = entries.contains(where: {
+                if case .query(let q) = $0.action {
+                    return q.lowercased() == lifted.query.lowercased()
                 }
+                return false
+            })
+            if !alreadyListed {
+                entries.insert(OmniEntry(
+                    id: "lift:\(lifted.query)",
+                    section: "Queries",
+                    icon: "play.fill",
+                    title: lifted.label,
+                    subtitle: Self.formatReadableText(lifted.query),
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .query(lifted.query)
+                ), at: 0)
             }
         }
 

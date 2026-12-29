@@ -4,12 +4,15 @@ import SwiftUI
 import UIKit
 
 /// Single source of truth for iOS interaction motion budgets:
-/// every animated interaction settles in <= 80ms (+ <= 16.7ms frame headroom at 60Hz => <= 100ms total).
+/// every animated tap/snap settles in <= 80ms (+ <= 16.7ms frame headroom at 60Hz => <= 100ms total).
 enum InterleafMotion {
     static let pressDuration: TimeInterval = 0.06
     static let snapDuration: TimeInterval = 0.08
     static let press: Animation = .easeOut(duration: pressDuration)
     static let snap: Animation = .easeOut(duration: snapDuration)
+    /// Smooth, velocity-preserving, interruptible spring for sliding the floating dock & reading veil
+    /// without abrupt bezier restarts mid-scroll.
+    static let dockSpring: Animation = .spring(response: 0.24, dampingFraction: 0.88)
 }
 
 /// Platform & regular-width layout classifier.
@@ -390,12 +393,85 @@ struct ThemePalette: Sendable {
 enum InterleafFonts {
     private static let wghtAxisKey = NSNumber(value: 0x77676874) // 'wght'
 
+    private struct FontCacheKey: Hashable {
+        let name: String
+        let sizeTenths: Int
+        let wght: Int
+        let oblique: Bool
+    }
+
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var uiFontCache: [FontCacheKey: UIFont] = [:]
+    nonisolated(unsafe) private static var swiftUIFontCache: [FontCacheKey: Font] = [:]
+
+    private static func cachedUIFont(
+        key: FontCacheKey,
+        create: () -> UIFont
+    ) -> UIFont {
+        cacheLock.lock()
+        if let hit = uiFontCache[key] {
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
+        let built = create()
+        cacheLock.lock()
+        if uiFontCache.count >= 512 {
+            uiFontCache.removeAll(keepingCapacity: true)
+        }
+        uiFontCache[key] = built
+        cacheLock.unlock()
+        return built
+    }
+
+    private static func cachedSwiftUIFont(
+        key: FontCacheKey,
+        create: () -> Font
+    ) -> Font {
+        cacheLock.lock()
+        if let hit = swiftUIFontCache[key] {
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
+        let built = create()
+        cacheLock.lock()
+        if swiftUIFontCache.count >= 512 {
+            swiftUIFontCache.removeAll(keepingCapacity: true)
+        }
+        swiftUIFontCache[key] = built
+        cacheLock.unlock()
+        return built
+    }
+
     private static func variableUIFont(postScriptName: String, size: CGFloat, wght: CGFloat) -> UIFont? {
+        let key = FontCacheKey(
+            name: postScriptName,
+            sizeTenths: Int((size * 10).rounded()),
+            wght: Int(wght.rounded()),
+            oblique: false
+        )
+        cacheLock.lock()
+        if let hit = uiFontCache[key] {
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
         guard let base = UIFont(name: postScriptName, size: size) else { return nil }
         let desc = base.fontDescriptor.addingAttributes([
             kCTFontVariationAttribute as UIFontDescriptor.AttributeName: [wghtAxisKey: wght]
         ])
-        return UIFont(descriptor: desc, size: size)
+        let built = UIFont(descriptor: desc, size: size)
+        cacheLock.lock()
+        if uiFontCache.count >= 512 {
+            uiFontCache.removeAll(keepingCapacity: true)
+        }
+        uiFontCache[key] = built
+        cacheLock.unlock()
+        return built
     }
 
     private static func wghtValue(for weight: Font.Weight) -> CGFloat {
@@ -414,15 +490,23 @@ enum InterleafFonts {
         return 400
     }
 
-    // SwiftUI fonts (backed by 4 subsetted Variable Fonts)
+    // SwiftUI fonts (backed by 4 subsetted Variable Fonts, O(1) cached)
     static func serif(_ size: CGFloat, weight: Font.Weight = .regular, italic: Bool = false) -> Font {
         let psName = italic ? "Newsreader16pt-Italic" : "Newsreader16pt-Regular"
         let maxWght: CGFloat = italic ? 500 : 600
         let wght = min(maxWght, wghtValue(for: weight))
-        if let ui = variableUIFont(postScriptName: psName, size: size, wght: wght) {
-            return Font(ui)
+        let key = FontCacheKey(
+            name: psName,
+            sizeTenths: Int((size * 10).rounded()),
+            wght: Int(wght.rounded()),
+            oblique: false
+        )
+        return cachedSwiftUIFont(key: key) {
+            if let ui = variableUIFont(postScriptName: psName, size: size, wght: wght) {
+                return Font(ui)
+            }
+            return .system(size: size, weight: weight, design: .serif)
         }
-        return .system(size: size, weight: weight, design: .serif)
     }
 
     private static func uiWeight(for weight: Font.Weight) -> UIFont.Weight {
@@ -435,13 +519,22 @@ enum InterleafFonts {
     }
 
     static func ui(_ size: CGFloat, weight: Font.Weight = .regular, italic: Bool = false) -> Font {
-        if italic {
-            return Font(uiSansFont(size, weight: uiWeight(for: weight), italic: true))
+        let wght = wghtValue(for: weight)
+        let key = FontCacheKey(
+            name: "SourceSans3-Roman",
+            sizeTenths: Int((size * 10).rounded()),
+            wght: Int(wght.rounded()),
+            oblique: italic
+        )
+        return cachedSwiftUIFont(key: key) {
+            if italic {
+                return Font(uiSansFont(size, weight: uiWeight(for: weight), italic: true))
+            }
+            if let ui = variableUIFont(postScriptName: "SourceSans3-Roman", size: size, wght: wght) {
+                return Font(ui)
+            }
+            return .system(size: size, weight: weight)
         }
-        if let ui = variableUIFont(postScriptName: "SourceSans3-Roman", size: size, wght: wghtValue(for: weight)) {
-            return Font(ui)
-        }
-        return .system(size: size, weight: weight)
     }
 
     private static func monoPostScriptName(for weight: Font.Weight) -> String {
@@ -461,13 +554,22 @@ enum InterleafFonts {
     }
 
     static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        if let ui = UIFont(name: monoPostScriptName(for: weight), size: size) {
+        let psName = monoPostScriptName(for: weight)
+        let key = FontCacheKey(
+            name: psName,
+            sizeTenths: Int((size * 10).rounded()),
+            wght: 0,
+            oblique: false
+        )
+        return cachedSwiftUIFont(key: key) {
+            let ui = cachedUIFont(key: key) {
+                UIFont(name: psName, size: size) ?? UIFont.monospacedSystemFont(ofSize: size, weight: uiWeight(for: weight))
+            }
             return Font(ui)
         }
-        return .system(size: size, weight: weight, design: .monospaced)
     }
 
-    // UIKit fonts for TextKit
+    // UIKit fonts for TextKit (O(1) cached)
     static func uiReadingFont(family: ReaderFontFamily, size: CGFloat) -> UIFont {
         switch family {
         case .serif:
@@ -496,17 +598,37 @@ enum InterleafFonts {
     }
 
     static func uiSansFont(_ size: CGFloat, weight: UIFont.Weight = .regular, italic: Bool = false) -> UIFont {
-        let base = variableUIFont(postScriptName: "SourceSans3-Roman", size: size, wght: uiWghtValue(for: weight))
-            ?? UIFont.systemFont(ofSize: size, weight: weight)
-        guard italic else { return base }
-        let matrix = CGAffineTransform(a: 1, b: 0, c: 0.18, d: 1, tx: 0, ty: 0)
-        let desc = base.fontDescriptor.addingAttributes([.matrix: matrix])
-        return UIFont(descriptor: desc, size: size)
+        let wght = uiWghtValue(for: weight)
+        guard italic else {
+            return variableUIFont(postScriptName: "SourceSans3-Roman", size: size, wght: wght)
+                ?? UIFont.systemFont(ofSize: size, weight: weight)
+        }
+        let key = FontCacheKey(
+            name: "SourceSans3-Roman",
+            sizeTenths: Int((size * 10).rounded()),
+            wght: Int(wght.rounded()),
+            oblique: true
+        )
+        return cachedUIFont(key: key) {
+            let base = variableUIFont(postScriptName: "SourceSans3-Roman", size: size, wght: wght)
+                ?? UIFont.systemFont(ofSize: size, weight: weight)
+            let matrix = CGAffineTransform(a: 1, b: 0, c: 0.18, d: 1, tx: 0, ty: 0)
+            let desc = base.fontDescriptor.addingAttributes([.matrix: matrix])
+            return UIFont(descriptor: desc, size: size)
+        }
     }
 
     static func uiMonoFont(_ size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
-        UIFont(name: monoPostScriptName(for: weight), size: size)
-            ?? UIFont.monospacedSystemFont(ofSize: size, weight: weight)
+        let psName = monoPostScriptName(for: weight)
+        let key = FontCacheKey(
+            name: psName,
+            sizeTenths: Int((size * 10).rounded()),
+            wght: 0,
+            oblique: false
+        )
+        return cachedUIFont(key: key) {
+            UIFont(name: psName, size: size) ?? UIFont.monospacedSystemFont(ofSize: size, weight: weight)
+        }
     }
 }
 
@@ -745,6 +867,7 @@ struct LeafFormatIcon: View {
 /// dissolve smoothly behind the floating Liquid Glass dock and never appear sliced in half
 /// underneath the pill or along the home-indicator edge.
 struct BottomReadingVeil: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let color: Color
     let dockHidden: Bool
 
@@ -767,6 +890,7 @@ struct BottomReadingVeil: View {
             endPoint: .bottom
         )
         .frame(height: dockHidden ? 48 : 98)
+        .animation(reduceMotion ? nil : InterleafMotion.dockSpring, value: dockHidden)
         .allowsHitTesting(false)
     }
 }

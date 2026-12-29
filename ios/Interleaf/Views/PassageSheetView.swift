@@ -5,11 +5,9 @@ import SwiftUI
 struct PassageSheetView: View {
     @Environment(\.interleafDesktopSheet) private var isDesktopSheet
     @Bindable var store: ReaderStore
-    let selection: PassageSelection
+    private let initialSelection: PassageSelection
     @Binding var detent: PresentationDetent
 
-    @State private var inlineDraft: String = ""
-    @State private var showSlashPalette: Bool = false
     @State private var showRawLeaf: Bool = false
     @State private var rawDraft: String = ""
     @State private var rawBaseline: String = ""
@@ -21,8 +19,31 @@ struct PassageSheetView: View {
     @State private var sentArtifactKeys: Set<String> = []
     @State private var expandedStrongsRef: String?
     @State private var selectedCompareDir: XrefDirection? = nil
-    @FocusState private var composerFocused: Bool
+    @State private var composerIsFocused: Bool = false
+    @State private var composerBlurToken: Int = 0
+    @State private var cachedTouches: [TouchDateSummary] = []
     @FocusState private var noteEditorFocused: Bool
+
+    init(store: ReaderStore, selection: PassageSelection, detent: Binding<PresentationDetent>) {
+        self.store = store
+        self.initialSelection = selection
+        self._detent = detent
+    }
+
+    private var selection: PassageSelection {
+        store.selection ?? initialSelection
+    }
+
+    static func preferredDetent(for compare: XrefCompareTarget, artifacts: [Artifact]) -> PresentationDetent {
+        let anchorCount = BibleCanon.expandRefToVerses(compare.anchorRef).count
+        let targetCount = BibleCanon.expandRefToVerses(compare.targetRef).count
+        let hasLinkedNotes = !collectLinkedNotesForPair(
+            artifacts: artifacts,
+            anchorRef: compare.anchorRef,
+            targetRef: compare.targetRef
+        ).isEmpty
+        return (hasLinkedNotes || (anchorCount + targetCount) >= 4) ? .large : .fraction(0.76)
+    }
 
     var body: some View {
         let p = store.palette
@@ -49,8 +70,7 @@ struct PassageSheetView: View {
             return .systemAction
         })
         .onAppear {
-            syncDetentForCompare(store.xrefCompare)
-            consumePendingNotePrefill()
+            syncDetentForCompare(store.xrefCompare, animated: false)
         }
         .onChange(of: store.xrefCompare) { _, next in
             selectedCompareDir = nil
@@ -61,10 +81,7 @@ struct PassageSheetView: View {
                 copiedRawLeaf = false
                 savedRawLeaf = false
             }
-            syncDetentForCompare(next)
-            if next == nil {
-                consumePendingNotePrefill()
-            }
+            syncDetentForCompare(next, animated: true)
         }
         .onChange(of: selection.canonical) { _, _ in
             showRawLeaf = false
@@ -73,49 +90,34 @@ struct PassageSheetView: View {
             copiedRawLeaf = false
             savedRawLeaf = false
         }
-        .onChange(of: store.pendingNotePrefill) { _, _ in
-            consumePendingNotePrefill()
-        }
-        .onChange(of: composerFocused) { _, focused in
-            if focused {
+        .onChange(of: composerIsFocused) { _, focused in
+            if focused && detent != .large {
                 withAnimation(InterleafMotion.snap) { detent = .large }
             }
         }
         .onChange(of: noteEditorFocused) { _, focused in
-            if focused {
+            if focused && detent != .large {
                 withAnimation(InterleafMotion.snap) { detent = .large }
             }
         }
     }
 
-    private func consumePendingNotePrefill() {
-        guard store.xrefCompare == nil,
-              let prefill = store.pendingNotePrefill
-        else { return }
-        inlineDraft = prefill
-        store.pendingNotePrefill = nil
-        withAnimation(InterleafMotion.snap) {
-            detent = .large
+    private func syncDetentForCompare(_ compare: XrefCompareTarget?, animated: Bool) {
+        let target: PresentationDetent?
+        if let compare {
+            target = Self.preferredDetent(for: compare, artifacts: store.mergedDoc.artifacts)
+        } else if !composerIsFocused && !noteEditorFocused && store.pendingNotePrefill == nil {
+            target = .medium
+        } else {
+            target = nil
         }
-        DispatchQueue.main.async {
-            composerFocused = true
-        }
-    }
-
-    private func syncDetentForCompare(_ compare: XrefCompareTarget?) {
-        withAnimation(InterleafMotion.snap) {
-            if let compare {
-                let anchorCount = BibleCanon.expandRefToVerses(compare.anchorRef).count
-                let targetCount = BibleCanon.expandRefToVerses(compare.targetRef).count
-                let hasLinkedNotes = !Self.collectLinkedNotesForPair(
-                    artifacts: store.mergedDoc.artifacts,
-                    anchorRef: compare.anchorRef,
-                    targetRef: compare.targetRef
-                ).isEmpty
-                detent = (hasLinkedNotes || (anchorCount + targetCount) >= 4) ? .large : .fraction(0.76)
-            } else if !composerFocused && !noteEditorFocused {
-                detent = .medium
+        guard let target, target != detent else { return }
+        if animated {
+            withAnimation(InterleafMotion.snap) {
+                detent = target
             }
+        } else {
+            detent = target
         }
     }
 
@@ -137,9 +139,8 @@ struct PassageSheetView: View {
             !details.chains.isEmpty ||
             !(store.readsByChapter[chapKey] ?? []).isEmpty ||
             selection.verses.contains(where: { !(store.readsByVerse[$0] ?? []).isEmpty })
-        let touches = mayHaveTouches
-            ? LeafMutations.passageTouchHistory(doc: store.mergedDoc, ref: selection.canonical)
-            : []
+        let touches = mayHaveTouches ? cachedTouches : []
+        let touchesTaskKey = "\(selection.canonical):\(store.workspaceRevision):\(mayHaveTouches)"
 
         let previewVerses: [VerseEntry] = selection.verses.prefix(4).compactMap { store.corpus.verse($0) }
         let isRawEditable = store.rawEditTarget != nil
@@ -159,6 +160,190 @@ struct PassageSheetView: View {
                     palette: p
                 )
             } else {
+                studyScrollContent(
+                    details: details,
+                    previewVerses: previewVerses,
+                    touches: touches,
+                    palette: p
+                )
+            }
+        }
+        .task(id: touchesTaskKey) {
+            guard mayHaveTouches else {
+                cachedTouches = []
+                return
+            }
+            let docSnap = store.mergedDoc
+            let refSnap = selection.canonical
+            let computed = await Task.detached(priority: .userInitiated) {
+                LeafMutations.passageTouchHistory(doc: docSnap, ref: refSnap)
+            }.value
+            guard !Task.isCancelled else { return }
+            cachedTouches = computed
+        }
+        .navigationTitle(BibleCanon.humanRefLabel(selection.canonical))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarLeading) {
+                if store.canNavigateBack {
+                    Button {
+                        InterleafHaptics.soft()
+                        store.navigateBack()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .accessibilityLabel("Back to \(store.navBackLabel ?? "previous passage")")
+                    .contextMenu {
+                        ForEach(Array(store.navBackStack.enumerated().reversed()), id: \.element.id) { idx, entry in
+                            Button {
+                                InterleafHaptics.soft()
+                                store.navigateBack(toIndex: idx)
+                            } label: {
+                                Label(
+                                    idx == 0 ? "\(entry.label) (Origin)" : entry.label,
+                                    systemImage: idx == 0 ? "arrow.uturn.backward" : "book"
+                                )
+                            }
+                        }
+                    }
+                }
+                if !selection.isChapterOrBook {
+                    if !showRaw {
+                        if selection.verses.count > 1 {
+                            Button {
+                                InterleafHaptics.select()
+                                store.extendSelection(by: -1)
+                            } label: {
+                                Image(systemName: "minus")
+                            }
+                            .accessibilityLabel("Shrink selection by one verse")
+                        }
+                        Button {
+                            InterleafHaptics.select()
+                            store.extendSelection(by: 1)
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel("Extend selection by one verse")
+                    }
+                } else {
+                    scopeToolbarButton(palette: p)
+                }
+            }
+
+            ToolbarItem(placement: .principal) {
+                Text(BibleCanon.humanRefLabel(selection.canonical))
+                    .font(InterleafFonts.ui(16.5, weight: .semibold))
+                    .foregroundStyle(p.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .allowsTightening(true)
+                    .accessibilityAddTraits(.isHeader)
+            }
+
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if canToggleRaw {
+                    Button {
+                        InterleafHaptics.soft()
+                        composerBlurToken += 1
+                        composerIsFocused = false
+                        noteEditorFocused = false
+                        copiedRawLeaf = false
+                        savedRawLeaf = false
+                        if !showRawLeaf && isRawEditable {
+                            let keepDirty = rawDraft != rawBaseline && !rawBaseline.isEmpty
+                            if !keepDirty {
+                                let initial = hasRawLeaf ? rawSlice.text : "@\(selection.canonical)\n  "
+                                rawBaseline = initial
+                                rawDraft = initial
+                            }
+                        }
+                        withAnimation(InterleafMotion.snap) {
+                            showRawLeaf.toggle()
+                            if showRawLeaf && isRawEditable {
+                                detent = .large
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            .foregroundStyle(showRaw ? p.accent : p.inkSoft)
+                    }
+                    .accessibilityLabel(showRaw ? "Back to study view" : isRawEditable ? "Edit raw .leaf" : "View raw .leaf")
+                }
+
+                Menu {
+                    if !touches.isEmpty && store.selectedPhrase == nil && !showRaw {
+                        Button {
+                            InterleafHaptics.soft()
+                            withAnimation(InterleafMotion.snap) {
+                                store.touchHistoryOpen.toggle()
+                            }
+                        } label: {
+                            Label(
+                                store.touchHistoryOpen ? "Hide history" : "History (\(touches.count))",
+                                systemImage: "clock.arrow.circlepath"
+                            )
+                        }
+                    }
+
+                    Button {
+                        InterleafHaptics.tap()
+                        let ref = selection.canonical
+                        let isScope = selection.isChapterOrBook
+                        if isScope {
+                            store.openEngraver(chapter: ref)
+                        } else {
+                            store.openEngraver(passageRef: ref)
+                        }
+                    } label: {
+                        Label("Engrave card", systemImage: "square.and.arrow.up")
+                    }
+
+                    if let rbURL = BibleCanon.routeBibleURL(for: selection.canonical) {
+                        Link(destination: rbURL) {
+                            Label("Open in route.bible", systemImage: "arrow.up.right")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .foregroundStyle(store.touchHistoryOpen && !showRaw ? p.accent : p.inkSoft)
+                }
+                .accessibilityLabel("More actions for \(BibleCanon.humanRefLabel(selection.canonical))")
+
+                if isDesktopSheet {
+                    Button {
+                        InterleafHaptics.soft()
+                        store.clearSelection()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
+                    }
+                    .accessibilityLabel("Close passage sheet")
+                }
+            }
+
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") {
+                    InterleafHaptics.soft()
+                    composerBlurToken += 1
+                    composerIsFocused = false
+                    noteEditorFocused = false
+                }
+                .font(InterleafFonts.ui(14, weight: .semibold))
+                .foregroundStyle(p.accent)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func studyScrollContent(
+        details: PassageDetails,
+        previewVerses: [VerseEntry],
+        touches: [TouchDateSummary],
+        palette p: ThemePalette
+    ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 // 0. Flat, borderless verse preview quote (1:1 parity with Web `.study-verse-quote`)
@@ -236,86 +421,30 @@ struct PassageSheetView: View {
                     }
 
                     // Highlight Swatches Strip
-                    HStack(spacing: 12) {
-                        if let phrase = store.selectedPhrase {
-                            HStack(spacing: 6) {
-                                Text("“\(phrase.count > 18 ? String(phrase.prefix(18)) + "…" : phrase)”")
-                                    .font(InterleafFonts.serif(13.5, italic: true))
-                                    .foregroundStyle(p.ink)
-                                    .lineLimit(1)
-                                Button {
-                                    InterleafHaptics.soft()
-                                    store.selectedPhrase = nil
-                                    store.quickRule = nil
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(p.inkFaint)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Clear selected phrase")
-                            }
-                            .padding(.horizontal, 9)
-                            .frame(height: 28)
-                            .background(p.highlightColor(for: .gold), in: Capsule())
-
-                            Button {
-                                InterleafHaptics.tap()
-                                store.quickRule = QuickRuleDraft(mode: .phrase, strongsCode: nil, phrase: phrase, scope: .all)
-                            } label: {
-                                Image(systemName: "highlighter")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(store.quickRule != nil ? p.accent : p.inkSoft)
-                                    .frame(width: 28, height: 28)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Create rule for phrase")
-                        } else {
-                            Image(systemName: "highlighter")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(p.inkFaint)
-                        }
-
-                        Spacer()
-
-                        HStack(spacing: 10) {
-                            ForEach(MarkStyle.quickSwatches, id: \.self) { st in
-                                let isCurrent = store.selectedPhrase == nil && details.existingHumanMark?.style == st
-                                Button {
-                                    store.toggleMark(style: st)
-                                } label: {
-                                    ZStack {
-                                        Circle()
-                                            .fill(p.swatchFill(for: st))
-                                            .frame(width: 28, height: 28)
-                                            .overlay(
-                                                Circle()
-                                                    .stroke(isCurrent ? p.accent : p.cardBorder, lineWidth: isCurrent ? 2 : 1)
-                                            )
-                                        if st == .underline {
-                                            Image(systemName: "underline")
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .foregroundStyle(p.inkSoft)
-                                        } else if isCurrent {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 10.5, weight: .bold))
-                                                .foregroundStyle(p.ink)
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .hoverEffect(.lift)
-                                .accessibilityLabel("Highlight \(st.rawValue)")
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
+                    quickHighlightRow(details: details, palette: p)
 
                     Rectangle().fill(p.border.opacity(0.6)).frame(height: 0.5).padding(.leading, 14)
 
-                    // Inline Note Composer
-                    composerRow(details: details, palette: p)
+                    // Isolated Inline Note Composer (typing never re-renders studyBody or calls FFI in body)
+                    PassageComposerView(
+                        store: store,
+                        selection: selection,
+                        existingLinkedRefs: details.existingLinkedRefs,
+                        palette: p,
+                        blurToken: composerBlurToken,
+                        onFocusChange: { focused in
+                            if composerIsFocused != focused {
+                                composerIsFocused = focused
+                            }
+                        },
+                        onRequestExpandDetent: {
+                            if detent != .large {
+                                withAnimation(InterleafMotion.snap) {
+                                    detent = .large
+                                }
+                            }
+                        }
+                    )
                 }
                 .background(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -845,160 +974,85 @@ struct PassageSheetView: View {
             .padding(.bottom, 16)
         }
         .scrollDismissesKeyboard(.interactively)
-            }
-        }
-        .navigationTitle(BibleCanon.humanRefLabel(selection.canonical))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarLeading) {
-                if store.canNavigateBack {
+    }
+
+    @ViewBuilder
+    private func quickHighlightRow(details: PassageDetails, palette p: ThemePalette) -> some View {
+        HStack(spacing: 12) {
+            if let phrase = store.selectedPhrase {
+                HStack(spacing: 6) {
+                    Text("“\(phrase.count > 18 ? String(phrase.prefix(18)) + "…" : phrase)”")
+                        .font(InterleafFonts.serif(13.5, italic: true))
+                        .foregroundStyle(p.ink)
+                        .lineLimit(1)
                     Button {
                         InterleafHaptics.soft()
-                        store.navigateBack()
+                        store.selectedPhrase = nil
+                        store.quickRule = nil
                     } label: {
-                        Image(systemName: "chevron.left")
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.inkFaint)
                     }
-                    .accessibilityLabel("Back to \(store.navBackLabel ?? "previous passage")")
-                    .contextMenu {
-                        ForEach(Array(store.navBackStack.enumerated().reversed()), id: \.element.id) { idx, entry in
-                            Button {
-                                InterleafHaptics.soft()
-                                store.navigateBack(toIndex: idx)
-                            } label: {
-                                Label(
-                                    idx == 0 ? "\(entry.label) (Origin)" : entry.label,
-                                    systemImage: idx == 0 ? "arrow.uturn.backward" : "book"
-                                )
-                            }
-                        }
-                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear selected phrase")
                 }
-                if !selection.isChapterOrBook {
-                    if !showRaw {
-                        if selection.verses.count > 1 {
-                            Button {
-                                InterleafHaptics.select()
-                                store.extendSelection(by: -1)
-                            } label: {
-                                Image(systemName: "minus")
-                            }
-                            .accessibilityLabel("Shrink selection by one verse")
-                        }
-                        Button {
-                            InterleafHaptics.select()
-                            store.extendSelection(by: 1)
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .accessibilityLabel("Extend selection by one verse")
-                    }
-                } else {
-                    scopeToolbarButton(palette: p)
-                }
-            }
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .background(p.highlightColor(for: .gold), in: Capsule())
 
-            ToolbarItem(placement: .principal) {
-                Text(BibleCanon.humanRefLabel(selection.canonical))
-                    .font(InterleafFonts.ui(16.5, weight: .semibold))
-                    .foregroundStyle(p.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .allowsTightening(true)
-                    .accessibilityAddTraits(.isHeader)
-            }
-
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if canToggleRaw {
-                    Button {
-                        InterleafHaptics.soft()
-                        composerFocused = false
-                        noteEditorFocused = false
-                        copiedRawLeaf = false
-                        savedRawLeaf = false
-                        if !showRawLeaf && isRawEditable {
-                            let keepDirty = rawDraft != rawBaseline && !rawBaseline.isEmpty
-                            if !keepDirty {
-                                let initial = hasRawLeaf ? rawSlice.text : "@\(selection.canonical)\n  "
-                                rawBaseline = initial
-                                rawDraft = initial
-                            }
-                        }
-                        withAnimation(InterleafMotion.snap) {
-                            showRawLeaf.toggle()
-                            if showRawLeaf && isRawEditable {
-                                detent = .large
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "chevron.left.forwardslash.chevron.right")
-                            .foregroundStyle(showRaw ? p.accent : p.inkSoft)
-                    }
-                    .accessibilityLabel(showRaw ? "Back to study view" : isRawEditable ? "Edit raw .leaf" : "View raw .leaf")
-                }
-
-                Menu {
-                    if !touches.isEmpty && store.selectedPhrase == nil && !showRaw {
-                        Button {
-                            InterleafHaptics.soft()
-                            withAnimation(InterleafMotion.snap) {
-                                store.touchHistoryOpen.toggle()
-                            }
-                        } label: {
-                            Label(
-                                store.touchHistoryOpen ? "Hide history" : "History (\(touches.count))",
-                                systemImage: "clock.arrow.circlepath"
-                            )
-                        }
-                    }
-
-                    Button {
-                        InterleafHaptics.tap()
-                        let ref = selection.canonical
-                        let isScope = selection.isChapterOrBook
-                        if isScope {
-                            store.openEngraver(chapter: ref)
-                        } else {
-                            store.openEngraver(passageRef: ref)
-                        }
-                    } label: {
-                        Label("Engrave card", systemImage: "square.and.arrow.up")
-                    }
-
-                    if let rbURL = BibleCanon.routeBibleURL(for: selection.canonical) {
-                        Link(destination: rbURL) {
-                            Label("Open in route.bible", systemImage: "arrow.up.right")
-                        }
-                    }
+                Button {
+                    InterleafHaptics.tap()
+                    store.quickRule = QuickRuleDraft(mode: .phrase, strongsCode: nil, phrase: phrase, scope: .all)
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .foregroundStyle(store.touchHistoryOpen && !showRaw ? p.accent : p.inkSoft)
+                    Image(systemName: "highlighter")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(store.quickRule != nil ? p.accent : p.inkSoft)
+                        .frame(width: 28, height: 28)
                 }
-                .accessibilityLabel("More actions for \(BibleCanon.humanRefLabel(selection.canonical))")
-
-                if isDesktopSheet {
-                    Button {
-                        InterleafHaptics.soft()
-                        store.clearSelection()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(p.inkSoft)
-                    }
-                    .accessibilityLabel("Close passage sheet")
-                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Create rule for phrase")
+            } else {
+                Image(systemName: "highlighter")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(p.inkFaint)
             }
 
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Done") {
-                    InterleafHaptics.soft()
-                    composerFocused = false
-                    noteEditorFocused = false
+            Spacer()
+
+            HStack(spacing: 10) {
+                ForEach(MarkStyle.quickSwatches, id: \.self) { st in
+                    let isCurrent = store.selectedPhrase == nil && details.existingHumanMark?.style == st
+                    Button {
+                        store.toggleMark(style: st)
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(p.swatchFill(for: st))
+                                .frame(width: 28, height: 28)
+                                .overlay(
+                                    Circle()
+                                        .stroke(isCurrent ? p.accent : p.cardBorder, lineWidth: isCurrent ? 2 : 1)
+                                )
+                            if st == .underline {
+                                Image(systemName: "underline")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(p.inkSoft)
+                            } else if isCurrent {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(p.ink)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.lift)
+                    .accessibilityLabel("Highlight \(st.rawValue)")
                 }
-                .font(InterleafFonts.ui(14, weight: .semibold))
-                .foregroundStyle(p.accent)
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 
     // MARK: - Inline Frozen Raw `.leaf` Body
@@ -1787,243 +1841,353 @@ struct PassageSheetView: View {
         return df
     }()
 
-    @ViewBuilder
-    private func composerRow(details: PassageDetails, palette p: ThemePalette) -> some View {
-        let draftRefs: [String] = inlineDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? []
-            : BibleCanon.extractProseRefs(inlineDraft)
-                .filter { !details.existingLinkedRefs.contains($0) && $0 != selection.canonical }
-        let firstVerseText = selection.verses.first
-            .flatMap { store.corpus.verse($0) }
-            .map { $0.text(for: store.translation) }
-        let intelliSense: LeafIntelliSenseResult = {
-            let trimmed = inlineDraft.trimmingCharacters(in: .whitespaces)
-            guard showSlashPalette || !trimmed.isEmpty else {
-                return LeafIntelliSenseResult(context: "none", label: "", items: [])
-            }
-            var verseTexts: [String: String] = [:]
-            for ref in BibleCanon.extractProseRefs(inlineDraft).prefix(4) {
-                let verses = InterleafFFI.expandRef(ref)
-                for v in verses.prefix(6) {
-                    if let text = store.corpus.verse(v)?.text(for: store.translation) {
-                        verseTexts[v] = text
-                    }
-                }
-            }
-            if let wlRange = inlineDraft.range(of: "[[", options: .backwards) {
-                let afterWl = String(inlineDraft[wlRange.upperBound...])
-                if !afterWl.contains("]]"), let parsed = InterleafFFI.parseRef(afterWl.trimmingCharacters(in: .whitespaces)) {
-                    for v in InterleafFFI.expandRef(parsed.canonical).prefix(6) {
-                        if let text = store.corpus.verse(v)?.text(for: store.translation) {
-                            verseTexts[v] = text
+    /// Isolated inline note composer child view so per-keystroke edits NEVER invalidate
+    /// `PassageSheetView.studyBody` and run `completeLeaf` off `@MainActor` only when syntax triggers appear.
+    private struct PassageComposerView: View {
+        @Bindable var store: ReaderStore
+        let selection: PassageSelection
+        let existingLinkedRefs: Set<String>
+        let palette: ThemePalette
+        let blurToken: Int
+        let onFocusChange: (Bool) -> Void
+        let onRequestExpandDetent: () -> Void
+
+        @State private var inlineDraft: String = ""
+        @State private var showSlashPalette: Bool = false
+        @State private var cachedIntelliSense = LeafIntelliSenseResult(context: "none", label: "", items: [])
+        @State private var cachedDraftRefs: [String] = []
+        @FocusState private var composerFocused: Bool
+
+        private var refreshKey: String {
+            "\(inlineDraft)|\(showSlashPalette)|\(selection.canonical)|\(store.translation.rawValue)|\(store.workspaceRevision)"
+        }
+
+        private static func needsInlineCompletion(_ text: String, manual: Bool) -> Bool {
+            if manual { return true }
+            let trimmed = text.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { return false }
+            if trimmed.hasPrefix("/") { return true }
+            return trimmed.contains("[[")
+                || trimmed.contains("@")
+                || trimmed.contains("#")
+                || trimmed.contains("->")
+                || trimmed.contains("<->")
+                || trimmed.contains("[")
+        }
+
+        var body: some View {
+            let p = palette
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .bottom, spacing: 10) {
+                    TextField("Add a note, or type / for commands…", text: $inlineDraft, axis: .vertical)
+                        .font(InterleafFonts.ui(15))
+                        .foregroundStyle(p.ink)
+                        .tint(p.accent)
+                        .lineLimit(1...6)
+                        .focused($composerFocused)
+                        .submitLabel(.send)
+                        .onSubmit {
+                            submitComposer()
                         }
-                    }
-                }
-            }
-            if let firstV = selection.verses.first, let firstVerseText {
-                verseTexts[firstV] = firstVerseText
-            }
-            let xrefPack = store.corpus.xrefIntelliSensePayload(
-                anchorRef: selection.canonical,
-                translation: store.translation,
-                docSource: store.source,
-                existingVerseTexts: verseTexts
-            )
-            var providerPayload: [String: Any] = [
-                "activeTranslation": store.translation.rawValue,
-                "chains": store.mergedDoc.chains.map(\.name),
-            ]
-            if let fv = firstVerseText ?? xrefPack.firstVerseText {
-                providerPayload["verseText"] = fv
-            }
-            if !xrefPack.verseTexts.isEmpty {
-                providerPayload["verseTexts"] = xrefPack.verseTexts
-            }
-            if !xrefPack.xrefs.isEmpty {
-                providerPayload["xrefs"] = xrefPack.xrefs
-            }
-            if store.corpus.isSearchPackLoaded {
-                InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
-            }
-            return InterleafFFI.completeLeaf(
-                mode: "inline",
-                text: inlineDraft,
-                cursor: inlineDraft.utf16.count,
-                manual: showSlashPalette,
-                verseRef: selection.canonical,
-                currentChapter: store.currentChapter,
-                todayIso: Self.isoDayFormatter.string(from: Date()),
-                activeActor: store.activeHumanActor,
-                source: store.source,
-                provider: providerPayload
-            )
-        }()
 
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .bottom, spacing: 10) {
-                TextField("Add a note, or type / for commands…", text: $inlineDraft, axis: .vertical)
-                    .font(InterleafFonts.ui(15))
-                    .foregroundStyle(p.ink)
-                    .tint(p.accent)
-                    .lineLimit(1...6)
-                    .focused($composerFocused)
-                    .submitLabel(.send)
-                    .onSubmit {
-                        submitComposer()
-                    }
-
-                if inlineDraft.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Button {
-                        InterleafHaptics.tap()
-                        showSlashPalette.toggle()
-                        if showSlashPalette && inlineDraft.isEmpty {
-                            inlineDraft = "/"
+                    if inlineDraft.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Button {
+                            InterleafHaptics.tap()
+                            showSlashPalette.toggle()
+                            if showSlashPalette && inlineDraft.isEmpty {
+                                inlineDraft = "/"
+                            }
+                        } label: {
+                            Image(systemName: showSlashPalette ? "plus.circle.fill" : "plus.circle")
+                                .font(.system(size: 18, weight: .regular))
+                                .foregroundStyle(showSlashPalette ? p.accent : p.inkFaint)
+                                .frame(width: 30, height: 30)
                         }
-                    } label: {
-                        Image(systemName: showSlashPalette ? "plus.circle.fill" : "plus.circle")
-                            .font(.system(size: 18, weight: .regular))
-                            .foregroundStyle(showSlashPalette ? p.accent : p.inkFaint)
-                            .frame(width: 30, height: 30)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Quick actions")
+                    } else {
+                        Button {
+                            submitComposer()
+                        } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 24))
+                                .foregroundStyle(p.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.lift)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .help("Save note (⌘↩)")
+                        .accessibilityLabel("Save note")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Quick actions")
-                } else {
-                    Button {
-                        submitComposer()
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 24))
-                            .foregroundStyle(p.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.lift)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .help("Save note (⌘↩)")
-                    .accessibilityLabel("Save note")
                 }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
 
-            if !intelliSense.items.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
+                if !cachedIntelliSense.items.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(cachedIntelliSense.items.prefix(8)) { item in
+                                intelliSenseChip(item, isSearch: cachedIntelliSense.searchQuery != nil, palette: p)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                    }
+                }
+
+                if cachedIntelliSense.items.isEmpty && !cachedDraftRefs.isEmpty {
                     HStack(spacing: 6) {
-                        ForEach(intelliSense.items.prefix(8)) { item in
-                            intelliSenseChip(item, isSearch: intelliSense.searchQuery != nil, palette: p)
+                        Image(systemName: "link.badge.plus")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.inkFaint)
+                        ForEach(cachedDraftRefs.prefix(4), id: \.self) { ref in
+                            Button {
+                                InterleafHaptics.tap()
+                                store.xrefCompare = XrefCompareTarget(anchorRef: selection.canonical, targetRef: ref)
+                            } label: {
+                                Text(BibleCanon.humanRefLabel(ref))
+                                    .font(InterleafFonts.mono(11.5, weight: .semibold))
+                                    .foregroundStyle(p.accentInk)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(p.accentSoft, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
                 }
             }
+            .onAppear {
+                consumePendingNotePrefill()
+            }
+            .onChange(of: store.pendingNotePrefill) { _, _ in
+                consumePendingNotePrefill()
+            }
+            .onChange(of: store.xrefCompare) { _, next in
+                if next == nil {
+                    consumePendingNotePrefill()
+                }
+            }
+            .onChange(of: cachedIntelliSense.searchQuery) { _, sq in
+                if sq != nil {
+                    store.corpus.loadSearchPackIfNeeded()
+                }
+            }
+            .onChange(of: composerFocused) { _, focused in
+                onFocusChange(focused)
+            }
+            .onChange(of: blurToken) { _, _ in
+                composerFocused = false
+            }
+            .task(id: refreshKey) {
+                let draft = inlineDraft
+                let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                let manual = showSlashPalette
+                if trimmed.isEmpty && !manual {
+                    cachedIntelliSense = LeafIntelliSenseResult(context: "none", label: "", items: [])
+                    cachedDraftRefs = []
+                    return
+                }
+                if !manual {
+                    try? await Task.sleep(for: .milliseconds(55))
+                    guard !Task.isCancelled else { return }
+                }
 
-            if intelliSense.items.isEmpty && !draftRefs.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "link.badge.plus")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(p.inkFaint)
-                    ForEach(draftRefs.prefix(4), id: \.self) { ref in
-                        Button {
-                            InterleafHaptics.tap()
-                            store.xrefCompare = XrefCompareTarget(anchorRef: selection.canonical, targetRef: ref)
-                        } label: {
-                            Text(BibleCanon.humanRefLabel(ref))
-                                .font(InterleafFonts.mono(11.5, weight: .semibold))
-                                .foregroundStyle(p.accentInk)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(p.accentSoft, in: Capsule())
+                let existing = existingLinkedRefs
+                let canonical = selection.canonical
+                let wantsCompletion = Self.needsInlineCompletion(draft, manual: manual)
+
+                var verseTexts: [String: String] = [:]
+                let extractedRefs = BibleCanon.extractProseRefs(draft)
+                let filteredDraftRefs = extractedRefs.filter { !existing.contains($0) && $0 != canonical }
+
+                guard wantsCompletion else {
+                    cachedIntelliSense = LeafIntelliSenseResult(context: "none", label: "", items: [])
+                    cachedDraftRefs = filteredDraftRefs
+                    return
+                }
+
+                let firstVerseText = selection.verses.first
+                    .flatMap { store.corpus.verse($0) }
+                    .map { $0.text(for: store.translation) }
+                for ref in extractedRefs.prefix(4) {
+                    for v in BibleCanon.expandRefToVerses(ref).prefix(6) {
+                        if let text = store.corpus.verse(v)?.text(for: store.translation) {
+                            verseTexts[v] = text
                         }
-                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 10)
-            }
-        }
-        .onChange(of: intelliSense.searchQuery) { _, sq in
-            if sq != nil {
-                store.corpus.loadSearchPackIfNeeded()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func intelliSenseChip(_ item: LeafIntelliSenseItem, isSearch: Bool = false, palette p: ThemePalette) -> some View {
-        let styleSwatch: Color? = item.styleName.flatMap { MarkStyle(rawValue: $0) }.map { p.highlightColor(for: $0) }
-        Button {
-            InterleafHaptics.detent()
-            applyInlineIntelliSense(item)
-        } label: {
-            if isSearch && !item.detail.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(BibleCanon.humanRefLabel(item.label))
-                            .font(InterleafFonts.ui(12, weight: .semibold))
+                if let wlRange = draft.range(of: "[[", options: .backwards) {
+                    let afterWl = String(draft[wlRange.upperBound...])
+                    if !afterWl.contains("]]"),
+                       let parsed = BibleCanon.parseRef(afterWl.trimmingCharacters(in: .whitespaces)) {
+                        for v in BibleCanon.expandRefToVerses(parsed.canonical).prefix(6) {
+                            if let text = store.corpus.verse(v)?.text(for: store.translation) {
+                                verseTexts[v] = text
+                            }
+                        }
                     }
-                    .foregroundStyle(p.accentInk)
-                    Text(item.detail)
-                        .font(InterleafFonts.serif(13.5))
-                        .foregroundStyle(p.ink)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
                 }
-                .frame(maxWidth: 240, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(p.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(p.border, lineWidth: 1)
+                if let firstV = selection.verses.first, let firstVerseText {
+                    verseTexts[firstV] = firstVerseText
+                }
+                let xrefPack = store.corpus.xrefIntelliSensePayload(
+                    anchorRef: canonical,
+                    translation: store.translation,
+                    docSource: store.source,
+                    existingVerseTexts: verseTexts
                 )
-            } else {
-                HStack(spacing: 5) {
-                    if let styleSwatch {
-                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                            .fill(styleSwatch)
-                            .frame(width: 10, height: 10)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                    .stroke(p.border, lineWidth: 0.75)
-                            )
-                    } else if item.kind == "quote" {
-                        Image(systemName: "text.quote")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(p.accentInk)
-                    }
-                    Text(item.label)
-                        .font(InterleafFonts.mono(12, weight: .semibold))
-                        .foregroundStyle(item.kind == "meta" || item.kind == "field" ? p.guide : p.accentInk)
+                let xrefRowsSnap: [(ref: String, source: String, votes: Int?, verseHits: Int)] = xrefPack.xrefs.compactMap { row in
+                    guard let ref = row["ref"] as? String, let src = row["source"] as? String else { return nil }
+                    return (ref: ref, source: src, votes: row["votes"] as? Int, verseHits: (row["verseHits"] as? Int) ?? 1)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    item.kind == "meta" || item.kind == "field" ? p.guideSoft : p.accentSoft,
-                    in: Capsule()
-                )
+                let resolvedFirstVerse = firstVerseText ?? xrefPack.firstVerseText
+                let verseTextsSnap = xrefPack.verseTexts
+                let isSearchPackLoaded = store.corpus.isSearchPackLoaded
+                let versesSnap = isSearchPackLoaded ? store.corpus.verses : []
+                let corpusRevSnap = store.corpus.revision
+                let trRaw = store.translation.rawValue
+                let chains = store.mergedDoc.chains.map(\.name)
+                let curChapter = store.currentChapter
+                let todayIso = PassageSheetView.isoDayFormatter.string(from: Date())
+                let actor = store.activeHumanActor
+                let sourceSnap = store.source
+                let cursorUtf16 = draft.utf16.count
+
+                let result = await Task.detached(priority: .userInitiated) {
+                    var providerPayload: [String: Any] = [
+                        "activeTranslation": trRaw,
+                        "chains": chains,
+                    ]
+                    if let resolvedFirstVerse {
+                        providerPayload["verseText"] = resolvedFirstVerse
+                    }
+                    if !verseTextsSnap.isEmpty {
+                        providerPayload["verseTexts"] = verseTextsSnap
+                    }
+                    if !xrefRowsSnap.isEmpty {
+                        providerPayload["xrefs"] = xrefRowsSnap.map { row -> [String: Any] in
+                            var dict: [String: Any] = ["ref": row.ref, "source": row.source]
+                            if let v = row.votes { dict["votes"] = v }
+                            if row.verseHits > 1 { dict["verseHits"] = row.verseHits }
+                            return dict
+                        }
+                    }
+                    if isSearchPackLoaded {
+                        InterleafFFI.ensureCorpusSynced(versesSnap, corpusRevision: corpusRevSnap)
+                    }
+                    return InterleafFFI.completeLeaf(
+                        mode: "inline",
+                        text: draft,
+                        cursor: cursorUtf16,
+                        manual: manual,
+                        verseRef: canonical,
+                        currentChapter: curChapter,
+                        todayIso: todayIso,
+                        activeActor: actor,
+                        source: sourceSnap,
+                        provider: providerPayload
+                    )
+                }.value
+                guard !Task.isCancelled else { return }
+                cachedIntelliSense = result
+                cachedDraftRefs = filteredDraftRefs
             }
         }
-        .buttonStyle(.plain)
-    }
 
-    private func applyInlineIntelliSense(_ item: LeafIntelliSenseItem) {
-        let ns = inlineDraft as NSString
-        let start = max(0, min(item.replaceStart, ns.length))
-        let end = max(start, min(item.replaceEnd, ns.length))
-        let updated = ns.replacingCharacters(in: NSRange(location: start, length: end - start), with: item.insertText)
-        inlineDraft = updated
-        showSlashPalette = false
-        composerFocused = true
-    }
+        private func consumePendingNotePrefill() {
+            guard store.xrefCompare == nil,
+                  let prefill = store.pendingNotePrefill
+            else { return }
+            inlineDraft = prefill
+            store.pendingNotePrefill = nil
+            onRequestExpandDetent()
+            DispatchQueue.main.async {
+                composerFocused = true
+            }
+        }
 
-    private func submitComposer() {
-        let trimmed = inlineDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        store.submitInlineComposer(trimmed)
-        inlineDraft = ""
-        showSlashPalette = false
+        @ViewBuilder
+        private func intelliSenseChip(_ item: LeafIntelliSenseItem, isSearch: Bool = false, palette p: ThemePalette) -> some View {
+            let styleSwatch: Color? = item.styleName.flatMap { MarkStyle(rawValue: $0) }.map { p.highlightColor(for: $0) }
+            Button {
+                InterleafHaptics.detent()
+                applyInlineIntelliSense(item)
+            } label: {
+                if isSearch && !item.detail.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(BibleCanon.humanRefLabel(item.label))
+                                .font(InterleafFonts.ui(12, weight: .semibold))
+                        }
+                        .foregroundStyle(p.accentInk)
+                        Text(item.detail)
+                            .font(InterleafFonts.serif(13.5))
+                            .foregroundStyle(p.ink)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .frame(maxWidth: 240, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(p.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(p.border, lineWidth: 1)
+                    )
+                } else {
+                    HStack(spacing: 5) {
+                        if let styleSwatch {
+                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                .fill(styleSwatch)
+                                .frame(width: 10, height: 10)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                        .stroke(p.border, lineWidth: 0.75)
+                                )
+                        } else if item.kind == "quote" {
+                            Image(systemName: "text.quote")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(p.accentInk)
+                        }
+                        Text(item.label)
+                            .font(InterleafFonts.mono(12, weight: .semibold))
+                            .foregroundStyle(item.kind == "meta" || item.kind == "field" ? p.guide : p.accentInk)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        item.kind == "meta" || item.kind == "field" ? p.guideSoft : p.accentSoft,
+                        in: Capsule()
+                    )
+                }
+            }
+            .buttonStyle(.plain)
+        }
+
+        private func applyInlineIntelliSense(_ item: LeafIntelliSenseItem) {
+            let ns = inlineDraft as NSString
+            let start = max(0, min(item.replaceStart, ns.length))
+            let end = max(start, min(item.replaceEnd, ns.length))
+            let updated = ns.replacingCharacters(in: NSRange(location: start, length: end - start), with: item.insertText)
+            inlineDraft = updated
+            showSlashPalette = false
+            composerFocused = true
+        }
+
+        private func submitComposer() {
+            let trimmed = inlineDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            store.submitInlineComposer(trimmed)
+            inlineDraft = ""
+            showSlashPalette = false
+            cachedIntelliSense = LeafIntelliSenseResult(context: "none", label: "", items: [])
+            cachedDraftRefs = []
+        }
     }
 
     @ViewBuilder
