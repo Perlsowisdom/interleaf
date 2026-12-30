@@ -35,7 +35,7 @@ import (
 	"github.com/dpshde/interleaf/cli/internal/webedit"
 )
 
-var version = "0.19.1"
+var version = "0.20.0"
 
 type globalOpts struct {
 	file   string
