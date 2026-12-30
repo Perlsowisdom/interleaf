@@ -717,17 +717,76 @@ function updateTelemetry(res: Response): void {
   telemetryEl.textContent = parts.join(" · ");
 }
 
+const ARROW_SVG =
+  '<svg width="12" height="12" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z"/></svg>';
+
+function routeBibleUrl(ref: string): string {
+  return `https://route.bible/${encodeURIComponent(ref.trim().toLowerCase())}`;
+}
+
+function linkifyWikiRefs(escapedText: string): string {
+  return escapedText.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, rawRef: string, rawLabel?: string) => {
+    const cleanRef = rawRef.trim();
+    if (!cleanRef) return _m;
+    const label = (rawLabel ?? cleanRef).trim();
+    return `<a class="ql-wiki-ref" href="${routeBibleUrl(cleanRef)}" target="_blank" rel="noopener" title="Open ${cleanRef} in route.bible">${label}</a>`;
+  });
+}
+
 function formatInlineMarkdown(raw: string): string {
   return splitNoteEmphasis(raw)
     .map((seg) => {
       if (seg.kind === "marker") return "";
-      const esc = escapeHtml(seg.text);
-      if (seg.kind === "bold") return `<strong>${esc}</strong>`;
-      if (seg.kind === "italic") return `<em>${esc}</em>`;
-      if (seg.kind === "bold-italic") return `<strong><em>${esc}</em></strong>`;
-      return esc;
+      const linked = linkifyWikiRefs(escapeHtml(seg.text));
+      if (seg.kind === "bold") return `<strong>${linked}</strong>`;
+      if (seg.kind === "italic") return `<em>${linked}</em>`;
+      if (seg.kind === "bold-italic") return `<strong><em>${linked}</em></strong>`;
+      return linked;
     })
     .join("");
+}
+
+function renderChainBody(item: QlResultItem, idx: number): string {
+  const rawSteps = (item.snippet || "")
+    .split(/\s*->\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const truncated = rawSteps.length > 0 && (rawSteps[rawSteps.length - 1] === "..." || rawSteps[rawSteps.length - 1] === "…");
+  const steps = rawSteps.filter((s) => s !== "..." && s !== "…");
+  const multiUrl =
+    steps.length > 0
+      ? `https://route.bible/${steps
+          .slice(0, 12)
+          .map((s) => encodeURIComponent(s.toLowerCase()))
+          .join(";")}`
+      : "";
+
+  const renderNode = (step: string, isFirst: boolean) =>
+    `<span class="ql-chain-step">${isFirst ? "" : `<span class="ql-chain-arrow" aria-hidden="true">${ARROW_SVG}</span>`}<a class="ql-chain-node" href="${routeBibleUrl(step)}" target="_blank" rel="noopener">${escapeHtml(step)}</a></span>`;
+
+  const VISIBLE_LIMIT = 12;
+  const headNodes = steps.slice(0, VISIBLE_LIMIT).map((s, i) => renderNode(s, i === 0)).join("");
+  const tailSteps = steps.slice(VISIBLE_LIMIT);
+  const tailHtml =
+    tailSteps.length > 0
+      ? `<span class="ql-chain-extra" data-chain-extra="${idx}" hidden>${tailSteps.map((s) => renderNode(s, false)).join("")}</span>`
+      : "";
+  const moreBadge = truncated ? `<span class="ql-chain-more" title="View full chain in .leaf tab">…</span>` : "";
+
+  const headBar = `<div class="ql-chain-head">
+    ${item.title ? `<div class="ql-chain-title">${formatInlineMarkdown(item.title)}</div>` : ""}
+    <div class="ql-chain-meta">
+      <span>${steps.length}${truncated ? "+" : ""} links</span>
+      ${multiUrl ? `<a class="ql-chain-open" href="${multiUrl}" target="_blank" rel="noopener">Open in route.bible ↗</a>` : ""}
+    </div>
+  </div>`;
+
+  const expandBtn =
+    tailSteps.length > 0
+      ? `<button type="button" class="ql-expand-btn" data-chain-expand="${idx}" data-more-count="${tailSteps.length}">Show +${tailSteps.length} more links</button>`
+      : "";
+
+  return `${headBar}<div class="ql-chain-flow">${headNodes}${tailHtml}${moreBadge}</div>${expandBtn}`;
 }
 
 function renderStudyPanel(): void {
@@ -804,15 +863,13 @@ function renderStudyPanel(): void {
       let bodyHtml = "";
       if (item.kind === "xref" && item.toRef) {
         const rel = item.rel ? `<span class="ql-kind-pill">${escapeHtml(item.rel)}</span>` : "";
-        bodyHtml = `<div class="ql-xref-line">${escapeHtml(item.ref)} <svg width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z"/></svg> ${escapeHtml(item.toRef)} ${rel}</div>`;
+        bodyHtml = `<div class="ql-xref-line"><a class="ql-chain-node" href="${routeBibleUrl(item.ref)}" target="_blank" rel="noopener">${escapeHtml(item.ref)}</a> <span class="ql-chain-arrow" aria-hidden="true">${ARROW_SVG}</span> <a class="ql-chain-node" href="${routeBibleUrl(item.toRef)}" target="_blank" rel="noopener">${escapeHtml(item.toRef)}</a> ${rel}</div>`;
+      } else if (item.kind === "chain") {
+        bodyHtml = renderChainBody(item, idx);
       } else {
         const text = (item.snippet || item.title || "").trim();
         const isLong = text.length > 340;
-        const titleLine =
-          item.kind === "chain" && item.title
-            ? `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(item.title)}</div>`
-            : "";
-        bodyHtml = `${titleLine}<div class="ql-item-body${isLong ? " is-clamped" : ""}" data-body-idx="${idx}">${formatInlineMarkdown(text)}</div>${
+        bodyHtml = `<div class="ql-item-body${isLong ? " is-clamped" : ""}" data-body-idx="${idx}">${formatInlineMarkdown(text)}</div>${
           isLong ? `<button type="button" class="ql-expand-btn" data-expand-idx="${idx}">Expand</button>` : ""
         }`;
       }
@@ -1205,6 +1262,18 @@ panelStudy.addEventListener("click", (e) => {
   if (target.closest("[data-clear-group]")) {
     activeGroupFilter = null;
     renderStudyPanel();
+    return;
+  }
+  const chainExpBtn = target.closest<HTMLButtonElement>("[data-chain-expand]");
+  if (chainExpBtn) {
+    const idx = chainExpBtn.dataset.chainExpand;
+    const extra = panelStudy.querySelector<HTMLElement>(`[data-chain-extra="${idx}"]`);
+    if (extra) {
+      const willOpen = extra.hidden;
+      extra.hidden = !willOpen;
+      const more = chainExpBtn.dataset.moreCount ?? "";
+      chainExpBtn.textContent = willOpen ? "Show fewer" : `Show +${more} more links`;
+    }
     return;
   }
   const expBtn = target.closest<HTMLButtonElement>("[data-expand-idx]");
