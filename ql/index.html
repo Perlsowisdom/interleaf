@@ -127,16 +127,19 @@
             placeholder="notes where ref in (ACT.4, ROM.8, 1CO.2, EPH.1) and strongs = G4309 group by by"
           />
           <div class="ql-input-controls">
-            <input
-              id="ql-packs-input"
-              class="ql-sub-input"
-              type="text"
-              spellcheck="false"
-              autocomplete="off"
-              placeholder="packs (all)"
-              aria-label="Optional comma-separated pack IDs"
-              title="Optional comma-separated pack IDs (leave blank for all packs)"
-            />
+            <button
+              type="button"
+              id="ql-packs-toggle"
+              class="ql-btn-outline ql-packs-trigger"
+              aria-expanded="false"
+              aria-controls="ql-packs-drawer"
+              title="Select one or more historical packs (leave empty for all 49 packs)"
+            >
+              <span id="ql-packs-label">Packs (all)</span>
+              <svg width="12" height="12" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                <path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/>
+              </svg>
+            </button>
             <select id="ql-lang-select" class="ql-sub-select" hidden aria-label="Lexicon language filter">
               <option value="">All langs</option>
               <option value="greek">Greek (G*)</option>
@@ -170,6 +173,27 @@
 
         <div id="ql-validation-bar" class="ql-validation-bar" aria-live="polite"></div>
 
+        <div id="ql-packs-drawer" class="ql-packs-drawer" hidden>
+          <div class="ql-packs-head">
+            <input
+              id="ql-packs-search"
+              class="ql-packs-search"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="Filter 49 packs (Calvin, Aquinas, Fathers, Creed, TSK)…"
+              aria-label="Filter packs"
+            />
+            <div class="ql-packs-head-actions">
+              <button type="button" id="ql-packs-clear" class="ql-btn-ghost">Clear</button>
+              <button type="button" id="ql-packs-apply" class="ql-btn-ghost ql-btn-accent-ghost">Apply &amp; Run</button>
+            </div>
+          </div>
+          <div id="ql-packs-cats" class="ql-packs-cats" aria-label="Pack category filter"></div>
+          <div id="ql-packs-selected" class="ql-packs-selected" hidden></div>
+          <div id="ql-packs-list" class="ql-packs-list" role="group" aria-label="Select library packs"></div>
+        </div>
+
         <div id="ql-overlay-drawer" class="ql-overlay-drawer" hidden>
           <div class="ql-overlay-meta">
             <span id="ql-overlay-status" class="ql-overlay-status">POST /v1/library/query · inline .leaf</span>
@@ -195,6 +219,39 @@
           <button type="button" class="ql-preset-chip" data-preset="h2617" data-active="false">Whole-Bible chesed (H2617) by OT book</button>
           <button type="button" class="ql-preset-chip" data-preset="isa53" data-active="false">Isaiah 53 cross-canon chains</button>
           <button type="button" class="ql-preset-chip" data-preset="overlay-post" data-active="false">Overlay your .leaf + Calvin &amp; WCF (POST)</button>
+        </div>
+
+        <div class="ql-agent-strip" aria-label="Connect to Claude, ChatGPT, and AI agents">
+          <div class="ql-agent-summary">
+            <span class="ql-agent-lead">Use with <strong>Claude</strong>, <strong>ChatGPT</strong>, <strong>Cursor</strong> &amp; agents</span>
+            <code class="ql-agent-url">https://interleaf.bible/mcp/public</code>
+          </div>
+          <div class="ql-agent-actions">
+            <button type="button" id="ql-copy-mcp-url" class="ql-btn-ghost">Copy MCP</button>
+            <button
+              type="button"
+              id="ql-agent-toggle"
+              class="ql-btn-ghost ql-btn-accent-ghost"
+              aria-expanded="false"
+              aria-controls="ql-agent-drawer"
+            >
+              Setup
+            </button>
+          </div>
+        </div>
+
+        <div id="ql-agent-drawer" class="ql-agent-drawer" hidden>
+          <div class="ql-agent-drawer-head">
+            <div class="ql-copy-subtabs" role="tablist" aria-label="AI client setup">
+              <button type="button" role="tab" class="ql-copy-subtab" data-agent-tab="claude" aria-selected="true">Claude</button>
+              <button type="button" role="tab" class="ql-copy-subtab" data-agent-tab="chatgpt" aria-selected="false">ChatGPT / GPT</button>
+              <button type="button" role="tab" class="ql-copy-subtab" data-agent-tab="cursor" aria-selected="false">Cursor / Codex</button>
+              <button type="button" role="tab" class="ql-copy-subtab" data-agent-tab="skill" aria-selected="false">Agent Skill</button>
+            </div>
+            <button type="button" id="ql-agent-copy-snippet" class="ql-btn-ghost">Copy</button>
+          </div>
+          <p id="ql-agent-desc" class="ql-agent-desc"></p>
+          <pre id="ql-agent-code" class="ql-pre ql-agent-pre"></pre>
         </div>
       </section>
 
@@ -236,8 +293,11 @@
           var inp = document.getElementById("ql-main-input");
           if (q && inp) inp.value = q;
           var pk = sp.get("packs");
-          var pEl = document.getElementById("ql-packs-input");
-          if (pk && pEl) pEl.value = pk;
+          var pLbl = document.getElementById("ql-packs-label");
+          if (pk && pLbl) {
+            var n = pk.split(",").filter(Boolean).length;
+            if (n > 0) pLbl.textContent = "Packs (" + n + ")";
+          }
           var lim = sp.get("limit");
           var lEl = document.getElementById("ql-limit-input");
           if (lim && lEl) lEl.value = lim;

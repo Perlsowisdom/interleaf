@@ -16,11 +16,13 @@ import {
   DEFAULT_OVERLAY_LEAF,
   escapeHtml,
   formatActorDisplay,
+  getAgentSetup,
   highlightLeafSource,
   INTERLINEAR_PRESETS,
   LEXICON_PRESETS,
   PASSAGE_PRESETS,
   QUERY_PRESETS,
+  type AgentSetupTab,
   type CopyLang,
   type OutputTab,
   type QlMode,
@@ -117,7 +119,15 @@ const API_ORIGIN =
 
 // DOM references
 const mainInput = document.getElementById("ql-main-input") as HTMLInputElement;
-const packsInput = document.getElementById("ql-packs-input") as HTMLInputElement;
+const packsToggle = document.getElementById("ql-packs-toggle") as HTMLButtonElement;
+const packsLabel = document.getElementById("ql-packs-label") as HTMLSpanElement;
+const packsDrawer = document.getElementById("ql-packs-drawer") as HTMLDivElement;
+const packsSearch = document.getElementById("ql-packs-search") as HTMLInputElement;
+const packsCats = document.getElementById("ql-packs-cats") as HTMLDivElement;
+const packsSelectedEl = document.getElementById("ql-packs-selected") as HTMLDivElement;
+const packsListEl = document.getElementById("ql-packs-list") as HTMLDivElement;
+const packsClearBtn = document.getElementById("ql-packs-clear") as HTMLButtonElement;
+const packsApplyBtn = document.getElementById("ql-packs-apply") as HTMLButtonElement;
 const langSelect = document.getElementById("ql-lang-select") as HTMLSelectElement;
 const limitInput = document.getElementById("ql-limit-input") as HTMLInputElement;
 const overlayToggle = document.getElementById("ql-overlay-toggle") as HTMLButtonElement;
@@ -126,6 +136,13 @@ const overlayTextarea = document.getElementById("ql-overlay-textarea") as HTMLTe
 const overlayStatus = document.getElementById("ql-overlay-status") as HTMLSpanElement;
 const overlayClear = document.getElementById("ql-overlay-clear") as HTMLButtonElement;
 const overlaySample = document.getElementById("ql-overlay-sample") as HTMLButtonElement;
+const copyMcpUrlBtn = document.getElementById("ql-copy-mcp-url") as HTMLButtonElement;
+const agentToggleBtn = document.getElementById("ql-agent-toggle") as HTMLButtonElement;
+const agentDrawer = document.getElementById("ql-agent-drawer") as HTMLDivElement;
+const agentDescEl = document.getElementById("ql-agent-desc") as HTMLParagraphElement;
+const agentCodeEl = document.getElementById("ql-agent-code") as HTMLPreElement;
+const agentCopySnippetBtn = document.getElementById("ql-agent-copy-snippet") as HTMLButtonElement;
+const agentTabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-agent-tab]"));
 const runBtn = document.getElementById("ql-run-btn") as HTMLButtonElement;
 const shareBtn = document.getElementById("ql-share-btn") as HTMLButtonElement;
 const themeBtn = document.getElementById("ql-theme-btn") as HTMLButtonElement;
@@ -148,6 +165,11 @@ let copyLang: CopyLang = "curl";
 let activePresetId: string | null = "g4309";
 let activeGroupFilter: string | null = null;
 let catalogCategoryFilter = "";
+let selectedPacks = new Set<string>();
+let catalogPacksCache: readonly CatalogPackItem[] | null = null;
+let catalogPacksLoading = false;
+let packsDrawerCategory = "";
+let activeAgentTab: AgentSetupTab = "claude";
 let lastData: QlApiResponse | null = null;
 let lastStatus = 0;
 let lastClientMs = 0;
@@ -183,6 +205,123 @@ function renderPresets(): void {
     .join("");
 }
 
+function getSelectedPacksCsv(): string {
+  return Array.from(selectedPacks).join(",");
+}
+
+function updatePacksTriggerUi(): void {
+  const n = selectedPacks.size;
+  if (n === 0) {
+    packsLabel.textContent = "Packs (all)";
+    packsToggle.dataset.active = "false";
+  } else if (n === 1) {
+    const only = Array.from(selectedPacks)[0];
+    const meta = catalogPacksCache?.find((p) => p.id === only);
+    const shortName = meta ? meta.title.slice(0, 14) : only.slice(0, 14);
+    packsLabel.textContent = `${shortName} (1)`;
+    packsToggle.dataset.active = "true";
+  } else {
+    packsLabel.textContent = `Packs (${n})`;
+    packsToggle.dataset.active = "true";
+  }
+}
+
+function setSelectedPacksFromCsv(csv: string): void {
+  selectedPacks = new Set(
+    csv
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+  updatePacksTriggerUi();
+  if (!packsDrawer.hidden) renderPacksDrawer();
+}
+
+async function ensureCatalogPacks(): Promise<void> {
+  if (catalogPacksCache || catalogPacksLoading) return;
+  catalogPacksLoading = true;
+  packsListEl.innerHTML = '<div class="ql-pack-opt-meta" style="padding:6px">Loading 49 packs…</div>';
+  try {
+    const res = await fetch(`${API_ORIGIN}/v1/library/catalog`);
+    const json = (await res.json()) as QlApiResponse;
+    catalogPacksCache = json.packs ?? [];
+  } catch {
+    catalogPacksCache = [];
+  } finally {
+    catalogPacksLoading = false;
+    updatePacksTriggerUi();
+    renderPacksDrawer();
+  }
+}
+
+function renderPacksDrawer(): void {
+  const cats = [
+    { id: "", label: "All" },
+    { id: "commentary", label: "Commentaries" },
+    { id: "patristic", label: "Fathers" },
+    { id: "creeds", label: "Creeds" },
+    { id: "cross-references", label: "Cross-Refs" },
+  ];
+  packsCats.innerHTML = cats
+    .map(
+      (c) =>
+        `<button type="button" class="ql-preset-chip" data-pack-cat="${c.id}" data-active="${packsDrawerCategory === c.id}">${c.label}</button>`,
+    )
+    .join("");
+
+  const sel = Array.from(selectedPacks);
+  if (sel.length > 0) {
+    packsSelectedEl.hidden = false;
+    packsSelectedEl.innerHTML = sel
+      .map((id) => `<button type="button" class="ql-pack-tag" data-remove-pack="${escapeHtml(id)}" title="Remove ${escapeHtml(id)}">${escapeHtml(id)} ×</button>`)
+      .join("");
+  } else {
+    packsSelectedEl.hidden = true;
+    packsSelectedEl.innerHTML = "";
+  }
+
+  if (!catalogPacksCache) {
+    void ensureCatalogPacks();
+    return;
+  }
+
+  const q = packsSearch.value.trim().toLowerCase();
+  const filtered = catalogPacksCache.filter((p) => {
+    if (packsDrawerCategory && p.category !== packsDrawerCategory) return false;
+    if (!q) return true;
+    return `${p.id} ${p.title} ${p.author} ${p.category}`.toLowerCase().includes(q);
+  });
+
+  if (filtered.length === 0) {
+    packsListEl.innerHTML = '<div class="ql-pack-opt-meta" style="padding:6px">No packs match filter.</div>';
+    return;
+  }
+
+  packsListEl.innerHTML = filtered
+    .map((p) => {
+      const checked = selectedPacks.has(p.id);
+      const count = p.notes + p.xrefs + p.chains;
+      const countStr = count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count);
+      return `<label class="ql-pack-opt" data-checked="${checked}">
+        <input type="checkbox" data-pack-check="${escapeHtml(p.id)}" ${checked ? "checked" : ""} />
+        <span class="ql-pack-opt-body">
+          <span class="ql-pack-opt-title">${escapeHtml(p.title)}</span>
+          <span class="ql-pack-opt-meta">${escapeHtml(p.category)} · ${countStr}</span>
+        </span>
+      </label>`;
+    })
+    .join("");
+}
+
+function renderAgentSetup(): void {
+  for (const btn of agentTabBtns) {
+    btn.setAttribute("aria-selected", String(btn.dataset.agentTab === activeAgentTab));
+  }
+  const setup = getAgentSetup(activeAgentTab, API_ORIGIN);
+  agentDescEl.textContent = setup.desc;
+  agentCodeEl.textContent = setup.code;
+}
+
 function syncModeChrome(): void {
   for (const btn of modeTabs) {
     btn.setAttribute("aria-selected", String(btn.dataset.mode === mode));
@@ -192,7 +331,11 @@ function syncModeChrome(): void {
   const showOverlay = mode === "query";
   const showLang = mode === "lexicon";
 
-  packsInput.hidden = !showPacks;
+  packsToggle.hidden = !showPacks;
+  if (!showPacks) {
+    packsDrawer.hidden = true;
+    packsToggle.setAttribute("aria-expanded", "false");
+  }
   limitInput.hidden = !showLimit;
   overlayToggle.hidden = !showOverlay;
   langSelect.hidden = !showLang;
@@ -335,7 +478,7 @@ function validateOverlayLocally(): void {
 
 function buildRequestSpec(forceLeaf = false): SnippetContext {
   const raw = mainInput.value.trim();
-  const packs = packsInput.value.trim();
+  const packs = getSelectedPacksCsv();
   const limit = Math.min(500, Math.max(1, Number(limitInput.value) || 100));
   const lang = langSelect.value;
   const overlayLeaf = isOverlayActive() ? overlayTextarea.value : "";
@@ -469,8 +612,9 @@ function syncUrlState(): void {
   if (mode !== "query") u.searchParams.set("mode", mode);
   const raw = mainInput.value.trim();
   if (raw) u.searchParams.set("q", raw);
-  if (packsInput.value.trim() && (mode === "query" || mode === "passage")) {
-    u.searchParams.set("packs", packsInput.value.trim());
+  const packsCsv = getSelectedPacksCsv();
+  if (packsCsv && (mode === "query" || mode === "passage")) {
+    u.searchParams.set("packs", packsCsv);
   }
   if (langSelect.value && mode === "lexicon") {
     u.searchParams.set("lang", langSelect.value);
@@ -835,7 +979,7 @@ function applyPreset(p: QlPreset): void {
   mode = p.mode;
   activePresetId = p.id;
   mainInput.value = p.input;
-  packsInput.value = p.packs ?? "";
+  setSelectedPacksFromCsv(p.packs ?? "");
   limitInput.value = String(p.limit ?? 100);
   langSelect.value = p.lang ?? "";
   if (p.overlay) {
@@ -914,11 +1058,80 @@ mainInput.addEventListener("keydown", (e) => {
   }
 });
 
-packsInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    void runActiveQuery();
+packsToggle.addEventListener("click", () => {
+  const open = packsDrawer.hidden;
+  packsDrawer.hidden = !open;
+  packsToggle.setAttribute("aria-expanded", String(open));
+  if (open) {
+    renderPacksDrawer();
+    packsSearch.focus();
   }
+});
+
+packsSearch.addEventListener("input", () => {
+  renderPacksDrawer();
+});
+
+packsCats.addEventListener("click", (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-pack-cat]");
+  if (!btn) return;
+  packsDrawerCategory = btn.dataset.packCat ?? "";
+  renderPacksDrawer();
+});
+
+packsSelectedEl.addEventListener("click", (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-remove-pack]");
+  if (!btn?.dataset.removePack) return;
+  selectedPacks.delete(btn.dataset.removePack);
+  updatePacksTriggerUi();
+  renderPacksDrawer();
+});
+
+packsListEl.addEventListener("change", (e) => {
+  const input = (e.target as HTMLElement).closest<HTMLInputElement>("[data-pack-check]");
+  if (!input?.dataset.packCheck) return;
+  if (input.checked) selectedPacks.add(input.dataset.packCheck);
+  else selectedPacks.delete(input.dataset.packCheck);
+  updatePacksTriggerUi();
+  renderPacksDrawer();
+});
+
+packsClearBtn.addEventListener("click", () => {
+  selectedPacks.clear();
+  updatePacksTriggerUi();
+  renderPacksDrawer();
+});
+
+packsApplyBtn.addEventListener("click", () => {
+  packsDrawer.hidden = true;
+  packsToggle.setAttribute("aria-expanded", "false");
+  void runActiveQuery();
+});
+
+copyMcpUrlBtn.addEventListener("click", () => {
+  void copyText(`${API_ORIGIN}/mcp/public`, copyMcpUrlBtn);
+});
+
+agentToggleBtn.addEventListener("click", () => {
+  const open = agentDrawer.hidden;
+  agentDrawer.hidden = !open;
+  agentToggleBtn.setAttribute("aria-expanded", String(open));
+  if (open) renderAgentSetup();
+});
+
+for (const btn of agentTabBtns) {
+  btn.addEventListener("click", () => {
+    const tab = btn.dataset.agentTab as AgentSetupTab;
+    if (tab) {
+      activeAgentTab = tab;
+      renderAgentSetup();
+    }
+  });
+}
+
+agentCopySnippetBtn.addEventListener("click", () => {
+  const setup = getAgentSetup(activeAgentTab, API_ORIGIN);
+  void copyText(setup.code, agentCopySnippetBtn);
 });
 
 langSelect.addEventListener("change", () => {
@@ -1009,7 +1222,7 @@ panelStudy.addEventListener("click", (e) => {
     mode = "query";
     activePresetId = null;
     mainInput.value = qlJump.dataset.qlJump;
-    packsInput.value = "";
+    setSelectedPacksFromCsv("");
     limitInput.value = "250";
     syncModeChrome();
     setOutputTab("study");
@@ -1041,7 +1254,7 @@ panelStudy.addEventListener("click", (e) => {
     mode = "passage";
     activePresetId = null;
     mainInput.value = passJump.dataset.passageJump;
-    packsInput.value = "";
+    setSelectedPacksFromCsv("");
     syncModeChrome();
     setOutputTab("study");
     void runActiveQuery();
@@ -1058,7 +1271,7 @@ panelStudy.addEventListener("click", (e) => {
     mode = "query";
     activePresetId = null;
     mainInput.value = "notes where ref in ROM.8 limit 50";
-    packsInput.value = packBtn.dataset.packQuery;
+    setSelectedPacksFromCsv(packBtn.dataset.packQuery);
     limitInput.value = "50";
     syncModeChrome();
     setOutputTab("study");
@@ -1113,7 +1326,7 @@ function boot(): void {
     if (urlQ) {
       activePresetId = null;
       mainInput.value = urlQ;
-      packsInput.value = sp.get("packs") ?? "";
+      setSelectedPacksFromCsv(sp.get("packs") ?? "");
       if (sp.get("limit")) limitInput.value = sp.get("limit")!;
       if (sp.get("lang")) langSelect.value = sp.get("lang")!;
       syncModeChrome();

@@ -6,6 +6,44 @@
 export type QlMode = "query" | "passage" | "lexicon" | "interlinear" | "catalog";
 export type OutputTab = "study" | "leaf" | "json" | "copy";
 export type CopyLang = "curl" | "mcp" | "js" | "python";
+export type AgentSetupTab = "claude" | "chatgpt" | "cursor" | "skill";
+
+export function getAgentSetup(tab: AgentSetupTab, origin: string): { desc: string; code: string } {
+  const mcpUrl = `${origin}/mcp/public`;
+  const openApiUrl = `${origin}/openapi.json`;
+  if (tab === "claude") {
+    return {
+      desc: "Zero-auth Streamable HTTP MCP (6 tools: library_query, library_passage, library_catalog, lexicon_lookup, interlinear_passage, leaf_validate). Add in Claude.ai Settings → Connectors, Claude Desktop, or Claude Code:",
+      code: `# Claude Code (one command, zero login)\nclaude mcp add --transport http interleaf ${mcpUrl}\n\n# Or paste into Claude.ai / Claude Desktop → Custom Connector URL:\n${mcpUrl}`,
+    };
+  }
+  if (tab === "chatgpt") {
+    return {
+      desc: "Connect Custom GPTs via OpenAPI 3.1 Actions (Authentication: None) or add the zero-auth MCP server in ChatGPT Connectors / Developer Mode:",
+      code: `# Custom GPT → Configure → Actions → Import from URL (Auth: None):\n${openApiUrl}\n\n# ChatGPT MCP Connector URL:\n${mcpUrl}`,
+    };
+  }
+  if (tab === "cursor") {
+    return {
+      desc: "Paste into .cursor/mcp.json, VS Code mcp.json, Windsurf, or Codex MCP config to give your coding agent live Scripture, Strong's, and 49-pack QL:",
+      code: JSON.stringify(
+        {
+          mcpServers: {
+            interleaf: {
+              url: mcpUrl,
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    };
+  }
+  return {
+    desc: "Install the Interleaf Agent Skill (SKILL.md) or point any LLM at llms.txt so agents automatically write valid .leaf files and run Interleaf QL:",
+    code: `# Install global Agent Skill (Claude Code, Codex, Cursor, Antigravity)\nmkdir -p ~/.agents/skills/interleaf && curl -fsSL ${origin}/skills/interleaf/SKILL.md -o ~/.agents/skills/interleaf/SKILL.md\n\n# Discovery entrypoints:\n${origin}/llms.txt\n${origin}/openapi.json`,
+  };
+}
 
 export interface QlPreset {
   readonly id: string;
