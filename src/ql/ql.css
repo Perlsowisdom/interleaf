@@ -547,12 +547,15 @@ textarea {
 }
 
 .ql-btn-quiet {
+  display: inline-flex;
+  align-items: center;
   height: 30px;
   padding: 0 10px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--ql-ink-soft);
   font-size: 13px;
+  text-decoration: none;
 }
 
 .ql-btn-quiet:hover {
@@ -1258,9 +1261,11 @@ textarea {
   flex-wrap: wrap;
 }
 
-.ql-copy-subtabs {
+.ql-copy-subtabs,
+.ql-code-actions {
   display: flex;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
 }
 
 .ql-copy-subtab {
@@ -1396,8 +1401,19 @@ textarea {
   }
 }
 
-@media (max-width: 400px) {
+@media (max-width: 520px) {
+  .ql-wordmark,
   .ql-brand-logos {
     display: none;
+  }
+
+  .ql-topnav {
+    gap: 4px;
+  }
+
+  .ql-nav-link,
+  .ql-nav-btn {
+    padding: 0 7px;
+    font-size: 13px;
   }
 }

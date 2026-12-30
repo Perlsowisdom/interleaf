@@ -123,6 +123,7 @@ const agentCodeEl = document.getElementById("ql-agent-code") as HTMLPreElement;
 const agentCopySnippetBtn = document.getElementById("ql-agent-copy-snippet") as HTMLButtonElement;
 const agentTabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-agent-tab]"));
 const runBtn = document.getElementById("ql-run-btn") as HTMLButtonElement;
+const readerLink = document.getElementById("ql-reader-link") as HTMLAnchorElement | null;
 const shareBtn = document.getElementById("ql-share-btn") as HTMLButtonElement;
 const themeBtn = document.getElementById("ql-theme-btn") as HTMLButtonElement;
 const errorBar = document.getElementById("ql-error-bar") as HTMLDivElement;
@@ -324,7 +325,7 @@ function syncModeChrome(): void {
   langSelect.hidden = !showLang;
 
   const placeholders: Record<QlMode, string> = {
-    query: "notes where ref in (ACT.4, ROM.8, 1CO.2, EPH.1) and strongs = G4309 group by by",
+    query: "notes where strongs = G4309 group by by",
     passage: "ROM.8.28 or Romans 8:28-30",
     lexicon: "G4309, H2617, or keyword",
     interlinear: "ROM.8.28-30 or John 1:1-5",
@@ -506,6 +507,53 @@ function buildRequestSpec(forceLeaf = false): SnippetContext {
   };
 }
 
+function resolveReaderRef(): string | null {
+  const raw = mainInput.value.trim();
+  if ((mode === "passage" || mode === "interlinear") && raw) {
+    if (isWasmReady()) {
+      const parsed = JSON.parse(callWasm("wasm_parse_ref", raw)) as { canonical?: string } | null;
+      if (parsed?.canonical) return parsed.canonical;
+    }
+    return raw;
+  }
+  const items = lastData?.items ?? [];
+  const filtered = activeGroupFilter ? items.filter((i) => i.groupKey === activeGroupFilter) : items;
+  const firstRef = filtered[0]?.ref || items[0]?.ref;
+  if (firstRef) return firstRef;
+  if (lastData?.verses?.[0]?.ref) return lastData.verses[0].ref;
+  if (lastData?.entry?.sampleRefs?.[0]) return lastData.entry.sampleRefs[0];
+  return null;
+}
+
+function buildReaderHref(overrideRef?: string | null): string {
+  const params = new URLSearchParams();
+  if (selectedPacks.size === 1) {
+    const onlyPack = Array.from(selectedPacks)[0];
+    if (onlyPack) params.set("library", onlyPack);
+  }
+  const ref = overrideRef !== undefined ? overrideRef : resolveReaderRef();
+  if (ref) params.set("ref", ref);
+  const qs = params.toString();
+  return qs ? `/?${qs}` : "/";
+}
+
+function updateReaderLink(): void {
+  if (!readerLink) return;
+  readerLink.href = buildReaderHref();
+}
+
+function downloadLeafText(text: string): void {
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "interleaf-query.leaf";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function syncUrlState(): void {
   const u = new URL(window.location.href);
   u.search = "";
@@ -526,6 +574,7 @@ function syncUrlState(): void {
     u.searchParams.set("tab", activeTab);
   }
   window.history.replaceState(null, "", `${u.pathname}${u.search}`);
+  updateReaderLink();
 }
 
 function renderSkeleton(): string {
@@ -564,6 +613,7 @@ async function runActiveQuery(preserveGroup = false): Promise<void> {
     lastData = (await res.json()) as QlApiResponse;
 
     updateSummary(res);
+    updateReaderLink();
     renderStudyPanel();
     renderJsonPanel();
     renderCopyPanel();
@@ -711,6 +761,16 @@ function renderStudyPanel(): void {
   const items = lastData.items ?? [];
   const groups = lastData.groups ?? [];
   let html = "";
+
+  if (mode === "passage") {
+    const passageRef = resolveReaderRef();
+    if (passageRef) {
+      html += `<div class="ql-section-head">
+        <span class="ql-section-title">${escapeHtml(passageRef)}</span>
+        <a class="ql-btn-quiet" href="${escapeHtml(buildReaderHref(passageRef))}">Open in Reader</a>
+      </div>`;
+    }
+  }
 
   if (groups.length > 0) {
     const maxCount = Math.max(1, ...groups.map((g) => g.count));
@@ -904,7 +964,10 @@ function renderLeafPanel(): void {
   const text = lastLeafText ?? "";
   panelLeaf.innerHTML = `<div class="ql-code-toolbar">
     <span class="ql-drawer-label" style="color:var(--w-sumi-muted)">Canonical .leaf</span>
-    <button type="button" class="ql-code-copy-btn" data-copy-payload="leaf">Copy .leaf</button>
+    <div class="ql-code-actions">
+      <button type="button" class="ql-code-copy-btn" data-download-leaf="1">Download .leaf</button>
+      <button type="button" class="ql-code-copy-btn" data-copy-payload="leaf">Copy .leaf</button>
+    </div>
   </div>
   <pre class="ql-pre">${highlightLeafSource(text)}</pre>`;
 }
@@ -1240,6 +1303,11 @@ document.getElementById("ql-stage")?.addEventListener("click", (e) => {
   if (subtab?.dataset.copyLang) {
     copyLang = subtab.dataset.copyLang as CopyLang;
     renderCopyPanel();
+    return;
+  }
+  const downloadBtn = target.closest<HTMLButtonElement>("[data-download-leaf]");
+  if (downloadBtn && lastLeafText !== null) {
+    downloadLeafText(lastLeafText);
     return;
   }
   const copyBtn = target.closest<HTMLButtonElement>("[data-copy-payload]");

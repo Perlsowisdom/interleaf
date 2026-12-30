@@ -38,7 +38,21 @@ export const QUERY_PRESETS: readonly QlPreset[] = [
     id: "g4309",
     label: "Predestination (G4309)",
     mode: "query",
-    input: "notes where ref in (ACT.4, ROM.8, 1CO.2, EPH.1) and strongs = G4309 group by by",
+    input: "notes where strongs = G4309 group by by",
+    limit: 250,
+  },
+  {
+    id: "g2435",
+    label: "Mercy seat = propitiation (G2435)",
+    mode: "query",
+    input: "notes where strongs = G2435 group by by",
+    limit: 250,
+  },
+  {
+    id: "rashi-messiah",
+    label: "Rashi on Messiah",
+    mode: "query",
+    input: 'notes where by = source:rashi* and text contains "Messiah" group by book',
     limit: 250,
   },
   {
@@ -46,13 +60,6 @@ export const QUERY_PRESETS: readonly QlPreset[] = [
     label: "Spirit (G4151) in Romans 8",
     mode: "query",
     input: "notes where ref in ROM.8 and strongs = G4151 group by by",
-    limit: 200,
-  },
-  {
-    id: "h430",
-    label: "Elohim (H430) in Genesis 1",
-    mode: "query",
-    input: "notes where ref in GEN.1 and strongs = H430 group by by",
     limit: 200,
   },
   {
