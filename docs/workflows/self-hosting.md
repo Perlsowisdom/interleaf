@@ -43,6 +43,8 @@ export INTERLEAF_AUTH_D1_NAME=interleaf-auth
 export INTERLEAF_AUTH_D1_ID="<your-d1-uuid>"
 # Optional: attach custom domains (otherwise deploys cleanly to *.workers.dev)
 export INTERLEAF_DOMAINS="study.example.org"
+# Optional: disable the native Rust QL Cloudflare Container (no Docker / Workers Free plan; uses edge WASM fallback)
+export INTERLEAF_DISABLE_CONTAINER=1
 ```
 
 ### 3. Build & deploy
@@ -51,6 +53,8 @@ export INTERLEAF_DOMAINS="study.example.org"
 bun run build
 bunx cf deploy
 ```
+
+*(By default on production builds, `cloudflare.config.ts` also builds the optional native Rust QL container in `containers/library-ql/Dockerfile` for whole-Bible Open Library queries — see `adr/0022`. Set `INTERLEAF_DISABLE_CONTAINER=1` if deploying without Docker or on the Cloudflare Workers Free plan; all personal sync, `/v1/leaf`, `/mcp`, and edge-WASM `/v1/library/*` routes continue working normally.)*
 
 *(Optional login providers: set `RESEND_API_KEY` for email magic codes, or `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` / `APPLE_CLIENT_ID` via `bunx cf workers secrets update`. Passkeys work out of the box on any HTTPS origin with zero third-party secrets.)*
 

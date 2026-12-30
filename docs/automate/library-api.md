@@ -8,7 +8,7 @@ order: 6
 
 # Open Library & QL API
 
-The open study layer for Scripture. Keep whatever Bible translation your app already uses — query 1,800 years of public-domain commentaries, Church Fathers, creeds, cross-references, and Greek/Hebrew Strong's alignments in one keyless, edge-cached call over HTTP or MCP, returned as JSON or canonical `.leaf` ready to combine locally in your app. Backed by the 54-pack [Open `.leaf` Library](https://github.com/dpshde/interleaf-library) (335k margin notes, 408k cross-references, 8.6k chains), 31,086 BSB/KJV verses with Strong's alignment, and 13,282 OpenScriptures lexicon entries — evaluated by the same single-source Rust WASM engine as the CLI and SDKs. Try queries live with shareable links in **[Interleaf Query](/ql)** (alias [`/query`](/query)); full schema at [`/openapi.json`](/openapi.json).
+The open study layer for Scripture. Keep whatever Bible translation your app already uses — query 1,800 years of public-domain commentaries, Church Fathers, creeds, cross-references, and Greek/Hebrew Strong's alignments in one keyless, edge-cached call over HTTP or MCP, returned as JSON or canonical `.leaf` ready to combine locally in your app. Backed by the 54-pack [Open `.leaf` Library](https://github.com/dpshde/interleaf-library) (335k margin notes, 408k cross-references, 8.6k chains), 31,086 BSB/KJV verses with Strong's alignment, and 13,282 OpenScriptures lexicon entries — evaluated by the same single-source Rust `interleaf-core` engine as the CLI and SDKs (hybrid edge WASM for `verses`, `chapters`, lexicon, interlinear, global typed `xrefs`, and `?format=leaf`, paired with a persistent native Rust container for chapter/Strong's joins, `chains`, and whole-Bible `299 MB` scans). Try queries live with shareable links in **[Interleaf Query](/ql)** (alias [`/query`](/query)); full schema at [`/openapi.json`](/openapi.json).
 
 ## Endpoints
 
@@ -52,8 +52,10 @@ curl -sS --get --data-urlencode 'q=xrefs where NT -> OT and rel = quotes limit 5
 curl -sS --get --data-urlencode 'q=chains where links in ISA.53 limit 25' \
   "https://interleaf.bible/v1/library/query"
 
-# 6. Whole-Bible author search (auto-resolves matching packs from by = source:*)
+# 6. Whole-Bible author or Strong's commentary search across all 54 packs
 curl -sS --get --data-urlencode 'q=notes where by = source:augustine* and text contains "grace" limit 25' \
+  "https://interleaf.bible/v1/library/query"
+curl -sS --get --data-urlencode 'q=notes where strongs = G4309 group by by' \
   "https://interleaf.bible/v1/library/query"
 ```
 
@@ -91,5 +93,6 @@ const [text, interlinear, study] = await Promise.all([
 
 ## Guardrails & Bulk Access
 
-- **Bounds:** `512`-char query · up to `24` pack IDs in chapter-scoped queries · up to `12` chapters or `12` pack files (`8 MB` raw) per query · `500` artifacts max per response · `60/min` GET (`/v1/library/*`) · `20/min` (`96 KB` body max) on `POST /mcp/public` per IP.
-- **Bulk & full-Bible access:** For repeated or whole-chapter ingestion, fetch static R2 shards directly (`GET /library/chapters/{BOOK}.{CH}.leaf`, zero Worker QL compute). Queries without a chapter scope, `verses`/`chapters`/`chains`/typed `xrefs` target, `by = source:*` actor, or explicit `packs` return `422` cleanly; for unbounded 260 MB full-corpus analytics, pull the Parquet mirror at [`dpshade22/open-bible-commentaries`](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) or static tarballs from [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library).
+- **Dual-engine execution:** `verses`, `chapters`, `lexicon`, `interlinear`, global typed `xrefs`, and `?format=leaf` run at the nearest edge PoP via `interleaf-core-wasm` (`meta.engine: "interleaf-core-wasm"`). Multi-pack chapter/Strong's joins, `chains`, unscoped Strong's commentary queries, and whole-Bible `299 MB` scans (including automatic `POST /mcp/public` escalation) run on the warm native `interleaf-core-rust` container (`meta.engine: "interleaf-core-rust"`) with transparent edge-WASM fallback during rollouts or traffic spikes.
+- **Bounds:** `512`-char query · up to `24` pack IDs in chapter-scoped queries · `500` artifacts max per response · `60/min` GET (`/v1/library/*`) · `20/min` (`96 KB` body max) on `POST /mcp/public` per IP. When running in edge-WASM fallback mode (or self-hosted with `INTERLEAF_DISABLE_CONTAINER=1`), single queries are additionally bounded to `12` chapters or `12` pack files (`8 MB` raw) and return `422` cleanly on unbounded scans.
+- **Bulk & offline access:** For repeated or whole-chapter ingestion, fetch static R2 shards directly (`GET /library/chapters/{BOOK}.{CH}.leaf`, zero Worker QL compute). For offline bulk analytics across the full corpus, pull the Parquet mirror at [`dpshade22/open-bible-commentaries`](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) or static tarballs from [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library).
