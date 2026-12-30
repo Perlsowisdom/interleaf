@@ -85,7 +85,7 @@ const [text, interlinear, study] = await Promise.all([
 ]);
 ```
 
-- **Universal Bible-app passage links:** Pair citations with [`https://route.bible/<ref>`](https://route.bible) (e.g. `https://route.bible/rom.8.28` or multi-passage `https://route.bible/rom.3.25;heb.9.5`) so readers can open passages in their preferred translation or app.
+- **Universal Bible-app passage links:** Format Scripture citations in chat and docs as inline Markdown links with readable passage text rather than bare URLs — e.g. `[Romans 8:28](https://route.bible/rom.8.28)` or `[Romans 3:25; Hebrews 9:5](https://route.bible/rom.3.25;heb.9.5)` — and use `[[ROM.8.28]]` wikilinks inside `.leaf` note bodies.
 - **Portable personal notes & highlights:** Persist user highlights, margin notes, cross-references, and reading logs in plain-text `.leaf` (stamping AI entries with `by ai:<model>`, validated via `leaf_validate`) — editable in [Interleaf Reader](/), Obsidian, or Git, or synced live over [`/v1/leaf`](/docs/automate/live-sync) and `https://account.route.bible/mcp`.
 
 ## Browser CORS & Response Envelopes
