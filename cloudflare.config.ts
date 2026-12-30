@@ -91,6 +91,8 @@ export default defineConfig(({ mode }) => ({
       USER_LEAFS: bindings.durableObject({ worker: WORKER_NAME, exportName: "UserLeafDO" }),
       ...(OTA_R2_BUCKET ? { OTA_BUCKET: bindings.r2({ name: OTA_R2_BUCKET }) } : {}),
       ...(LIBRARY_R2_BUCKET ? { LIBRARY_BUCKET: bindings.r2({ name: LIBRARY_R2_BUCKET }) } : {}),
+      LIBRARY_GET_RL: bindings.rateLimit({ namespace: "1001", simple: { limit: 60, period: 60 } }),
+      LIBRARY_POST_RL: bindings.rateLimit({ namespace: "1002", simple: { limit: 20, period: 60 } }),
       ...(ROUTE_BIBLE_WORKER ? { ROUTE_BIBLE: bindings.worker({ worker: ROUTE_BIBLE_WORKER }) } : {}),
       ...(EMAIL_INGEST_DOMAIN ? { EMAIL_INGEST_DOMAIN: bindings.text(EMAIL_INGEST_DOMAIN) } : {}),
       ...(SSH_HOST ? { SSH_HOST: bindings.text(SSH_HOST) } : {}),

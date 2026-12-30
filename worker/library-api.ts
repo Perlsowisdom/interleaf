@@ -1,0 +1,1175 @@
+/**
+ * Public Interleaf Open Library & Full Interleaf QL API (`/v1/library/*`).
+ *
+ * Serves the 49-pack (~260 MB) Open `.leaf` Library from Cloudflare R2 (`LIBRARY_BUCKET`)
+ * using pre-built per-chapter shards (`chapters/<BOOK>.<CH>.leaf.gz`) + pack files,
+ * evaluated exclusively through the single-source Rust WASM engine (`interleaf_wasm.wasm`).
+ *
+ * Guardrails:
+ *   - Edge Cache API (`caches.default`) on all GET routes with allowlisted canonical cache keys
+ *   - Native Cloudflare Rate Limiting (`LIBRARY_GET_RL`, `LIBRARY_POST_RL`) + in-isolate fallback
+ *   - Strict resource caps preventing Worker OOM & R2 Class B spikes (max 12 R2 reads, 8 MB raw,
+ *     64 KB inline `.leaf`, 512-char query, 500 items/response)
+ */
+
+import {
+  evaluateQueryFilesWasm,
+  expandRefWasm,
+  liftQueryWasm,
+  parseQueryPartsWasm,
+  parseRefWasm,
+  type WorkerQueryResult,
+  type WorkerQueryResultItem,
+} from "./wasm";
+
+export interface LibraryR2ObjectLike {
+  body?: ReadableStream | null;
+  size: number;
+  httpEtag?: string;
+}
+
+export interface LibraryR2BucketLike {
+  get(key: string): Promise<LibraryR2ObjectLike | null>;
+  head(key: string): Promise<LibraryR2ObjectLike | null>;
+}
+
+export interface RateLimitBindingLike {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+export interface LibraryApiEnv {
+  LIBRARY_BUCKET?: LibraryR2BucketLike;
+  LIBRARY_GET_RL?: RateLimitBindingLike;
+  LIBRARY_POST_RL?: RateLimitBindingLike;
+}
+
+interface CatalogBookShard {
+  readonly path: string;
+  readonly notes: number;
+  readonly xrefs: number;
+  readonly chains: number;
+  readonly rawBytes: number;
+}
+
+interface CatalogPack {
+  readonly id: string;
+  readonly category: string;
+  readonly title: string;
+  readonly shortTitle: string;
+  readonly author: string;
+  readonly by: string;
+  readonly description: string;
+  readonly license: string;
+  readonly licenseUrl: string | null;
+  readonly upstreamUrl: string;
+  readonly kind: "single" | "sharded";
+  readonly notes: number;
+  readonly xrefs: number;
+  readonly chains: number;
+  readonly rawBytes: number;
+  readonly path?: string;
+  readonly books?: Record<string, CatalogBookShard>;
+}
+
+interface LibraryCatalog {
+  readonly version: number;
+  readonly updatedAt: string;
+  readonly totals: {
+    readonly packs: number;
+    readonly files: number;
+    readonly notes: number;
+    readonly xrefs: number;
+    readonly chains: number;
+    readonly rawBytes: number;
+  };
+  readonly packs: readonly CatalogPack[];
+}
+
+interface ChapterIndexMeta {
+  readonly rawBytes: number;
+  readonly gzBytes: number;
+  readonly packs: readonly string[];
+}
+
+interface ChaptersIndex {
+  readonly version: number;
+  readonly updatedAt: string;
+  readonly totals: {
+    readonly chapters: number;
+    readonly packs: number;
+    readonly rawBytes: number;
+    readonly gzBytes: number;
+  };
+  readonly chapters: Record<string, ChapterIndexMeta>;
+}
+
+export const LIBRARY_API_LIMITS = {
+  maxQueryLength: 512,
+  maxInlineLeafBytes: 65_536,
+  maxPostBodyBytes: 98_304,
+  maxChaptersPerQuery: 12,
+  maxPackFilesPerQuery: 12,
+  maxRawBytesEvaluated: 8 * 1024 * 1024,
+  maxLimit: 500,
+  defaultLimit: 100,
+  getRateLimitPerMinute: 60,
+  postRateLimitPerMinute: 20,
+} as const;
+
+const HF_DATASET_URL = "https://huggingface.co/datasets/dpshade22/open-bible-commentaries";
+const PACK_MARKER_RE = /^# === pack:([a-z0-9_-]+) ===$/;
+const VALID_PASSAGE_TARGETS = new Set(["artifacts", "notes", "xrefs", "chains", "marks", "reads"]);
+
+// Isolate-scoped metadata cache (5 min TTL) to avoid re-reading catalog.json on every request
+let cachedCatalog: { data: LibraryCatalog; expiresAt: number } | null = null;
+let cachedChapterIdx: { data: ChaptersIndex | null; expiresAt: number } | null = null;
+
+// In-isolate fixed-window fallback limiter used when Cloudflare native rateLimit bindings aren't attached
+const fallbackBuckets = new Map<string, { count: number; resetAt: number }>();
+
+export function resetLibraryApiCachesForTest(): void {
+  cachedCatalog = null;
+  cachedChapterIdx = null;
+  fallbackBuckets.clear();
+}
+
+function corsHeaders(extra: Record<string, string> = {}): Headers {
+  const h = new Headers({
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Accept",
+    "Access-Control-Max-Age": "86400",
+    "X-Content-Type-Options": "nosniff",
+    "X-Robots-Tag": "noindex",
+    ...extra,
+  });
+  return h;
+}
+
+function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(`${JSON.stringify(body)}\n`, {
+    status,
+    headers: corsHeaders({
+      "Content-Type": "application/json; charset=utf-8",
+      ...extraHeaders,
+    }),
+  });
+}
+
+function clientIpFromRequest(request: Request): string {
+  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
+  if (cfIp) return cfIp;
+  const xff = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return xff || "anonymous";
+}
+
+async function checkRateLimit(
+  request: Request,
+  env: LibraryApiEnv,
+  kind: "get" | "post",
+): Promise<{ ok: boolean; limit: number; retryAfter: number }> {
+  const limit = kind === "post" ? LIBRARY_API_LIMITS.postRateLimitPerMinute : LIBRARY_API_LIMITS.getRateLimitPerMinute;
+  const ip = clientIpFromRequest(request);
+  const key = `lib:${kind}:${ip}`;
+  const binding = kind === "post" ? env.LIBRARY_POST_RL : env.LIBRARY_GET_RL;
+
+  if (binding) {
+    try {
+      const outcome = await binding.limit({ key });
+      return { ok: outcome.success, limit, retryAfter: 60 };
+    } catch {
+      // Fall through to in-isolate limiter if binding throws in local dev/test
+    }
+  }
+
+  const now = Date.now();
+  if (fallbackBuckets.size > 4096) {
+    for (const [k, v] of fallbackBuckets) {
+      if (v.resetAt <= now) fallbackBuckets.delete(k);
+    }
+  }
+  const existing = fallbackBuckets.get(key);
+  if (!existing || existing.resetAt <= now) {
+    fallbackBuckets.set(key, { count: 1, resetAt: now + 60_000 });
+    return { ok: true, limit, retryAfter: 60 };
+  }
+  existing.count += 1;
+  if (existing.count > limit) {
+    const retryAfter = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+    return { ok: false, limit, retryAfter };
+  }
+  return { ok: true, limit, retryAfter: 60 };
+}
+
+async function readGzipR2Text(bucket: LibraryR2BucketLike, gzKey: string): Promise<string | null> {
+  const obj = await bucket.get(gzKey);
+  if (!obj || !obj.body) return null;
+  if (typeof DecompressionStream !== "undefined") {
+    const stream = obj.body.pipeThrough(new DecompressionStream("gzip"));
+    return await new Response(stream).text();
+  }
+  const bunRuntime = (globalThis as unknown as { Bun?: { gunzipSync?: (b: Uint8Array) => Uint8Array } }).Bun;
+  if (bunRuntime?.gunzipSync) {
+    const raw = new Uint8Array(await new Response(obj.body).arrayBuffer());
+    return new TextDecoder().decode(bunRuntime.gunzipSync(raw));
+  }
+  return await new Response(obj.body).text();
+}
+
+async function loadCatalog(bucket: LibraryR2BucketLike): Promise<LibraryCatalog | null> {
+  const now = Date.now();
+  if (cachedCatalog && cachedCatalog.expiresAt > now) return cachedCatalog.data;
+  const text = await readGzipR2Text(bucket, "catalog.json.gz");
+  if (!text) return null;
+  const data = JSON.parse(text) as LibraryCatalog;
+  cachedCatalog = { data, expiresAt: now + 5 * 60_000 };
+  return data;
+}
+
+async function loadChaptersIndex(bucket: LibraryR2BucketLike): Promise<ChaptersIndex | null> {
+  const now = Date.now();
+  if (cachedChapterIdx && cachedChapterIdx.expiresAt > now) return cachedChapterIdx.data;
+  const text = await readGzipR2Text(bucket, "chapters/index.json.gz");
+  const data = text ? (JSON.parse(text) as ChaptersIndex) : null;
+  cachedChapterIdx = { data, expiresAt: now + 5 * 60_000 };
+  return data;
+}
+
+function getEdgeCache(): Cache | null {
+  const cachesObj = (globalThis as unknown as { caches?: { default?: Cache } }).caches;
+  return cachesObj?.default ?? null;
+}
+
+function buildCanonicalCacheKey(origin: string, pathname: string, entries: readonly [string, string][]): Request {
+  const params = new URLSearchParams();
+  for (const [k, v] of entries) {
+    if (v) params.set(k, v);
+  }
+  const qs = params.toString();
+  return new Request(`${origin}${pathname}${qs ? `?${qs}` : ""}`, { method: "GET" });
+}
+
+function parsePacksList(raw: unknown): string[] | null {
+  if (raw === undefined || raw === null) return null;
+  if (Array.isArray(raw)) {
+    const out = raw
+      .map((x) => (typeof x === "string" ? x.trim().toLowerCase() : ""))
+      .filter((s) => s.length > 0 && s !== "*");
+    return out;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === "*") return null;
+    return trimmed
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.length > 0 && s !== "*");
+  }
+  return null;
+}
+
+function clampLimit(raw: unknown, fallback = LIBRARY_API_LIMITS.defaultLimit): number {
+  const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(LIBRARY_API_LIMITS.maxLimit, Math.max(1, Math.trunc(n)));
+}
+
+function resolveFormat(rawFormat: string | null | undefined, acceptHeader: string | null): "json" | "leaf" {
+  const f = (rawFormat ?? "").trim().toLowerCase();
+  if (f === "leaf" || f === "text") return "leaf";
+  if (f === "json") return "json";
+  if (acceptHeader && /\btext\/plain\b/i.test(acceptHeader) && !/\bapplication\/json\b/i.test(acceptHeader)) {
+    return "leaf";
+  }
+  return "json";
+}
+
+/**
+ * Extracts chapter keys (`BOOK.CH`) from a Scripture scope token using single-source Rust WASM
+ * (`parseRefWasm` + `expandRefWasm`). Returns `null` if the scope is broader than `maxChapters`.
+ */
+function chaptersForRefScope(scopeRaw: string, maxChapters: number): {
+  chapters: string[];
+  book: string | null;
+  tooWide: boolean;
+} | null {
+  const cleaned = scopeRaw.trim().replace(/^["']|["']$/g, "");
+  if (!cleaned) return null;
+  const parsed = parseRefWasm(cleaned);
+  if (!parsed || !parsed.book) return null;
+
+  const book = parsed.book;
+  const startCh = parsed.startChapter ?? null;
+  const endCh = parsed.endChapter ?? startCh;
+
+  if (startCh !== null && endCh !== null && endCh >= startCh) {
+    const span = endCh - startCh + 1;
+    if (span > maxChapters) {
+      return { chapters: [], book, tooWide: true };
+    }
+    const chapters: string[] = [];
+    for (let ch = startCh; ch <= endCh; ch++) {
+      chapters.push(`${book}.${ch}`);
+    }
+    return { chapters, book, tooWide: false };
+  }
+
+  // Whole-book ref (e.g. `PHM` or `ROM`): derive chapters via single-source WASM `expandRefWasm`
+  const verses = expandRefWasm(parsed.canonical || book);
+  if (verses.length === 0) return null;
+  const seen = new Set<string>();
+  const chapters: string[] = [];
+  for (const v of verses) {
+    const parts = v.split(".");
+    if (parts.length >= 2) {
+      const key = `${parts[0]}.${parts[1]}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        chapters.push(key);
+        if (chapters.length > maxChapters) {
+          return { chapters: [], book, tooWide: true };
+        }
+      }
+    }
+  }
+  return { chapters, book, tooWide: false };
+}
+
+/**
+ * Extracts chapter and book hints from a parsed `whereExpr` by delegating every scope token
+ * to single-source Rust WASM (`parseRefWasm` / `expandRefWasm`).
+ */
+function extractScopeHints(whereExpr: string): {
+  chapters: string[];
+  books: string[];
+  hasWideScope: boolean;
+} {
+  if (!whereExpr.trim()) return { chapters: [], books: [], hasWideScope: false };
+  const chapterSet = new Set<string>();
+  const bookSet = new Set<string>();
+  let hasWideScope = false;
+
+  // Match `ref in (...)`, `links in (...)`, `ref = ...`, `book = ...`
+  const scopePatterns = [
+    /\b(?:ref|links)\s+(?:in|=)\s*\(([^)]+)\)/gi,
+    /\b(?:ref|links)\s+(?:in|=)\s*("[^"]+"|'[^']+'|[^\s)]+(?:\s+\d+(?::\d+(?:-\d+)?)?)?)/gi,
+    /\bbook\s*=\s*("[^"]+"|'[^']+'|[A-Za-z0-9]+)/gi,
+  ];
+
+  for (const re of scopePatterns) {
+    for (const m of whereExpr.matchAll(re)) {
+      const raw = m[1] ?? "";
+      const parts = raw.includes(",") ? raw.split(",") : [raw];
+      for (const tok of parts) {
+        const res = chaptersForRefScope(tok, LIBRARY_API_LIMITS.maxChaptersPerQuery);
+        if (!res) continue;
+        if (res.book) bookSet.add(res.book);
+        if (res.tooWide) {
+          hasWideScope = true;
+        } else {
+          for (const ch of res.chapters) chapterSet.add(ch);
+        }
+      }
+    }
+  }
+
+  return {
+    chapters: [...chapterSet],
+    books: [...bookSet],
+    hasWideScope,
+  };
+}
+
+/**
+ * Splits a pre-merged chapter `.leaf` shard on `# === pack:<id> ===` delimiters into per-pack
+ * virtual `.leaf` documents so `packs=` filtering and `group by file` / `file =` run natively
+ * through single-source Rust `evaluateQueryFilesWasm`.
+ */
+function splitChapterShardByPack(
+  shardText: string,
+  allowedPacks: ReadonlySet<string> | null,
+): { name: string; source: string }[] {
+  const lines = shardText.split("\n");
+  const headerLines: string[] = [];
+  let i = 0;
+  for (; i < lines.length; i++) {
+    if (PACK_MARKER_RE.test(lines[i])) break;
+    headerLines.push(lines[i]);
+  }
+  const headerPrefix = `${headerLines.join("\n").trimEnd()}\n\n`;
+
+  const out: { name: string; source: string }[] = [];
+  let curPack: string | null = null;
+  let curLines: string[] = [];
+
+  const flush = () => {
+    if (!curPack || curLines.length === 0) return;
+    if (allowedPacks && !allowedPacks.has(curPack)) return;
+    const body = curLines.join("\n").trim();
+    if (!body) return;
+    out.push({ name: curPack, source: `${headerPrefix}${body}\n` });
+  };
+
+  for (; i < lines.length; i++) {
+    const m = lines[i].match(PACK_MARKER_RE);
+    if (m) {
+      flush();
+      curPack = m[1];
+      curLines = [];
+    } else if (curPack) {
+      curLines.push(lines[i]);
+    }
+  }
+  flush();
+  return out;
+}
+
+function queryUsesFileField(query: string, groupBy: string | null, orderByField: string | null): boolean {
+  return groupBy === "file" || orderByField === "file" || /\bfile\s*(?:=|!=|~|in)\b/i.test(query);
+}
+
+function summarizeGroups(
+  items: readonly WorkerQueryResultItem[],
+  groupBy: string | null,
+): { key: string; count: number }[] {
+  if (!groupBy) return [];
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const k = item.groupKey || "(none)";
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([key, count]) => ({ key, count }))
+    .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+}
+
+function formatQueryItemsAsLeaf(query: string, result: WorkerQueryResult): string {
+  const lines: string[] = [
+    `# Interleaf Open Library Query Result`,
+    `# Query: ${query.replace(/\r?\n/g, " ")}`,
+    `title "Interleaf Library Query"`,
+    `v11n eng`,
+    `by source:interleaf-library`,
+    "",
+  ];
+
+  let lastRef = "";
+  for (const item of result.items) {
+    const actor = item.blame?.by || "source:interleaf-library";
+    if (item.kind === "chain") {
+      const title = (item.title || "Chain").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      const relPart = item.rel ? `rel ${item.rel}, ` : "";
+      lines.push(`chain "${title}" [${relPart}by ${actor}]`);
+      const body = item.snippet || item.ref;
+      for (const l of body.split("\n")) {
+        if (l.trim()) lines.push(`  ${l.trim()}`);
+      }
+      lines.push("");
+      lastRef = "";
+      continue;
+    }
+
+    if (item.ref && item.ref !== lastRef) {
+      if (lastRef) lines.push("");
+      lines.push(`@${item.ref}`);
+      lastRef = item.ref;
+    }
+
+    if (item.kind === "xref" && item.toRef) {
+      const relPart = item.rel ? `rel ${item.rel}, ` : "";
+      lines.push(`  xref -> ${item.toRef} [${relPart}by ${actor}]`);
+    } else if (item.kind === "mark") {
+      const style = item.style || "gold";
+      const quote = item.snippet ? ` "${item.snippet.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : "";
+      lines.push(`  mark ${style}${quote} [by ${actor}]`);
+    } else if (item.kind === "read") {
+      const date = item.date || "1970-01-01";
+      lines.push(`  read ${date} [by ${actor}]`);
+    } else {
+      lines.push(`  note: [by ${actor}]`);
+      const text = item.snippet || item.title || "";
+      for (const l of text.split("\n")) {
+        lines.push(`    ${l}`);
+      }
+    }
+  }
+
+  return `${lines.join("\n").trimEnd()}\n`;
+}
+
+export interface LibraryQueryParams {
+  readonly query: string;
+  readonly packs?: readonly string[] | null;
+  readonly explicitEmptyPacks?: boolean;
+  readonly category?: string | null;
+  readonly inlineLeaf?: string | null;
+  readonly limit?: number;
+}
+
+export interface LibraryQueryExecution {
+  readonly status: number;
+  readonly error?: string;
+  readonly hint?: string;
+  readonly limits?: typeof LIBRARY_API_LIMITS;
+  readonly parquetUrl?: string;
+  readonly query?: string;
+  readonly result?: WorkerQueryResult;
+  readonly groups?: readonly { readonly key: string; readonly count: number }[];
+  readonly meta?: {
+    readonly engine: "interleaf-core-wasm";
+    readonly mode: "chapters" | "packs" | "inline";
+    readonly chapters: readonly string[];
+    readonly packsScanned: number;
+    readonly r2Reads: number;
+    readonly rawBytesEvaluated: number;
+    readonly elapsedMs: number;
+    readonly limits: typeof LIBRARY_API_LIMITS;
+  };
+}
+
+/**
+ * Shared public library QL execution engine used by both `/v1/library/*` HTTP routes and `/mcp`.
+ */
+export async function executePublicLibraryQuery(
+  env: LibraryApiEnv,
+  params: LibraryQueryParams,
+): Promise<LibraryQueryExecution> {
+  const t0 = Date.now();
+  const rawQuery = params.query.trim();
+  if (!rawQuery) {
+    return { status: 400, error: "Missing 'query' string." };
+  }
+  if (rawQuery.length > LIBRARY_API_LIMITS.maxQueryLength) {
+    return {
+      status: 400,
+      error: `Query exceeds maximum length of ${LIBRARY_API_LIMITS.maxQueryLength} characters.`,
+      limits: LIBRARY_API_LIMITS,
+    };
+  }
+
+  const inlineLeaf = params.inlineLeaf ?? "";
+  const inlineBytes = inlineLeaf ? new TextEncoder().encode(inlineLeaf).length : 0;
+  if (inlineBytes > LIBRARY_API_LIMITS.maxInlineLeafBytes) {
+    return {
+      status: 413,
+      error: `Inline 'leaf' exceeds maximum size of ${LIBRARY_API_LIMITS.maxInlineLeafBytes} bytes (64 KB).`,
+      limits: LIBRARY_API_LIMITS,
+    };
+  }
+
+  // Lift shorthand queries via single-source Rust WASM and parse query parts
+  let effectiveQuery = rawQuery;
+  let parts = parseQueryPartsWasm(effectiveQuery);
+  if (!parts.ok) {
+    const lifted = liftQueryWasm(effectiveQuery);
+    if (lifted && lifted.trim()) {
+      effectiveQuery = lifted.trim();
+      parts = parseQueryPartsWasm(effectiveQuery);
+    }
+  }
+  if (!parts.ok) {
+    return {
+      status: 400,
+      error: "Invalid Interleaf query syntax.",
+      hint: 'Try e.g. `notes where ref in ROM.8 and text contains "adoption" group by by` or `xrefs where NT -> OT and rel = fulfills limit 50`.',
+    };
+  }
+
+  const effectiveLimit = clampLimit(params.limit ?? parts.limit, LIBRARY_API_LIMITS.defaultLimit);
+  if (parts.limit === null || parts.limit > LIBRARY_API_LIMITS.maxLimit) {
+    // Enforce hard result cap cleanly in QL
+    const stripped = effectiveQuery.replace(/\blimit\s+\d+\s*$/i, "").trim();
+    effectiveQuery = `${stripped} limit ${effectiveLimit}`;
+  }
+
+  const requestedPacks = params.packs ? [...new Set(params.packs)] : null;
+  if (requestedPacks && requestedPacks.length > 24) {
+    return {
+      status: 400,
+      error: "Too many packs requested (max 24).",
+      limits: LIBRARY_API_LIMITS,
+    };
+  }
+
+  // Mode 1: Inline-only QL evaluation (`packs: []` with `leaf` provided, 0 R2 reads!)
+  if (params.explicitEmptyPacks && inlineLeaf.trim().length > 0) {
+    const result = evaluateQueryFilesWasm([{ name: "inline.leaf", source: inlineLeaf }], effectiveQuery);
+    if (!result.ok) {
+      return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
+    }
+    return {
+      status: 200,
+      query: effectiveQuery,
+      result,
+      groups: summarizeGroups(result.items, result.groupBy),
+      meta: {
+        engine: "interleaf-core-wasm",
+        mode: "inline",
+        chapters: [],
+        packsScanned: 1,
+        r2Reads: 0,
+        rawBytesEvaluated: inlineBytes,
+        elapsedMs: Date.now() - t0,
+        limits: LIBRARY_API_LIMITS,
+      },
+    };
+  }
+
+  if (!env.LIBRARY_BUCKET) {
+    return { status: 503, error: "Open .leaf library storage is not configured on this server." };
+  }
+
+  const [catalog, chapterIdx] = await Promise.all([
+    loadCatalog(env.LIBRARY_BUCKET),
+    loadChaptersIndex(env.LIBRARY_BUCKET),
+  ]);
+  if (!catalog) {
+    return { status: 503, error: "Library catalog is currently unavailable." };
+  }
+
+  // Resolve requested pack filter (`packs` and/or `category`)
+  const categoryFilter = params.category?.trim().toLowerCase() || null;
+  let allowedPackSet: Set<string> | null = null;
+  let selectedPacks: CatalogPack[] = [];
+  if (requestedPacks && requestedPacks.length > 0) {
+    const byId = new Map(catalog.packs.map((p) => [p.id.toLowerCase(), p]));
+    const unknown = requestedPacks.filter((id) => !byId.has(id));
+    if (unknown.length > 0) {
+      return {
+        status: 400,
+        error: `Unknown library pack(s): ${unknown.join(", ")}. Fetch GET /v1/library/catalog for valid pack IDs.`,
+      };
+    }
+    selectedPacks = requestedPacks.map((id) => byId.get(id)!);
+    if (categoryFilter) {
+      selectedPacks = selectedPacks.filter((p) => p.category.toLowerCase() === categoryFilter);
+    }
+    allowedPackSet = new Set(selectedPacks.map((p) => p.id));
+  } else if (categoryFilter) {
+    selectedPacks = catalog.packs.filter((p) => p.category.toLowerCase() === categoryFilter);
+    if (selectedPacks.length === 0) {
+      return {
+        status: 400,
+        error: `Unknown category '${categoryFilter}'. Valid categories: commentaries, church-fathers, creeds, study-notes, xrefs.`,
+      };
+    }
+    allowedPackSet = new Set(selectedPacks.map((p) => p.id));
+  }
+
+  const hints = extractScopeHints(parts.whereExpr);
+  const needsPerPackSplit =
+    allowedPackSet !== null ||
+    queryUsesFileField(effectiveQuery, parts.groupBy, parts.orderBy?.field ?? null);
+
+  // Mode 2: Chapter-sharded evaluation (1 R2 read per chapter, covers ALL 49 packs!)
+  if (
+    chapterIdx &&
+    !hints.hasWideScope &&
+    hints.chapters.length > 0 &&
+    hints.chapters.length <= LIBRARY_API_LIMITS.maxChaptersPerQuery
+  ) {
+    const existingChapters = hints.chapters.filter((ch) => Boolean(chapterIdx.chapters[ch]));
+    const estimatedBytes = existingChapters.reduce(
+      (sum, ch) => sum + (chapterIdx.chapters[ch]?.rawBytes ?? 0),
+      inlineBytes,
+    );
+    if (estimatedBytes > LIBRARY_API_LIMITS.maxRawBytesEvaluated) {
+      return {
+        status: 422,
+        error: `Requested chapters exceed the ${Math.round(LIBRARY_API_LIMITS.maxRawBytesEvaluated / (1024 * 1024))} MB per-query budget (${(estimatedBytes / (1024 * 1024)).toFixed(1)} MB across ${existingChapters.length} chapters).`,
+        hint: "Narrow to fewer chapters (e.g. `ref in ROM.8`) or specify explicit `packs`.",
+        limits: LIBRARY_API_LIMITS,
+        parquetUrl: HF_DATASET_URL,
+      };
+    }
+
+    const shardTexts = await Promise.all(
+      existingChapters.map((ch) => readGzipR2Text(env.LIBRARY_BUCKET!, `chapters/${ch}.leaf.gz`)),
+    );
+
+    const files: { name: string; source: string }[] = [];
+    let rawBytesEvaluated = inlineBytes;
+    const packIdsSeen = new Set<string>();
+
+    for (let i = 0; i < existingChapters.length; i++) {
+      const text = shardTexts[i];
+      if (!text) continue;
+      rawBytesEvaluated += text.length;
+      if (needsPerPackSplit) {
+        const split = splitChapterShardByPack(text, allowedPackSet);
+        for (const f of split) {
+          packIdsSeen.add(f.name);
+          files.push(f);
+        }
+      } else {
+        for (const pid of chapterIdx.chapters[existingChapters[i]]?.packs ?? []) packIdsSeen.add(pid);
+        files.push({ name: `${existingChapters[i]}.leaf`, source: text });
+      }
+    }
+    if (inlineLeaf.trim().length > 0) {
+      packIdsSeen.add("inline");
+      files.push({ name: "inline.leaf", source: inlineLeaf });
+    }
+
+    const result =
+      files.length > 0
+        ? evaluateQueryFilesWasm(files, effectiveQuery)
+        : evaluateQueryFilesWasm([{ name: "empty.leaf", source: "v11n eng\n" }], effectiveQuery);
+    if (!result.ok) {
+      return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
+    }
+    return {
+      status: 200,
+      query: effectiveQuery,
+      result,
+      groups: summarizeGroups(result.items, result.groupBy),
+      meta: {
+        engine: "interleaf-core-wasm",
+        mode: "chapters",
+        chapters: existingChapters,
+        packsScanned: packIdsSeen.size,
+        r2Reads: existingChapters.length,
+        rawBytesEvaluated,
+        elapsedMs: Date.now() - t0,
+        limits: LIBRARY_API_LIMITS,
+      },
+    };
+  }
+
+  // Mode 3: Pack-scoped evaluation (whole-Bible or book-filtered across explicit `packs` / `category`)
+  if (selectedPacks.length > 0) {
+    const targetFiles: { packId: string; r2Key: string; rawBytes: number }[] = [];
+    const singleBook = hints.books.length === 1 ? hints.books[0] : null;
+
+    for (const pack of selectedPacks) {
+      if (singleBook && pack.kind === "sharded" && pack.books) {
+        const bk = pack.books[singleBook];
+        if (bk) {
+          targetFiles.push({ packId: pack.id, r2Key: `${bk.path}.gz`, rawBytes: bk.rawBytes });
+        }
+      } else if (pack.path) {
+        targetFiles.push({ packId: pack.id, r2Key: `${pack.path}.gz`, rawBytes: pack.rawBytes });
+      }
+    }
+
+    if (targetFiles.length > LIBRARY_API_LIMITS.maxPackFilesPerQuery) {
+      return {
+        status: 422,
+        error: `Selection resolves to ${targetFiles.length} pack files (max ${LIBRARY_API_LIMITS.maxPackFilesPerQuery} per query).`,
+        hint: "Add a chapter scope (e.g. `ref in ROM.8`) or select fewer `packs`.",
+        limits: LIBRARY_API_LIMITS,
+        parquetUrl: HF_DATASET_URL,
+      };
+    }
+
+    const plannedBytes = targetFiles.reduce((s, f) => s + f.rawBytes, inlineBytes);
+    if (plannedBytes > LIBRARY_API_LIMITS.maxRawBytesEvaluated) {
+      return {
+        status: 422,
+        error: `Selected packs total ${(plannedBytes / (1024 * 1024)).toFixed(1)} MB raw (max ${Math.round(LIBRARY_API_LIMITS.maxRawBytesEvaluated / (1024 * 1024))} MB per query).`,
+        hint: "Add a chapter/book scope (e.g. `ref in ROM.8` or `ref in ROM`) or narrow `packs`. For full 260 MB corpus analytics, use the Hugging Face Parquet dataset.",
+        limits: LIBRARY_API_LIMITS,
+        parquetUrl: HF_DATASET_URL,
+      };
+    }
+
+    const loaded = await Promise.all(targetFiles.map((f) => readGzipR2Text(env.LIBRARY_BUCKET!, f.r2Key)));
+    const files: { name: string; source: string }[] = [];
+    let rawBytesEvaluated = inlineBytes;
+    for (let i = 0; i < targetFiles.length; i++) {
+      const txt = loaded[i];
+      if (!txt) continue;
+      rawBytesEvaluated += txt.length;
+      files.push({ name: targetFiles[i].packId, source: txt });
+    }
+    if (inlineLeaf.trim().length > 0) {
+      files.push({ name: "inline.leaf", source: inlineLeaf });
+    }
+
+    const result =
+      files.length > 0
+        ? evaluateQueryFilesWasm(files, effectiveQuery)
+        : evaluateQueryFilesWasm([{ name: "empty.leaf", source: "v11n eng\n" }], effectiveQuery);
+    if (!result.ok) {
+      return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
+    }
+    return {
+      status: 200,
+      query: effectiveQuery,
+      result,
+      groups: summarizeGroups(result.items, result.groupBy),
+      meta: {
+        engine: "interleaf-core-wasm",
+        mode: "packs",
+        chapters: [],
+        packsScanned: files.length,
+        r2Reads: targetFiles.length,
+        rawBytesEvaluated,
+        elapsedMs: Date.now() - t0,
+        limits: LIBRARY_API_LIMITS,
+      },
+    };
+  }
+
+  // Mode 4: Reject unbounded full-260MB scan cleanly with 0 wasted R2 reads
+  return {
+    status: 422,
+    error: "Query requires either a chapter/passage scope (up to 12 chapters) or an explicit `packs` / `category` filter.",
+    hint: 'Examples: `notes where ref in ROM.8 and text contains "adoption" group by by` (all 49 packs), or `xrefs where NT -> OT and rel = fulfills limit 50` with `packs=quotingpassages`. For unbounded 260 MB full-Bible scans, query the Parquet mirror with DuckDB.',
+    limits: LIBRARY_API_LIMITS,
+    parquetUrl: HF_DATASET_URL,
+  };
+}
+
+function buildExecutionResponse(
+  exec: LibraryQueryExecution,
+  format: "json" | "leaf",
+  cacheControl: string,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  if (exec.status !== 200 || !exec.result) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: exec.error ?? "Request failed.",
+        ...(exec.hint ? { hint: exec.hint } : {}),
+        ...(exec.limits ? { limits: exec.limits } : {}),
+        ...(exec.parquetUrl ? { parquetUrl: exec.parquetUrl } : {}),
+      },
+      exec.status,
+      {
+        "Cache-Control": exec.status === 400 || exec.status === 404 || exec.status === 422 ? "public, max-age=300" : "no-store",
+        ...extraHeaders,
+      },
+    );
+  }
+
+  const timing = `ql;dur=${exec.meta?.elapsedMs ?? 0}`;
+  if (format === "leaf") {
+    const leafBody = formatQueryItemsAsLeaf(exec.query ?? "", exec.result);
+    return new Response(leafBody, {
+      status: 200,
+      headers: corsHeaders({
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": cacheControl,
+        "Server-Timing": timing,
+        Vary: "Accept",
+        ...extraHeaders,
+      }),
+    });
+  }
+
+  return jsonResponse(
+    {
+      ...exec.result,
+      query: exec.query,
+      ...(exec.result.groupBy ? { groups: exec.groups ?? [] } : {}),
+      meta: exec.meta,
+    },
+    200,
+    {
+      "Cache-Control": cacheControl,
+      "Server-Timing": timing,
+      Vary: "Accept",
+      ...extraHeaders,
+    },
+  );
+}
+
+/**
+ * Main Worker router for `/v1/library/*`.
+ */
+export async function handlePublicLibraryApiRoute(
+  request: Request,
+  url: URL,
+  env: LibraryApiEnv,
+  ctx?: { waitUntil?: (p: Promise<unknown>) => void },
+): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeaders() });
+  }
+
+  const isGetOrHead = request.method === "GET" || request.method === "HEAD";
+  const pathname = url.pathname.replace(/\/+$/, "");
+
+  // 1. GET /v1/library/catalog
+  if (pathname === "/v1/library/catalog") {
+    if (!isGetOrHead) {
+      return jsonResponse({ ok: false, error: "Method Not Allowed" }, 405, { Allow: "GET, HEAD, OPTIONS" });
+    }
+    const category = (url.searchParams.get("category") ?? "").trim().toLowerCase();
+    const q = (url.searchParams.get("q") ?? "").trim().toLowerCase().slice(0, 120);
+    const cache = getEdgeCache();
+    const cacheKey = buildCanonicalCacheKey(url.origin, "/v1/library/catalog", [
+      ["category", category],
+      ["q", q],
+    ]);
+    if (cache) {
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        return request.method === "HEAD" ? new Response(null, { status: hit.status, headers: hit.headers }) : hit;
+      }
+    }
+
+    const rl = await checkRateLimit(request, env, "get");
+    if (!rl.ok) {
+      return jsonResponse(
+        { ok: false, error: "Rate limit exceeded. Slow down and retry.", retryAfter: rl.retryAfter },
+        429,
+        { "Retry-After": String(rl.retryAfter), "X-RateLimit-Limit": String(rl.limit) },
+      );
+    }
+
+    if (!env.LIBRARY_BUCKET) {
+      return jsonResponse({ ok: false, error: "Open .leaf library is not configured on this server." }, 503);
+    }
+    const [catalog, chapterIdx] = await Promise.all([
+      loadCatalog(env.LIBRARY_BUCKET),
+      loadChaptersIndex(env.LIBRARY_BUCKET),
+    ]);
+    if (!catalog) {
+      return jsonResponse({ ok: false, error: "Library catalog unavailable." }, 503);
+    }
+
+    let packs = [...catalog.packs];
+    if (category) packs = packs.filter((p) => p.category.toLowerCase() === category);
+    if (q) {
+      packs = packs.filter(
+        (p) =>
+          p.id.toLowerCase().includes(q) ||
+          p.title.toLowerCase().includes(q) ||
+          p.author.toLowerCase().includes(q) ||
+          p.description.toLowerCase().includes(q),
+      );
+    }
+
+    const resp = jsonResponse(
+      {
+        version: catalog.version,
+        updatedAt: catalog.updatedAt,
+        totals: catalog.totals,
+        chaptersIndexed: chapterIdx?.totals.chapters ?? 0,
+        limits: LIBRARY_API_LIMITS,
+        endpoints: {
+          catalog: `${url.origin}/v1/library/catalog`,
+          passage: `${url.origin}/v1/library/passage/{ref}`,
+          query: `${url.origin}/v1/library/query`,
+          rawChapterShard: `${url.origin}/library/chapters/{BOOK}.{CH}.leaf`,
+          parquetMirror: HF_DATASET_URL,
+        },
+        examples: [
+          `${url.origin}/v1/library/passage/ROM.8.28`,
+          `${url.origin}/v1/library/query?q=${encodeURIComponent('notes where ref in ROM.8 and text contains "adoption" group by by')}`,
+          `${url.origin}/v1/library/query?q=${encodeURIComponent("xrefs where NT -> OT and rel = fulfills limit 50")}&packs=quotingpassages`,
+        ],
+        packs: packs.map((p) => ({
+          id: p.id,
+          category: p.category,
+          title: p.title,
+          shortTitle: p.shortTitle,
+          author: p.author,
+          by: p.by,
+          description: p.description,
+          license: p.license,
+          licenseUrl: p.licenseUrl,
+          upstreamUrl: p.upstreamUrl,
+          kind: p.kind,
+          notes: p.notes,
+          xrefs: p.xrefs,
+          chains: p.chains,
+          rawBytes: p.rawBytes,
+          rawUrl: p.path ? `${url.origin}/library/${p.path}` : null,
+        })),
+      },
+      200,
+      { "Cache-Control": "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400" },
+    );
+
+    if (cache) {
+      const putP = cache.put(cacheKey, resp.clone());
+      if (ctx?.waitUntil) ctx.waitUntil(putP);
+    }
+    return request.method === "HEAD" ? new Response(null, { status: resp.status, headers: resp.headers }) : resp;
+  }
+
+  // 2. GET /v1/library/passage/:ref
+  if (pathname.startsWith("/v1/library/passage/")) {
+    if (!isGetOrHead) {
+      return jsonResponse({ ok: false, error: "Method Not Allowed" }, 405, { Allow: "GET, HEAD, OPTIONS" });
+    }
+    const rawRefParam = decodeURIComponent(pathname.slice("/v1/library/passage/".length)).trim();
+    if (!rawRefParam || rawRefParam.length > 80) {
+      return jsonResponse({ ok: false, error: "Invalid passage reference." }, 400);
+    }
+
+    const parsedRef = parseRefWasm(rawRefParam);
+    if (!parsedRef || !parsedRef.canonical) {
+      return jsonResponse(
+        { ok: false, error: `Unrecognized Scripture reference '${rawRefParam}'. Try e.g. ROM.8.28 or 'Romans 8:28-30'.` },
+        400,
+        { "Cache-Control": "public, max-age=300" },
+      );
+    }
+
+    const targetRaw = (url.searchParams.get("target") ?? "artifacts").trim().toLowerCase();
+    const target = VALID_PASSAGE_TARGETS.has(targetRaw) ? targetRaw : "artifacts";
+    const packs = parsePacksList(url.searchParams.get("packs"));
+    const category = (url.searchParams.get("category") ?? "").trim().toLowerCase() || null;
+    const byFilter = (url.searchParams.get("by") ?? "").trim().slice(0, 64);
+    const limit = clampLimit(url.searchParams.get("limit"), LIBRARY_API_LIMITS.defaultLimit);
+    const format = resolveFormat(url.searchParams.get("format"), request.headers.get("accept"));
+
+    const cache = getEdgeCache();
+    const cacheKey = buildCanonicalCacheKey(url.origin, `/v1/library/passage/${encodeURIComponent(parsedRef.canonical)}`, [
+      ["target", target],
+      ["packs", packs ? [...packs].sort().join(",") : ""],
+      ["category", category ?? ""],
+      ["by", byFilter],
+      ["limit", String(limit)],
+      ["format", format],
+    ]);
+    if (cache) {
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        return request.method === "HEAD" ? new Response(null, { status: hit.status, headers: hit.headers }) : hit;
+      }
+    }
+
+    const rl = await checkRateLimit(request, env, "get");
+    if (!rl.ok) {
+      return jsonResponse(
+        { ok: false, error: "Rate limit exceeded. Slow down and retry.", retryAfter: rl.retryAfter },
+        429,
+        { "Retry-After": String(rl.retryAfter), "X-RateLimit-Limit": String(rl.limit) },
+      );
+    }
+
+    const whereClauses = [`ref in ${parsedRef.canonical}`];
+    if (byFilter && /^[a-zA-Z0-9:_.*-]+$/.test(byFilter)) {
+      whereClauses.push(`by = ${byFilter}`);
+    }
+    const ql = `${target} where ${whereClauses.join(" and ")} limit ${limit}`;
+    const exec = await executePublicLibraryQuery(env, { query: ql, packs, category, limit });
+    const resp = buildExecutionResponse(
+      exec,
+      format,
+      "public, max-age=300, s-maxage=86400, stale-while-revalidate=604800",
+      { "X-RateLimit-Limit": String(rl.limit) },
+    );
+
+    if (cache && (resp.status === 200 || resp.status === 400 || resp.status === 422)) {
+      const putP = cache.put(cacheKey, resp.clone());
+      if (ctx?.waitUntil) ctx.waitUntil(putP);
+    }
+    return request.method === "HEAD" ? new Response(null, { status: resp.status, headers: resp.headers }) : resp;
+  }
+
+  // 3. GET / POST /v1/library/query
+  if (pathname === "/v1/library/query") {
+    if (isGetOrHead) {
+      const q = (url.searchParams.get("q") ?? url.searchParams.get("query") ?? "").trim();
+      const packs = parsePacksList(url.searchParams.get("packs"));
+      const category = (url.searchParams.get("category") ?? "").trim().toLowerCase() || null;
+      const limitParam = url.searchParams.get("limit");
+      const limit = limitParam ? clampLimit(limitParam) : undefined;
+      const format = resolveFormat(url.searchParams.get("format"), request.headers.get("accept"));
+
+      const cache = getEdgeCache();
+      const cacheKey = buildCanonicalCacheKey(url.origin, "/v1/library/query", [
+        ["q", q],
+        ["packs", packs ? [...packs].sort().join(",") : ""],
+        ["category", category ?? ""],
+        ["limit", limit ? String(limit) : ""],
+        ["format", format],
+      ]);
+      if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength) {
+        const hit = await cache.match(cacheKey);
+        if (hit) {
+          return request.method === "HEAD" ? new Response(null, { status: hit.status, headers: hit.headers }) : hit;
+        }
+      }
+
+      const rl = await checkRateLimit(request, env, "get");
+      if (!rl.ok) {
+        return jsonResponse(
+          { ok: false, error: "Rate limit exceeded. Slow down and retry.", retryAfter: rl.retryAfter },
+          429,
+          { "Retry-After": String(rl.retryAfter), "X-RateLimit-Limit": String(rl.limit) },
+        );
+      }
+
+      const exec = await executePublicLibraryQuery(env, { query: q, packs, category, limit });
+      const resp = buildExecutionResponse(
+        exec,
+        format,
+        "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400",
+        { "X-RateLimit-Limit": String(rl.limit) },
+      );
+
+      if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength && (resp.status === 200 || resp.status === 400 || resp.status === 422)) {
+        const putP = cache.put(cacheKey, resp.clone());
+        if (ctx?.waitUntil) ctx.waitUntil(putP);
+      }
+      return request.method === "HEAD" ? new Response(null, { status: resp.status, headers: resp.headers }) : resp;
+    }
+
+    if (request.method === "POST") {
+      const rl = await checkRateLimit(request, env, "post");
+      if (!rl.ok) {
+        return jsonResponse(
+          { ok: false, error: "Rate limit exceeded for POST /v1/library/query. Use cacheable GET for public queries or slow down.", retryAfter: rl.retryAfter },
+          429,
+          { "Retry-After": String(rl.retryAfter), "X-RateLimit-Limit": String(rl.limit) },
+        );
+      }
+
+      const rawBody = await request.text();
+      if (new TextEncoder().encode(rawBody).length > LIBRARY_API_LIMITS.maxPostBodyBytes) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: `Request body exceeds maximum size of ${LIBRARY_API_LIMITS.maxPostBodyBytes} bytes (96 KB).`,
+            limits: LIBRARY_API_LIMITS,
+          },
+          413,
+        );
+      }
+
+      let body: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(rawBody);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return jsonResponse({ ok: false, error: "Body must be a JSON object." }, 400);
+        }
+        body = parsed as Record<string, unknown>;
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON body." }, 400);
+      }
+
+      const query = typeof body.query === "string" ? body.query : typeof body.q === "string" ? body.q : "";
+      const explicitEmptyPacks = Array.isArray(body.packs) && body.packs.length === 0;
+      const packs = parsePacksList(body.packs);
+      const category = typeof body.category === "string" ? body.category.trim().toLowerCase() || null : null;
+      const inlineLeaf = typeof body.leaf === "string" ? body.leaf : null;
+      const limit = body.limit !== undefined ? clampLimit(body.limit) : undefined;
+      const format = resolveFormat(
+        typeof body.format === "string" ? body.format : url.searchParams.get("format"),
+        request.headers.get("accept"),
+      );
+
+      const exec = await executePublicLibraryQuery(env, {
+        query,
+        packs,
+        explicitEmptyPacks,
+        category,
+        inlineLeaf,
+        limit,
+      });
+      return buildExecutionResponse(exec, format, "no-store", { "X-RateLimit-Limit": String(rl.limit) });
+    }
+
+    return jsonResponse({ ok: false, error: "Method Not Allowed" }, 405, { Allow: "GET, POST, HEAD, OPTIONS" });
+  }
+
+  return jsonResponse({ ok: false, error: "Not Found" }, 404);
+}

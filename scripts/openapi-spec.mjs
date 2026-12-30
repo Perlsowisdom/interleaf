@@ -40,11 +40,128 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
     ],
     tags: [
       { name: "Leaf", description: "Canonical personal .leaf study file (`/v1/leaf`)" },
+      { name: "Library", description: "Public Open .leaf Library & Full Interleaf QL API (`/v1/library/*`, zero auth, edge-cached, rate-limited)" },
       { name: "MCP", description: "Streamable HTTP Model Context Protocol server (`/mcp`)" },
       { name: "Auth", description: "OAuth 2.1 + PKCE, stateless DCR, and Personal Access Tokens" },
     ],
     security: [{ bearerAuth: [] }, { oauth2: ["leaf:read"] }],
     paths: {
+      "/v1/library/catalog": {
+        get: {
+          tags: ["Library"],
+          operationId: "getLibraryCatalog",
+          summary: "List all 49 Open .leaf Library packs, categories, licenses, and QL guardrails",
+          description:
+            "Public, zero-auth, edge-cached catalog of the Open .leaf Library hosted on R2. Includes pack IDs, categories, licenses, chapter shard count, and query bounds.",
+          security: [],
+          parameters: [
+            {
+              name: "category",
+              in: "query",
+              required: false,
+              schema: { type: "string", enum: ["commentaries", "church-fathers", "creeds", "study-notes", "xrefs"] },
+            },
+            {
+              name: "q",
+              in: "query",
+              required: false,
+              description: "Case-insensitive text filter on pack ID, title, author, or description (max 120 chars).",
+              schema: { type: "string", maxLength: 120 },
+            },
+          ],
+          responses: {
+            "200": { description: "Library catalog JSON with packs, totals, endpoints, and limits." },
+            "429": { description: "Per-IP rate limit exceeded (`Retry-After` header set)." },
+          },
+        },
+      },
+      "/v1/library/passage/{ref}": {
+        get: {
+          tags: ["Library"],
+          operationId: "getLibraryPassage",
+          summary: "Query merged notes, xrefs, and chains across the Open .leaf Library for any Scripture passage",
+          description:
+            "Parses any OSIS (`ROM.8.28`, `PSA.23`) or human (`Romans 8:28-30`) reference via single-source Rust WASM, reads pre-merged R2 chapter shards (`chapters/{BOOK}.{CH}.leaf.gz`), and returns JSON or merged `.leaf` (`?format=leaf` or `Accept: text/plain`). Edge-cached for 24h.",
+          security: [],
+          parameters: [
+            { name: "ref", in: "path", required: true, schema: { type: "string", example: "ROM.8.28" } },
+            {
+              name: "target",
+              in: "query",
+              required: false,
+              schema: { type: "string", enum: ["artifacts", "notes", "xrefs", "chains", "marks", "reads"], default: "artifacts" },
+            },
+            { name: "packs", in: "query", required: false, description: "Comma-separated pack IDs (omit for all packs).", schema: { type: "string", example: "john-calvin,tsk" } },
+            { name: "category", in: "query", required: false, schema: { type: "string", enum: ["commentaries", "church-fathers", "creeds", "study-notes", "xrefs"] } },
+            { name: "by", in: "query", required: false, description: "Actor filter (supports `*` wildcards, e.g. `source:john-calvin*`).", schema: { type: "string" } },
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 500, default: 100 } },
+            { name: "format", in: "query", required: false, schema: { type: "string", enum: ["json", "leaf"], default: "json" } },
+          ],
+          responses: {
+            "200": { description: "Merged passage results as JSON or plain-text `.leaf`." },
+            "400": { description: "Unrecognized Scripture reference or unknown pack ID." },
+            "422": { description: "Scope exceeds per-query budget (max 12 chapters / 8 MB raw)." },
+            "429": { description: "Per-IP rate limit exceeded." },
+          },
+        },
+      },
+      "/v1/library/query": {
+        get: {
+          tags: ["Library"],
+          operationId: "queryLibraryGet",
+          summary: "Evaluate full Interleaf Query Language (QL) over the Open .leaf Library (edge-cached)",
+          description:
+            "Runs canonical Rust `interleaf-core` Part II QL (`notes`, `xrefs`, `chains`, `artifacts`, `where`, `group by`, `order by`, `limit`, `ref in`, `links in`, `NT -> OT`, `by =`, `contains`, boolean logic) over chapter shards (up to 12 chapters across all 49 packs) or explicit `packs` (up to 12 pack files / 8 MB raw).",
+          security: [],
+          parameters: [
+            { name: "q", in: "query", required: true, description: "Interleaf QL expression (max 512 chars).", schema: { type: "string", example: 'notes where ref in ROM.8 and text contains "adoption" group by by' } },
+            { name: "packs", in: "query", required: false, description: "Comma-separated pack IDs (or omit/`*` for all packs within chapter scope).", schema: { type: "string" } },
+            { name: "category", in: "query", required: false, schema: { type: "string", enum: ["commentaries", "church-fathers", "creeds", "study-notes", "xrefs"] } },
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 500, default: 100 } },
+            { name: "format", in: "query", required: false, schema: { type: "string", enum: ["json", "leaf"], default: "json" } },
+          ],
+          responses: {
+            "200": { description: "Interleaf QL JSON result (with `groups` when `group by` is present) or merged `.leaf`." },
+            "400": { description: "Invalid Interleaf QL syntax or unknown pack." },
+            "422": { description: "Unbounded query — specify a chapter scope (<= 12 chapters) or explicit `packs` (<= 8 MB raw)." },
+            "429": { description: "Per-IP rate limit exceeded." },
+          },
+        },
+        post: {
+          tags: ["Library"],
+          operationId: "queryLibraryPost",
+          summary: "Evaluate full Interleaf QL across any combination of library packs plus optional inline `.leaf`",
+          description:
+            "Uncacheable POST variant (rate-limited to 20/min/IP) that also accepts caller-supplied inline `.leaf` (`leaf`, up to 64 KB) merged alongside library chapters or packs. Pass `packs: []` with `leaf` for stateless inline-only QL evaluation.",
+          security: [],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["query"],
+                  properties: {
+                    query: { type: "string", maxLength: 512, example: 'notes where ref in ROM.8 and text contains "adoption" group by by' },
+                    packs: { type: "array", items: { type: "string" }, maxItems: 24, description: "Pack IDs (omit for all packs in chapter scope; pass `[]` for inline-only)." },
+                    category: { type: "string", enum: ["commentaries", "church-fathers", "creeds", "study-notes", "xrefs"] },
+                    leaf: { type: "string", maxLength: 65536, description: "Optional inline `.leaf` snippet (<= 64 KB) merged with library packs." },
+                    limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
+                    format: { type: "string", enum: ["json", "leaf"], default: "json" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "Interleaf QL JSON result or merged `.leaf`." },
+            "400": { description: "Invalid JSON, query syntax, or unknown pack." },
+            "413": { description: "Body exceeds 96 KB or inline `leaf` exceeds 64 KB." },
+            "422": { description: "Query exceeds per-request chapter/pack/raw-byte limits." },
+            "429": { description: "Per-IP POST rate limit exceeded (20/min)." },
+          },
+        },
+      },
       "/v1/leaf": {
         get: {
           tags: ["Leaf"],

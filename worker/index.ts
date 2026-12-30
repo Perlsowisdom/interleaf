@@ -20,6 +20,7 @@ import {
 } from "./auth/clients";
 import type { D1DatabaseLike, DurableObjectNamespaceLike as AuthDONamespace } from "./auth/types";
 import { PRESETS } from "../src/core/presets";
+import { handlePublicLibraryApiRoute, type RateLimitBindingLike } from "./library-api";
 import { handleMcpRequest } from "./mcp";
 import { buildOpenApiSpec } from "./openapi";
 import { UserLeafDO } from "./user-leaf";
@@ -51,6 +52,10 @@ interface Env {
   OTA_BUCKET?: R2BucketLike;
   /** Optional R2 bucket hosting pre-compressed (Brotli-11 / Gzip-9) open `.leaf` study library at `/library/*`. */
   LIBRARY_BUCKET?: R2BucketLike;
+  /** Native Cloudflare Workers Rate Limiting binding for public `/v1/library/*` GET misses (60/min/IP). */
+  LIBRARY_GET_RL?: RateLimitBindingLike;
+  /** Native Cloudflare Workers Rate Limiting binding for uncacheable `POST /v1/library/query` (20/min/IP). */
+  LIBRARY_POST_RL?: RateLimitBindingLike;
   /** Optional Service Binding to `route-bible` for legacy `/v2/circles*` & `/v2/profile*` transition forwarding. */
   ROUTE_BIBLE?: AssetsBinding;
   /** Optional inbound Email Routing domain (`INTERLEAF_CAPTURE_EMAIL_DOMAIN`, e.g. apex domain) for Email-to-.leaf address formatting. */
@@ -1002,7 +1007,11 @@ exec "$BIN" --origin "$ORIGIN" connect "$@"
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: Env,
+    ctx?: { waitUntil?: (p: Promise<unknown>) => void },
+  ): Promise<Response> {
     const url = new URL(request.url);
     const accept = request.headers.get("accept") ?? "";
     const isRead = request.method === "GET" || request.method === "HEAD";
@@ -1153,7 +1162,12 @@ export default {
       return withApiSecurityHeaders(request, await handlePublicLiveShareRoute(request, url, env));
     }
 
-    // Pre-compressed Open `.leaf` Library hosted in R2 (`/library/catalog.json` & `/library/<path>.leaf`)
+    // Public Interleaf Open Library & Full Interleaf QL API (`/v1/library/*`)
+    if (url.pathname === "/v1/library" || url.pathname.startsWith("/v1/library/")) {
+      return withApiSecurityHeaders(request, await handlePublicLibraryApiRoute(request, url, env, ctx));
+    }
+
+    // Pre-compressed Open `.leaf` Library hosted in R2 (`/library/catalog.json`, `/library/chapters/*`, & `/library/<path>.leaf`)
     if (url.pathname.startsWith("/library/")) {
       if (request.method === "OPTIONS") {
         return new Response(null, {
@@ -1173,7 +1187,7 @@ export default {
         return new Response("Open .leaf library is not configured on this server.", { status: 404 });
       }
       const rawRel = url.pathname.slice("/library/".length);
-      const isCatalog = rawRel === "catalog.json";
+      const isCatalog = rawRel === "catalog.json" || rawRel === "chapters/index.json";
       const isSafeGraph =
         !isCatalog &&
         rawRel.length > 18 &&
@@ -1196,13 +1210,22 @@ export default {
       const acceptEncoding = request.headers.get("accept-encoding") ?? "";
       const wantsBr = /\bbr\b/i.test(acceptEncoding);
       const wantsGzip = !wantsBr && /\bgzip\b/i.test(acceptEncoding);
-      const variant: "br" | "gzip" | "identity" = wantsBr ? "br" : wantsGzip ? "gzip" : "identity";
-      const r2Key = variant === "br" ? `${rawRel}.br` : `${rawRel}.gz`;
+      let variant: "br" | "gzip" | "identity" = wantsBr ? "br" : wantsGzip ? "gzip" : "identity";
+      let r2Key = variant === "br" ? `${rawRel}.br` : `${rawRel}.gz`;
 
-      const obj =
+      let obj =
         request.method === "HEAD"
           ? await env.LIBRARY_BUCKET.head(r2Key)
           : await env.LIBRARY_BUCKET.get(r2Key);
+      if (!obj && variant === "br") {
+        // Graceful fallback to `.gz` when only gzipped chapter shards are present
+        variant = "gzip";
+        r2Key = `${rawRel}.gz`;
+        obj =
+          request.method === "HEAD"
+            ? await env.LIBRARY_BUCKET.head(r2Key)
+            : await env.LIBRARY_BUCKET.get(r2Key);
+      }
       if (!obj) {
         return new Response("Library artifact not found.", { status: 404 });
       }
@@ -1345,7 +1368,7 @@ export default {
 
     // Streamable HTTP Model Context Protocol server (`/mcp`)
     if (url.pathname === "/mcp") {
-      return withApiSecurityHeaders(request, await handleMcpRequest(request, url, asAuthEnv(env)));
+      return withApiSecurityHeaders(request, await handleMcpRequest(request, url, asAuthEnv(env), env));
     }
 
     // Donated first-party auth & OAuth 2.1 + PKCE routes (`/auth/*`, `/oauth/*`, `/connect`, RFC 8414 & RFC 9728 discovery)

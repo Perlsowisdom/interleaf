@@ -21,6 +21,7 @@ import {
   fetchColdBackupCommitDiff,
 } from "../worker/cold-backup";
 import { applyLeafMutations, createInitialUserLeaf, projectUserSnapshot, userActorFromName } from "../worker/user-leaf-codec";
+import { resetLibraryApiCachesForTest } from "../worker/library-api";
 import { PRESETS } from "../src/core/presets";
 import { UserLeafDO, UserLeafEngine } from "../worker/user-leaf";
 import { canonicalizeDocumentWasm, describeLeafCommitWasm, setWorkerWasmInstanceForTest } from "../worker/wasm";
@@ -2414,8 +2415,8 @@ async function run() {
     mcpBatchRes.status === 200 &&
       Array.isArray(mcpBatch) &&
       mcpBatch.length === 2 &&
-      (mcpBatch[1]!.result.tools?.length ?? 0) === 7,
-    "MCP batch request must return ping and all 7 tools",
+      (mcpBatch[1]!.result.tools?.length ?? 0) === 8,
+    "MCP batch request must return ping and all 8 tools (including library_query)",
   );
 
   // Resources + Prompts
@@ -4533,6 +4534,312 @@ async function run() {
         guardEngine.getLeafSource(guardUserId).includes('title "Lifelong Study"') &&
         guardEngine.libraryMeta(guardUserId).name === "Lifelong Study",
       "anchored 3-way header rename must still apply normally",
+    );
+  }
+
+  // =========================================================================
+  // 22. Public Open .leaf Library & Full Interleaf QL API (`/v1/library/*`)
+  // =========================================================================
+  {
+    resetLibraryApiCachesForTest();
+
+    const rom8Shard = [
+      'title "Interleaf Open Library — ROM.8"',
+      "v11n eng",
+      "by source:interleaf-library",
+      "",
+      "# === pack:john-calvin ===",
+      "@ROM.8.15",
+      "  note: #adoption [by source:john-calvin]",
+      "    The Spirit of adoption assures believers of their sonship.",
+      "@ROM.8.28",
+      "  note: #providence [by source:john-calvin]",
+      "    All things work together for good to them that love God.",
+      "",
+      "# === pack:tsk ===",
+      "@ROM.8.28",
+      "  xref -> GEN.50.20 [rel parallel, by source:tsk]",
+      "",
+      "# === pack:westminster_confession_of_faith ===",
+      "@ROM.8.15",
+      "  note: #adoption #creed [by source:westminster_confession_of_faith]",
+      "    WCF Ch. 12: All those that are justified are made partakers of the grace of adoption.",
+      "",
+    ].join("\n");
+
+    const qpLeaf = [
+      'title "Quoting Scripture"',
+      "v11n eng",
+      "by source:quotingpassages",
+      "",
+      "@MAT.1.23",
+      "  xref -> ISA.7.14 [rel fulfills]",
+      "@ROM.8.36",
+      "  xref -> PSA.44.22 [rel quotes]",
+      "",
+    ].join("\n");
+
+    const mockCatalog = {
+      version: 1,
+      updatedAt: "2026-12-29T00:00:00.000Z",
+      totals: { packs: 3, files: 3, notes: 3, xrefs: 3, chains: 0, rawBytes: rom8Shard.length + qpLeaf.length },
+      packs: [
+        {
+          id: "john-calvin",
+          category: "commentaries",
+          title: "John Calvin Commentaries",
+          shortTitle: "Calvin",
+          author: "John Calvin",
+          by: "source:john-calvin",
+          description: "Classic Reformed commentary",
+          license: "Public Domain",
+          licenseUrl: null,
+          upstreamUrl: "https://ccel.org",
+          kind: "sharded",
+          notes: 2,
+          xrefs: 0,
+          chains: 0,
+          rawBytes: 400,
+          path: "john-calvin/all.leaf",
+          books: { ROM: { path: "john-calvin/ROM.leaf", notes: 2, xrefs: 0, chains: 0, rawBytes: 400 } },
+        },
+        {
+          id: "westminster_confession_of_faith",
+          category: "creeds",
+          title: "Westminster Confession of Faith",
+          shortTitle: "WCF",
+          author: "Westminster Assembly",
+          by: "source:westminster_confession_of_faith",
+          description: "1646 Reformed confession",
+          license: "Public Domain",
+          licenseUrl: null,
+          upstreamUrl: "https://ccel.org",
+          kind: "single",
+          notes: 1,
+          xrefs: 0,
+          chains: 0,
+          rawBytes: 250,
+          path: "westminster_confession_of_faith.leaf",
+        },
+        {
+          id: "quotingpassages",
+          category: "xrefs",
+          title: "Quoting Scripture",
+          shortTitle: "Quoting Scripture",
+          author: "CrossWire",
+          by: "source:quotingpassages",
+          description: "NT quotations of OT",
+          license: "Public Domain",
+          licenseUrl: null,
+          upstreamUrl: "https://crosswire.org",
+          kind: "single",
+          notes: 0,
+          xrefs: 2,
+          chains: 0,
+          rawBytes: qpLeaf.length,
+          path: "quotingpassages.leaf",
+        },
+      ],
+    };
+
+    const mockChaptersIndex = {
+      version: 1,
+      updatedAt: "2026-12-29T00:00:00.000Z",
+      totals: { chapters: 1, packs: 3, rawBytes: rom8Shard.length, gzBytes: 300 },
+      chapters: {
+        "ROM.8": {
+          rawBytes: rom8Shard.length,
+          gzBytes: 300,
+          packs: ["john-calvin", "tsk", "westminster_confession_of_faith"],
+        },
+      },
+    };
+
+    const r2Objects = new Map<string, Uint8Array>([
+      ["catalog.json.gz", zlib.gzipSync(Buffer.from(JSON.stringify(mockCatalog)))],
+      ["chapters/index.json.gz", zlib.gzipSync(Buffer.from(JSON.stringify(mockChaptersIndex)))],
+      ["chapters/ROM.8.leaf.gz", zlib.gzipSync(Buffer.from(rom8Shard))],
+      ["quotingpassages.leaf.gz", zlib.gzipSync(Buffer.from(qpLeaf))],
+    ]);
+
+    let r2GetCount = 0;
+    const makeStream = (bytes: Uint8Array) =>
+      new ReadableStream({
+        start(ctrl) {
+          ctrl.enqueue(bytes);
+          ctrl.close();
+        },
+      });
+    const mockLibraryBucket = {
+      async get(key: string) {
+        r2GetCount++;
+        const buf = r2Objects.get(key);
+        if (!buf) return null;
+        return { body: makeStream(buf), size: buf.length, httpEtag: `"${key}"` };
+      },
+      async head(key: string) {
+        const buf = r2Objects.get(key);
+        if (!buf) return null;
+        return { body: null, size: buf.length, httpEtag: `"${key}"` };
+      },
+    };
+
+    let blockPostRl = false;
+    const mockEnv = {
+      ASSETS: { async fetch() { return new Response("not found", { status: 404 }); } },
+      LIBRARY_BUCKET: mockLibraryBucket,
+      LIBRARY_GET_RL: { async limit() { return { success: true }; } },
+      LIBRARY_POST_RL: { async limit() { return { success: !blockPostRl }; } },
+    };
+
+    // 22a. GET /v1/library/catalog (+ category filter)
+    const catRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/v1/library/catalog?category=creeds"),
+      mockEnv,
+    );
+    assert(catRes.status === 200, "GET /v1/library/catalog must return 200");
+    const catJson = (await catRes.json()) as { chaptersIndexed: number; packs: { id: string }[] };
+    assert(catJson.chaptersIndexed === 1, "catalog must expose chaptersIndexed count");
+    assert(
+      catJson.packs.length === 1 && catJson.packs[0]!.id === "westminster_confession_of_faith",
+      "catalog category filter must return matching creeds pack",
+    );
+
+    // 22b. GET /v1/library/passage/Romans%208:28 (human ref + JSON & format=leaf)
+    const passRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/v1/library/passage/Romans%208:28"),
+      mockEnv,
+    );
+    assert(passRes.status === 200, "GET /v1/library/passage/Romans%208:28 must return 200");
+    const passJson = (await passRes.json()) as { ok: boolean; items: { kind: string; blame?: { by: string } }[]; meta: { mode: string; r2Reads: number } };
+    assert(passJson.ok && passJson.items.length === 2, `ROM.8.28 must return Calvin note + TSK xref, got ${passJson.items.length}`);
+    assert(passJson.meta.mode === "chapters" && passJson.meta.r2Reads === 1, "passage lookup must use 1 chapter R2 read");
+
+    const passLeafRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/v1/library/passage/ROM.8.28?format=leaf&packs=john-calvin"),
+      mockEnv,
+    );
+    assert(passLeafRes.status === 200 && passLeafRes.headers.get("content-type")?.includes("text/plain"), "format=leaf must return text/plain");
+    const passLeafText = await passLeafRes.text();
+    assert(
+      passLeafText.includes("@ROM.8.28") &&
+        passLeafText.includes("source:john-calvin") &&
+        !passLeafText.includes("source:tsk"),
+      "packs=john-calvin format=leaf must include only Calvin",
+    );
+
+    // 22c. GET /v1/library/query — chapter-scoped QL with `group by by` and `group by file`
+    const qlRes = await workerDefault.fetch(
+      new Request(
+        `https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where ref in ROM.8 and text contains "adoption" group by by')}`,
+      ),
+      mockEnv,
+    );
+    assert(qlRes.status === 200, "GET /v1/library/query adoption must return 200");
+    const qlJson = (await qlRes.json()) as { ok: boolean; total: number; groups: { key: string; count: number }[] };
+    assert(qlJson.ok && qlJson.total === 2 && qlJson.groups.length === 2, "adoption query must return 2 notes across 2 grouped actors");
+
+    const qlFileRes = await workerDefault.fetch(
+      new Request(
+        `https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where ref in ROM.8 and text contains "adoption" group by file')}`,
+      ),
+      mockEnv,
+    );
+    const qlFileJson = (await qlFileRes.json()) as { ok: boolean; groups: { key: string; count: number }[] };
+    assert(
+      qlFileJson.ok && qlFileJson.groups.some((g) => g.key === "john-calvin") && qlFileJson.groups.some((g) => g.key === "westminster_confession_of_faith"),
+      "group by file must split chapter shard cleanly by pack ID",
+    );
+
+    // 22d. GET /v1/library/query — whole-Bible pack-scoped `NT -> OT` QL
+    const ntOtRes = await workerDefault.fetch(
+      new Request(
+        `https://interleaf.bible/v1/library/query?q=${encodeURIComponent("xrefs where NT -> OT and rel = fulfills limit 50")}&packs=quotingpassages`,
+      ),
+      mockEnv,
+    );
+    assert(ntOtRes.status === 200, "whole-Bible NT -> OT query over quotingpassages must return 200");
+    const ntOtJson = (await ntOtRes.json()) as { ok: boolean; items: { ref: string; toRef?: string }[]; meta: { mode: string } };
+    assert(
+      ntOtJson.ok && ntOtJson.meta.mode === "packs" && ntOtJson.items.length === 1 && ntOtJson.items[0]!.ref === "MAT.1.23",
+      "NT -> OT fulfills query must match MAT.1.23 -> ISA.7.14",
+    );
+
+    // 22e. POST /v1/library/query — merge inline `.leaf` with chapter shard + inline-only (`packs: []`)
+    const postRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/v1/library/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: 'notes where ref in ROM.8 and text contains "adoption" group by by',
+          packs: ["john-calvin"],
+          leaf: "v11n eng\nby human:dylan\n\n@ROM.8.15\n  note: #adoption\n    Personal reflection on adoption.\n",
+        }),
+      }),
+      mockEnv,
+    );
+    assert(postRes.status === 200, "POST /v1/library/query with inline .leaf must return 200");
+    const postJson = (await postRes.json()) as { ok: boolean; total: number; groups: { key: string }[] };
+    assert(
+      postJson.ok && postJson.total === 2 && postJson.groups.some((g) => g.key === "human:dylan") && postJson.groups.some((g) => g.key === "source:john-calvin"),
+      "POST query must merge inline human:dylan note alongside john-calvin",
+    );
+
+    const r2BeforeInlineOnly = r2GetCount;
+    const inlineOnlyRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/v1/library/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: "notes where tag = #grace",
+          packs: [],
+          leaf: "v11n eng\nby human:dylan\n\n@EPH.2.8\n  note: #grace\n    By grace you have been saved.\n",
+        }),
+      }),
+      mockEnv,
+    );
+    assert(inlineOnlyRes.status === 200 && r2GetCount === r2BeforeInlineOnly, "inline-only POST query must use 0 R2 reads");
+
+    // 22f. Guardrails: unbounded 422, oversized 413, invalid ref 400, rate limit 429, and static /library/chapters/* fallback
+    const r2BeforeUnbounded = r2GetCount;
+    const unboundedRes = await workerDefault.fetch(
+      new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where text contains "grace"')}`),
+      mockEnv,
+    );
+    assert(
+      unboundedRes.status === 422 && r2GetCount === r2BeforeUnbounded,
+      "unbounded full-Bible query without packs or chapter scope must fail fast with 422 and 0 R2 reads",
+    );
+
+    const hugeRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/v1/library/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: "notes", packs: [], leaf: "a".repeat(70_000) }),
+      }),
+      mockEnv,
+    );
+    assert(hugeRes.status === 413, "inline .leaf > 64 KB must return 413");
+
+    blockPostRl = true;
+    const rlRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/v1/library/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: "notes", packs: [], leaf: "v11n eng\nby human:dylan\n" }),
+      }),
+      mockEnv,
+    );
+    assert(rlRes.status === 429 && rlRes.headers.get("retry-after") !== null, "rate-limited POST must return 429 with Retry-After");
+    blockPostRl = false;
+
+    const staticChRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/library/chapters/ROM.8.leaf", { headers: { "Accept-Encoding": "br" } }),
+      mockEnv,
+    );
+    assert(
+      staticChRes.status === 200 && staticChRes.headers.get("content-encoding") === "gzip",
+      "/library/chapters/ROM.8.leaf must gracefully fall back from .br to .gz",
     );
   }
 

@@ -186,6 +186,10 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 - **GitHub Repository & Release Tarballs:** [dpshde/interleaf-library](https://github.com/dpshde/interleaf-library) (49 open-licensed packs, 994 canonical UTF-8 \`.leaf\` files, 325,305 notes, 406,610 cross-references including complete 66-book TSK / OpenBible.info graph, 8,526 chains, plus a separate 41-pack Public Domain / CC0 tarball covering Spurgeon *Treasury of David*, Haydock 77-book Catholic Commentary, Barnes NT, 59 Early Church Fathers Citations, Classic Hymns, Catechism & CCC Index, Matthew Henry, Calvin, Wesley, Aquinas *Catena Aurea*, Luther, Geneva 1599, Keil & Delitzsch, Jamieson-Fausset-Brown, and historic creeds)
 - **Hugging Face Datasets (Parquet + raw \`.leaf\`):** [dpshade22/open-bible-commentaries](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) (\`load_dataset("dpshade22/open-bible-commentaries", "notes" | "xrefs" | "chains")\` with \`public_domain\` filter and \`leaf_path\`/\`leaf_line\` back-pointers)
 - **Live Edge Catalog (Brotli-11 / Gzip-9):** \`https://interleaf.bible/library/catalog.json\`
+- **Public Library & Full Interleaf QL API (zero auth, edge-cached, rate-limited):**
+  - \`GET https://interleaf.bible/v1/library/catalog\` — list all 49 packs, categories, licenses, chapter index count, and query limits
+  - \`GET https://interleaf.bible/v1/library/passage/{ref}\` — merged notes, xrefs, and chains across all matching packs for any OSIS or human reference (e.g. \`/v1/library/passage/ROM.8.28?format=leaf|json&packs=john-calvin,tsk\`)
+  - \`GET / POST https://interleaf.bible/v1/library/query\` — evaluate full Part II Interleaf QL (\`notes\`, \`xrefs\`, \`chains\`, \`artifacts\`, \`where\`, \`group by\`, \`order by\`, \`limit\`, \`ref in\`, \`links in\`, \`NT -> OT\`, \`by =\`, \`contains\`) across any chapter scope (all 49 packs via 1,338 pre-merged R2 chapter shards at \`/library/chapters/{BOOK}.{CH}.leaf\`) or explicit \`packs\` subset, plus optional inline \`.leaf\` in \`POST\` body (\`<= 64 KB\`)
 
 ## Trust & Project Pages
 

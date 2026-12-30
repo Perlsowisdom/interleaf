@@ -16,6 +16,7 @@ import {
   withRequestCors,
 } from "./auth/clients";
 import type { AuthEnv } from "./auth/types";
+import { executePublicLibraryQuery, type LibraryApiEnv } from "./library-api";
 import { parseDocumentWasm, validateProposalWasm } from "./wasm";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
@@ -112,6 +113,41 @@ const MCP_TOOLS = [
       required: ["query"],
       properties: {
         query: { type: "string", minLength: 1, description: "Part II .leaf query expression." },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "library_query",
+    description:
+      "Run a full Interleaf Query Language (QL) query across the 49-pack Open .leaf Library (Calvin, Matthew Henry, Aquinas Catena Aurea, Spurgeon, Westminster, TSK, Church Fathers, etc.) plus optional inline `.leaf` snippet, evaluated through the canonical Rust WASM engine. Scope by passage/chapter (e.g. `notes where ref in ROM.8 and text contains \"adoption\" group by by`) or explicit `packs` (e.g. `[\"quotingpassages\"]`).",
+    inputSchema: {
+      type: "object",
+      required: ["query"],
+      properties: {
+        query: { type: "string", minLength: 1, description: "Interleaf QL expression." },
+        packs: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of pack IDs to query (omit for all packs within chapter scope).",
+        },
+        category: {
+          type: "string",
+          enum: ["commentaries", "church-fathers", "creeds", "study-notes", "xrefs"],
+          description: "Optional category filter.",
+        },
+        leaf: {
+          type: "string",
+          description: "Optional inline `.leaf` snippet (up to 64 KB) merged alongside library results.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 500,
+          default: 50,
+          description: "Maximum items returned (1–500).",
+        },
       },
       additionalProperties: false,
     },
@@ -328,7 +364,37 @@ async function handleToolCall(
   request: Request,
   origin: string,
   stub: { fetch(req: Request): Promise<Response> },
+  libraryEnv?: LibraryApiEnv,
 ): Promise<unknown> {
+  if (name === "library_query") {
+    const query = typeof args.query === "string" ? args.query : "";
+    const packs = Array.isArray(args.packs)
+      ? args.packs.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => p.trim().toLowerCase())
+      : null;
+    const explicitEmptyPacks = Array.isArray(args.packs) && args.packs.length === 0;
+    const category = typeof args.category === "string" ? args.category : null;
+    const inlineLeaf = typeof args.leaf === "string" ? args.leaf : null;
+    const limit = typeof args.limit === "number" ? args.limit : 50;
+    const exec = await executePublicLibraryQuery(libraryEnv ?? {}, {
+      query,
+      packs,
+      explicitEmptyPacks,
+      category,
+      inlineLeaf,
+      limit,
+    });
+    if (exec.status !== 200 || !exec.result) {
+      return toolErr(exec.error ?? "Library query failed.");
+    }
+    const payload = {
+      ...exec.result,
+      query: exec.query,
+      ...(exec.result.groupBy ? { groups: exec.groups ?? [] } : {}),
+      meta: exec.meta,
+    };
+    return toolOk(JSON.stringify(payload, null, 2), payload as Record<string, unknown>);
+  }
+
   if (name === "leaf_validate") {
     const source = typeof args.source === "string" ? args.source : "";
     if (!source.trim()) return toolErr("`source` cannot be empty.");
@@ -549,6 +615,7 @@ async function handleSingleRpc(
   request: Request,
   origin: string,
   stub: { fetch(req: Request): Promise<Response> },
+  libraryEnv?: LibraryApiEnv,
 ): Promise<JsonRpcResponse | null> {
   const id = msg.id ?? null;
   const method = msg.method ?? "";
@@ -593,7 +660,7 @@ async function handleSingleRpc(
       params.arguments && typeof params.arguments === "object"
         ? (params.arguments as Record<string, unknown>)
         : {};
-    const result = await handleToolCall(name, toolArgs, request, origin, stub);
+    const result = await handleToolCall(name, toolArgs, request, origin, stub, libraryEnv);
     return { jsonrpc: "2.0", id, result };
   }
 
@@ -718,6 +785,7 @@ export async function handleMcpRequest(
   request: Request,
   url: URL,
   authEnv: AuthEnv | null,
+  libraryEnv?: LibraryApiEnv,
 ): Promise<Response> {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeadersFor(request) });
@@ -796,7 +864,7 @@ export async function handleMcpRequest(
     const replies: JsonRpcResponse[] = [];
     for (const item of body) {
       if (item && typeof item === "object") {
-        const r = await handleSingleRpc(item as JsonRpcRequest, request, url.origin, stub);
+        const r = await handleSingleRpc(item as JsonRpcRequest, request, url.origin, stub, libraryEnv);
         if (r) replies.push(r);
       }
     }
@@ -821,7 +889,7 @@ export async function handleMcpRequest(
     );
   }
 
-  const reply = await handleSingleRpc(body as JsonRpcRequest, request, url.origin, stub);
+  const reply = await handleSingleRpc(body as JsonRpcRequest, request, url.origin, stub, libraryEnv);
   if (!reply) {
     return mcpResponse(request, null, 202, { "mcp-protocol-version": MCP_PROTOCOL_VERSION });
   }

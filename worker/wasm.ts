@@ -22,6 +22,9 @@ interface WorkerWasmExports {
   wasm_serialize_document(ptr: number, len: number): number;
   wasm_merge_leaf_for_sync(ptr: number, len: number): number;
   wasm_evaluate_query(ptr: number, len: number): number;
+  wasm_parse_query_parts(ptr: number, len: number): number;
+  wasm_lift_query(ptr: number, len: number): number;
+  wasm_parse_ref(ptr: number, len: number): number;
   wasm_export_markdown(ptr: number, len: number): number;
   wasm_import_to_leaf(ptr: number, len: number): number;
   wasm_human_ref_label(ptr: number, len: number): number;
@@ -40,6 +43,9 @@ type WorkerWasmFn =
   | "wasm_serialize_document"
   | "wasm_merge_leaf_for_sync"
   | "wasm_evaluate_query"
+  | "wasm_parse_query_parts"
+  | "wasm_lift_query"
+  | "wasm_parse_ref"
   | "wasm_export_markdown"
   | "wasm_import_to_leaf"
   | "wasm_human_ref_label"
@@ -270,8 +276,95 @@ export function mergeLeafForSyncWasm(
   ) as WorkerMergeResult;
 }
 
-export function evaluateQueryWasm(source: string, query: string): unknown {
-  return JSON.parse(callWorkerWasm("wasm_evaluate_query", JSON.stringify({ source, query })));
+export interface WorkerQueryOrderBy {
+  readonly field: string;
+  readonly direction: "asc" | "desc";
+}
+
+export interface WorkerQueryResultItem {
+  readonly kind: string;
+  readonly id: string;
+  readonly ref: string;
+  readonly toRef?: string | null;
+  readonly title: string;
+  readonly snippet: string;
+  readonly style?: string | null;
+  readonly rel?: string | null;
+  readonly blame?: WorkerBlame | null;
+  readonly date?: string | null;
+  readonly groupKey: string;
+  readonly sourceLine?: number | null;
+  readonly sourceFile?: string | null;
+  readonly strongs?: readonly string[];
+}
+
+export interface WorkerQueryResult {
+  readonly ok: boolean;
+  readonly error?: string | null;
+  readonly hint?: string | null;
+  readonly hintQuery?: string | null;
+  readonly target: string;
+  readonly groupBy: string | null;
+  readonly orderBy: WorkerQueryOrderBy | null;
+  readonly limit: number | null;
+  readonly total: number;
+  readonly totalBeforeLimit: number;
+  readonly count: number;
+  readonly items: readonly WorkerQueryResultItem[];
+}
+
+export interface WorkerQueryParts {
+  readonly ok: boolean;
+  readonly isStructured: boolean;
+  readonly target: string;
+  readonly whereExpr: string;
+  readonly clauses: readonly string[];
+  readonly groupBy: string | null;
+  readonly orderBy: WorkerQueryOrderBy | null;
+  readonly limit: number | null;
+}
+
+export interface WorkerParsedRef {
+  readonly book: string;
+  readonly startChapter?: number | null;
+  readonly startVerse?: number | null;
+  readonly endChapter?: number | null;
+  readonly endVerse?: number | null;
+  readonly canonical: string;
+}
+
+export function evaluateQueryWasm(source: string, query: string): WorkerQueryResult {
+  return JSON.parse(
+    callWorkerWasm("wasm_evaluate_query", JSON.stringify({ source, query })),
+  ) as WorkerQueryResult;
+}
+
+export function evaluateQueryFilesWasm(
+  files: readonly { readonly name: string; readonly source: string }[],
+  query: string,
+): WorkerQueryResult {
+  return JSON.parse(
+    callWorkerWasm("wasm_evaluate_query", JSON.stringify({ files, query })),
+  ) as WorkerQueryResult;
+}
+
+export function parseQueryPartsWasm(rawQuery: string): WorkerQueryParts {
+  return JSON.parse(callWorkerWasm("wasm_parse_query_parts", rawQuery)) as WorkerQueryParts;
+}
+
+export function liftQueryWasm(rawQuery: string): string {
+  return callWorkerWasm("wasm_lift_query", rawQuery);
+}
+
+export function parseRefWasm(raw: string): WorkerParsedRef | null {
+  const s = raw.trim();
+  if (!s) return null;
+  try {
+    const parsed = JSON.parse(callWorkerWasm("wasm_parse_ref", s));
+    return parsed && typeof parsed === "object" ? (parsed as WorkerParsedRef) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function exportMarkdownWasm(source: string, wikilinks = false): string {

@@ -161,6 +161,11 @@ description = "Compile canonical dpshde/interleaf-library (Brotli-11 text + Gzip
 depends = ["wasm"]
 run = "bun run scripts/publish-library-r2.ts"
 
+[tasks."pipe:publish-chapters"]
+description = "Build, WASM-validate (0 errors), compress (Gzip-9 + Brotli-11), and incrementally upload per-chapter merged .leaf shards (chapters/<BOOK>.<CH>.leaf.{gz,br} + index.json) to Cloudflare R2 for /v1/library/* QL"
+depends = ["wasm"]
+run = "bun run scripts/publish-library-chapters.ts"
+
 [tasks."pipe:sync-mirrors"]
 description = "Sync canonical GitHub Open .leaf Library (dpshde/interleaf-library) downstream to Cloudflare R2, GitHub Releases, and Hugging Face (dpshade22/open-bible-commentaries) with 3-way parity verification (supports --check, --dry-run, --r2-only, --hf-only, --tag=vYYYY.MM.N, --source-dir=<path>)"
 depends = ["wasm"]
