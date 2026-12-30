@@ -18,10 +18,11 @@ Keyless, edge-cached HTTP and MCP access to the 49-pack [Open `.leaf` Library](h
 | `GET /v1/library/passage/{ref}` | Merged notes, xrefs & chains for any OSIS or human ref (`?packs=`, `?format=json\|leaf`) | `24h` edge · `60/min` |
 | `GET /v1/library/query` | Full Interleaf QL over BSB+Strong's, chapter shards, global chains/xrefs, or packs | `1h` edge · `60/min` |
 | `POST /v1/library/query` | Full QL merging library packs with caller inline `.leaf` (`leaf <= 64 KB`, `packs: []` for inline-only) | uncached · `20/min` |
-| `GET /v1/library/lexicon/{code}` | Greek (`G1`–`G5624`) or Hebrew (`H1`–`H8674`) Strong's entry, occurrences & sample refs (or `?q=&lang=`) | `24h` edge · `60/min` |
-| `GET /v1/library/interlinear/{ref}` | CC0 BSB + KJV text with word-level aligned Greek/Hebrew Strong's tokens (up to 176 verses) | `24h` edge · `60/min` |
-| `POST /mcp/public` | Zero-auth read-only Streamable HTTP MCP (`library_*`, `lexicon_lookup`, `interlinear_passage`, `leaf_validate`) | uncached · `20/min` |
-| `GET /library/chapters/{BOOK}.{CH}.leaf` | Direct static R2 download of any pre-merged chapter shard (1,338 chapters) | `24h` edge · static |
+| `GET /v1/library/lexicon` | Search all 13,282 Greek & Hebrew Strong's entries (`?q=`, `?lang=greek\|hebrew`, `?limit=1..100`) | `24h` edge · `60/min` |
+| `GET /v1/library/lexicon/{code}` | Look up one Greek (`G1`–`G5624`) or Hebrew (`H1`–`H8674`) Strong's entry, occurrences & sample refs | `24h` edge · `60/min` |
+| `GET /v1/library/interlinear/{ref}` | CC0 BSB + KJV text with word-level aligned Greek/Hebrew Strong's tokens (up to 176 verses; also `?ref=`) | `24h` edge · `60/min` |
+| `POST /mcp/public` | Zero-auth read-only Streamable HTTP MCP (`library_catalog`, `library_passage`, `library_query`, `lexicon_lookup`, `interlinear_passage`, `leaf_validate`) | uncached · `20/min` |
+| `GET /library/chapters/{BOOK}.{CH}.leaf` | Direct static R2 download of any pre-merged chapter shard (1,338 chapters, served gzip/br-compressed) | `24h` edge · static |
 
 `/v1/library/lexicon` and `/v1/library/interlinear` are also mirrored at `https://route.bible/api/v1/lexicon` and `https://route.bible/api/v1/interlinear`.
 
@@ -91,7 +92,13 @@ const [text, interlinear, study] = await Promise.all([
 ]);
 ```
 
+## Browser CORS & Response Envelopes
+
+- **CORS:** Every `/v1/library/*` endpoint returns `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: GET, POST, HEAD, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, Accept, X-Interleaf-Source`, and `Access-Control-Max-Age: 86400` so browser apps can call the API directly with zero proxy.
+- **Success formats:** Query and passage routes return JSON (`{ ok: true, target, total, totalBeforeLimit, count, items, query, groups?, meta }`) by default, or canonical lossless `.leaf` (`Content-Type: text/plain; charset=utf-8`, `Vary: Accept`) when `?format=leaf` or `Accept: text/plain` is sent.
+- **Error envelope:** All `400`, `404`, `413`, `422`, `429`, and `503` responses return JSON `{ ok: false, error, hint?, limits?, parquetUrl?, retryAfter? }` (with `Retry-After` and `X-RateLimit-Limit` headers on `429`). Full JSON schemas are published in [`/openapi.json`](/openapi.json).
+
 ## Guardrails & Bulk Access
 
-- **Bounds:** `512`-char query · `64 KB` inline `.leaf` (`96 KB` POST body) · up to `12` chapters or `12` pack files (`8 MB` raw) per query · `500` artifacts max per response.
-- **Unbounded 260 MB full-Bible analytics:** Queries without a chapter scope, `verses`/`chapters`/`chains`/typed `xrefs` target, `by = source:*` actor, or explicit `packs` return `422` cleanly. For full-corpus SQL/RAG scans, pull the Parquet mirror at [`dpshade22/open-bible-commentaries`](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) or static tarballs from [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library).
+- **Bounds:** `512`-char query · `64 KB` inline `.leaf` (`96 KB` POST body) · up to `24` pack IDs in chapter-scoped queries · up to `12` chapters or `12` pack files (`8 MB` raw) per query · `500` artifacts max per response · `60/min` GET / `20/min` POST per IP.
+- **Bulk & full-Bible access:** For repeated or whole-chapter ingestion, fetch static R2 shards directly (`GET /library/chapters/{BOOK}.{CH}.leaf`, zero Worker QL compute). Queries without a chapter scope, `verses`/`chapters`/`chains`/typed `xrefs` target, `by = source:*` actor, or explicit `packs` return `422` cleanly; for unbounded 260 MB full-corpus analytics, pull the Parquet mirror at [`dpshade22/open-bible-commentaries`](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) or static tarballs from [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library).

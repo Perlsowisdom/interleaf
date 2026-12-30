@@ -69,7 +69,7 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-const MCP_TOOLS = [
+export const MCP_TOOLS = [
   {
     name: "leaf_summary",
     description:

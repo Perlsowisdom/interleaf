@@ -27,6 +27,7 @@ const OBSIDIAN_MANIFEST_PATH = path.join(ROOT, "editors/obsidian/manifest.json")
 const OBSIDIAN_VERSIONS_PATH = path.join(ROOT, "editors/obsidian/versions.json");
 const OBSIDIAN_PKG_PATH = path.join(ROOT, "editors/obsidian/package.json");
 const MCP_SERVER_JSON_PATH = path.join(ROOT, "server.json");
+const LIBRARY_CONTRACT_PATH = path.join(ROOT, "scripts/library-contract.mjs");
 const SEARCH_PACK_BR_PATH = path.join(ROOT, "src/data/search-pack.json.br");
 const CLI_SEARCH_PACK_GZ_PATH = path.join(ROOT, "cli/internal/bible/search-pack.json.gz");
 const IOS_PBXPROJ_PATH = path.join(ROOT, "ios/Interleaf.xcodeproj/project.pbxproj");
@@ -103,6 +104,22 @@ function replaceImportCoreDepVersion(toml, version) {
   );
   if (next === toml && readImportCoreDepVersion(toml) !== version) {
     throw new Error("Could not update interleaf-core version pin in crates/interleaf-import/Cargo.toml");
+  }
+  return next;
+}
+
+function readLibraryContractVersion(src) {
+  const m = /^export\s+const\s+API_VERSION\s*=\s*"([^"]+)";/m.exec(src);
+  return m ? m[1] : null;
+}
+
+function replaceLibraryContractVersion(src, version) {
+  const next = src.replace(
+    /^(export\s+const\s+API_VERSION\s*=\s*")([^"]+)(";)/m,
+    `$1${version}$3`,
+  );
+  if (next === src && readLibraryContractVersion(src) !== version) {
+    throw new Error("Could not update API_VERSION in scripts/library-contract.mjs");
   }
   return next;
 }
@@ -320,6 +337,11 @@ if (rawNextVersion !== null) {
     fs.writeFileSync(ANDROID_POM_PATH, replaceAndroidPomVersion(pomXml, nextVersion));
   }
 
+  if (fs.existsSync(LIBRARY_CONTRACT_PATH)) {
+    const contractSrc = fs.readFileSync(LIBRARY_CONTRACT_PATH, "utf8");
+    fs.writeFileSync(LIBRARY_CONTRACT_PATH, replaceLibraryContractVersion(contractSrc, nextVersion));
+  }
+
   if (fs.existsSync(SWIFT_PACKAGE_PATH)) {
     const swiftSrc = fs.readFileSync(SWIFT_PACKAGE_PATH, "utf8");
     fs.writeFileSync(SWIFT_PACKAGE_PATH, replaceSwiftPackageVersion(swiftSrc, nextVersion));
@@ -420,6 +442,9 @@ const versions = {
     : {}),
   ...(fs.existsSync(MCP_SERVER_JSON_PATH)
     ? { "server.json": JSON.parse(fs.readFileSync(MCP_SERVER_JSON_PATH, "utf8")).version }
+    : {}),
+  ...(fs.existsSync(LIBRARY_CONTRACT_PATH)
+    ? { "scripts/library-contract.mjs (API_VERSION)": readLibraryContractVersion(fs.readFileSync(LIBRARY_CONTRACT_PATH, "utf8")) }
     : {}),
   ...(fs.existsSync(IOS_PBXPROJ_PATH)
     ? { "ios/Interleaf.xcodeproj (MARKETING_VERSION)": readIosMarketingVersion(fs.readFileSync(IOS_PBXPROJ_PATH, "utf8")) }

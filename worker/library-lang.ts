@@ -9,6 +9,7 @@
  * Delegates all Scripture ref parsing & expansion strictly to single-source Rust WASM (`parseRefWasm`, `expandRefWasm`).
  */
 
+import { LIBRARY_API_LIMITS } from "../scripts/library-contract.mjs";
 import { expandRefWasm, parseRefWasm } from "./wasm";
 import type { LibraryR2BucketLike } from "./library-api";
 
@@ -207,7 +208,10 @@ export async function executeLexiconLookup(
   // 2. Search across all 13,282 entries (`?q=grace&lang=greek|hebrew&limit=25`)
   const qRaw = (params.q ?? "").trim().slice(0, 120);
   const lang = (params.lang ?? "").trim().toLowerCase();
-  const limit = Math.min(100, Math.max(1, Math.trunc(params.limit ?? 25)));
+  const limit = Math.min(
+    LIBRARY_API_LIMITS.maxLexiconLimit,
+    Math.max(1, Math.trunc(params.limit ?? LIBRARY_API_LIMITS.defaultLexiconLimit)),
+  );
 
   if (!qRaw) {
     const top = lex.entries
@@ -305,12 +309,12 @@ export async function executeInterlinearPassage(
   if (expanded.length === 0) {
     return { status: 404, body: { ok: false, error: `No verses found for '${parsed.canonical}'.` } };
   }
-  if (expanded.length > 176) {
+  if (expanded.length > LIBRARY_API_LIMITS.maxInterlinearVerses) {
     return {
       status: 422,
       body: {
         ok: false,
-        error: `Interlinear lookup is capped at 176 verses (1 chapter) per request; '${parsed.canonical}' expands to ${expanded.length} verses.`,
+        error: `Interlinear lookup is capped at ${LIBRARY_API_LIMITS.maxInterlinearVerses} verses (1 chapter) per request; '${parsed.canonical}' expands to ${expanded.length} verses.`,
         hint: `Request a single chapter or verse range, e.g. '${parsed.book}.1' or '${parsed.book}.1.1-10'.`,
       },
     };

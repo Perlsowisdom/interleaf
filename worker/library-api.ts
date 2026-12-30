@@ -30,6 +30,11 @@ import {
   type WorkerQueryResultItem,
 } from "./wasm";
 import {
+  LIBRARY_API_LIMITS,
+  LIBRARY_CORS,
+  LIBRARY_PASSAGE_TARGETS,
+} from "../scripts/library-contract.mjs";
+import {
   executeInterlinearPassage,
   executeLexiconLookup,
   resetLibraryLangCachesForTest,
@@ -125,22 +130,11 @@ interface ChaptersIndex {
   readonly chapters: Record<string, ChapterIndexMeta>;
 }
 
-export const LIBRARY_API_LIMITS = {
-  maxQueryLength: 512,
-  maxInlineLeafBytes: 65_536,
-  maxPostBodyBytes: 98_304,
-  maxChaptersPerQuery: 12,
-  maxPackFilesPerQuery: 12,
-  maxRawBytesEvaluated: 8 * 1024 * 1024,
-  maxLimit: 500,
-  defaultLimit: 100,
-  getRateLimitPerMinute: 60,
-  postRateLimitPerMinute: 20,
-} as const;
+export { LIBRARY_API_LIMITS };
 
 const HF_DATASET_URL = "https://huggingface.co/datasets/dpshade22/open-bible-commentaries";
 const PACK_MARKER_RE = /^# === pack:([a-z0-9_-]+) ===$/;
-const VALID_PASSAGE_TARGETS = new Set(["artifacts", "notes", "xrefs", "chains", "marks", "reads"]);
+const VALID_PASSAGE_TARGETS = new Set<string>(LIBRARY_PASSAGE_TARGETS);
 
 // Isolate-scoped metadata cache (5 min TTL) to avoid re-reading catalog.json on every request
 let cachedCatalog: { data: LibraryCatalog; expiresAt: number } | null = null;
@@ -189,10 +183,10 @@ function queryNeedsScriptureCorpus(target: string, query: string): boolean {
 
 function corsHeaders(extra: Record<string, string> = {}): Headers {
   const h = new Headers({
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Accept, X-Interleaf-Source",
-    "Access-Control-Max-Age": "86400",
+    "Access-Control-Allow-Origin": LIBRARY_CORS.allowOrigin,
+    "Access-Control-Allow-Methods": LIBRARY_CORS.allowMethods,
+    "Access-Control-Allow-Headers": LIBRARY_CORS.allowHeaders,
+    "Access-Control-Max-Age": LIBRARY_CORS.maxAge,
     "X-Content-Type-Options": "nosniff",
     "X-Robots-Tag": "noindex",
     ...extra,
@@ -812,10 +806,10 @@ export async function executePublicLibraryQuery(
   }
 
   const requestedPacks = params.packs ? [...new Set(params.packs)] : null;
-  if (requestedPacks && requestedPacks.length > 24) {
+  if (requestedPacks && requestedPacks.length > LIBRARY_API_LIMITS.maxPackIdsPerQuery) {
     return {
       status: 400,
-      error: "Too many packs requested (max 24).",
+      error: `Too many packs requested (max ${LIBRARY_API_LIMITS.maxPackIdsPerQuery}).`,
       limits: LIBRARY_API_LIMITS,
     };
   }

@@ -3,6 +3,15 @@ import fs from "fs";
 import path from "path";
 import zlib from "zlib";
 import { loadInterleaf } from "../packages/interleaf/index.js";
+import {
+  API_VERSION,
+  LIBRARY_API_LIMITS,
+  LIBRARY_CATEGORIES,
+  LIBRARY_CORS,
+  LIBRARY_PASSAGE_TARGETS,
+  PRIVATE_MCP_TOOL_NAMES,
+  PUBLIC_MCP_TOOL_NAMES,
+} from "./library-contract.mjs";
 
 const CF_ASSETS = path.join(process.cwd(), ".cloudflare/output/v1/workers/default/assets");
 const DIST = fs.existsSync(CF_ASSETS) ? CF_ASSETS : path.join(process.cwd(), "dist");
@@ -142,15 +151,134 @@ for (const m of sitemap.matchAll(/<loc>(https:\/\/[^<]+)<\/loc>/g)) {
 
 const openApi = JSON.parse(readDist("openapi.json"));
 assert(openApi.openapi === "3.1.0", "openapi.json must declare OpenAPI 3.1.0");
+assert(
+  API_VERSION === rootPkg.version && openApi.info?.version === rootPkg.version,
+  `OpenAPI version drift: API_VERSION=${API_VERSION}, openApi.info.version=${openApi.info?.version}, package.json=${rootPkg.version}`,
+);
 for (const expectedPath of [
   "/v1/leaf",
+  "/v1/library/catalog",
+  "/v1/library/passage/{ref}",
+  "/v1/library/query",
+  "/v1/library/lexicon",
+  "/v1/library/lexicon/{code}",
+  "/v1/library/interlinear",
+  "/v1/library/interlinear/{ref}",
   "/mcp",
+  "/mcp/public",
   "/api/me/grants",
   "/.well-known/oauth-authorization-server",
   "/.well-known/oauth-protected-resource",
   "/oauth/register",
 ]) {
   assert(Boolean(openApi.paths?.[expectedPath]), `openapi.json missing path ${expectedPath}`);
+}
+
+// 2a. Zero-drift contract lockstep: OpenAPI <-> library-contract.mjs <-> docs (library-api.md & agents.md)
+{
+  const privMcpDesc = openApi.paths["/mcp"]?.post?.description ?? "";
+  for (const tool of PRIVATE_MCP_TOOL_NAMES) {
+    assert(privMcpDesc.includes(`\`${tool}\``), `openapi.json /mcp description missing tool '${tool}'`);
+  }
+  const pubMcpDesc = openApi.paths["/mcp/public"]?.post?.description ?? "";
+  for (const tool of PUBLIC_MCP_TOOL_NAMES) {
+    assert(pubMcpDesc.includes(`\`${tool}\``), `openapi.json /mcp/public description missing tool '${tool}'`);
+  }
+
+  const postProps = openApi.paths["/v1/library/query"]?.post?.requestBody?.content?.["application/json"]?.schema?.properties ?? {};
+  assert(postProps.query?.maxLength === LIBRARY_API_LIMITS.maxQueryLength, "OpenAPI query.maxLength != LIBRARY_API_LIMITS");
+  assert(postProps.packs?.maxItems === LIBRARY_API_LIMITS.maxPackIdsPerQuery, "OpenAPI packs.maxItems != LIBRARY_API_LIMITS.maxPackIdsPerQuery");
+  assert(postProps.leaf?.maxLength === LIBRARY_API_LIMITS.maxInlineLeafBytes, "OpenAPI leaf.maxLength != LIBRARY_API_LIMITS.maxInlineLeafBytes");
+  assert(postProps.limit?.maximum === LIBRARY_API_LIMITS.maxLimit, "OpenAPI limit.maximum != LIBRARY_API_LIMITS.maxLimit");
+  assert(
+    JSON.stringify(postProps.category?.enum) === JSON.stringify(LIBRARY_CATEGORIES),
+    "OpenAPI category enum != LIBRARY_CATEGORIES",
+  );
+  const passTargetParam = (openApi.paths["/v1/library/passage/{ref}"]?.get?.parameters ?? []).find((p) => p.name === "target");
+  assert(
+    JSON.stringify(passTargetParam?.schema?.enum) === JSON.stringify(LIBRARY_PASSAGE_TARGETS),
+    "OpenAPI passage target enum != LIBRARY_PASSAGE_TARGETS",
+  );
+
+  for (const libPath of [
+    "/v1/library/catalog",
+    "/v1/library/passage/{ref}",
+    "/v1/library/query",
+    "/v1/library/lexicon",
+    "/v1/library/lexicon/{code}",
+    "/v1/library/interlinear",
+    "/v1/library/interlinear/{ref}",
+  ]) {
+    for (const [method, op] of Object.entries(openApi.paths[libPath])) {
+      const ok200 = op.responses?.["200"];
+      assert(
+        Boolean(ok200?.content?.["application/json"]?.schema),
+        `openapi.json ${method.toUpperCase()} ${libPath} missing 200 JSON schema`,
+      );
+      assert(
+        Boolean(ok200?.headers?.["Access-Control-Allow-Origin"]),
+        `openapi.json ${method.toUpperCase()} ${libPath} missing Access-Control-Allow-Origin header`,
+      );
+      if (libPath === "/v1/library/passage/{ref}" || libPath === "/v1/library/query") {
+        assert(
+          Boolean(ok200?.content?.["text/plain"]?.schema),
+          `openapi.json ${method.toUpperCase()} ${libPath} missing 200 text/plain (.leaf) schema`,
+        );
+      }
+      for (const [code, resp] of Object.entries(op.responses ?? {})) {
+        if (Number(code) >= 400) {
+          assert(
+            resp?.content?.["application/json"]?.schema?.$ref === "#/components/schemas/LibraryErrorResponse",
+            `openapi.json ${method.toUpperCase()} ${libPath} ${code} must reference LibraryErrorResponse`,
+          );
+          if (code === "429") {
+            assert(
+              Boolean(resp?.headers?.["Retry-After"]) && Boolean(resp?.headers?.["X-RateLimit-Limit"]),
+              `openapi.json ${method.toUpperCase()} ${libPath} 429 must declare Retry-After and X-RateLimit-Limit headers`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  const libApiDoc = fs.readFileSync(path.join(process.cwd(), "docs/automate/library-api.md"), "utf8");
+  for (const requiredText of [
+    "GET /v1/library/catalog",
+    "GET /v1/library/passage/{ref}",
+    "GET /v1/library/query",
+    "POST /v1/library/query",
+    "GET /v1/library/lexicon`",
+    "GET /v1/library/lexicon/{code}",
+    "GET /v1/library/interlinear/{ref}",
+    "POST /mcp/public",
+    "GET /library/chapters/{BOOK}.{CH}.leaf",
+    `Access-Control-Allow-Origin: ${LIBRARY_CORS.allowOrigin}`,
+    LIBRARY_CORS.allowHeaders,
+    `${LIBRARY_API_LIMITS.maxQueryLength}`,
+    `${Math.round(LIBRARY_API_LIMITS.maxInlineLeafBytes / 1024)} KB`,
+    `${Math.round(LIBRARY_API_LIMITS.maxPostBodyBytes / 1024)} KB`,
+    `${LIBRARY_API_LIMITS.maxPackIdsPerQuery}`,
+    `${LIBRARY_API_LIMITS.maxPackFilesPerQuery}`,
+    `${LIBRARY_API_LIMITS.maxChaptersPerQuery}`,
+    `${Math.round(LIBRARY_API_LIMITS.maxRawBytesEvaluated / (1024 * 1024))} MB`,
+    `${LIBRARY_API_LIMITS.maxLimit}`,
+    `${LIBRARY_API_LIMITS.getRateLimitPerMinute}/min`,
+    `${LIBRARY_API_LIMITS.postRateLimitPerMinute}/min`,
+    "ok: false",
+    ...PUBLIC_MCP_TOOL_NAMES,
+  ]) {
+    assert(libApiDoc.includes(requiredText), `docs/automate/library-api.md drifted — missing '${requiredText}'`);
+  }
+
+  const agentsDoc = fs.readFileSync(path.join(process.cwd(), "docs/automate/agents.md"), "utf8");
+  for (const tool of PRIVATE_MCP_TOOL_NAMES) {
+    assert(agentsDoc.includes(`\`${tool}\``), `docs/automate/agents.md drifted — missing private MCP tool '${tool}'`);
+  }
+  assert(
+    agentsDoc.includes(`${PRIVATE_MCP_TOOL_NAMES.length} tools`),
+    `docs/automate/agents.md drifted — expected '${PRIVATE_MCP_TOOL_NAMES.length} tools'`,
+  );
 }
 
 const indexMd = readDist("index.md");
@@ -257,6 +385,7 @@ for (const slug of [
   "workflows/self-hosting",
   "automate/cli",
   "automate/agents",
+  "automate/library-api",
   "automate/embed",
   "automate/build-a-client",
   "automate/live-sync",

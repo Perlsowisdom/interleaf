@@ -9,17 +9,57 @@
  *   - `scripts/sync-agentic.mjs` (emits static `public/openapi.json` for build & discovery checks)
  */
 
+import {
+  API_VERSION,
+  LIBRARY_API_LIMITS,
+  LIBRARY_CATEGORIES,
+  LIBRARY_CORS,
+  LIBRARY_PASSAGE_TARGETS,
+  PRIVATE_MCP_TOOL_NAMES,
+  PUBLIC_MCP_TOOL_NAMES,
+} from "./library-contract.mjs";
+
+const LIB_JSON_ERROR = (description) => ({
+  description,
+  headers: {
+    "Access-Control-Allow-Origin": { $ref: "#/components/headers/CorsAllowOrigin" },
+  },
+  content: {
+    "application/json": { schema: { $ref: "#/components/schemas/LibraryErrorResponse" } },
+  },
+});
+
+const LIB_RATE_LIMITED = (description) => ({
+  description,
+  headers: {
+    "Access-Control-Allow-Origin": { $ref: "#/components/headers/CorsAllowOrigin" },
+    "Retry-After": { $ref: "#/components/headers/RetryAfter" },
+    "X-RateLimit-Limit": { $ref: "#/components/headers/RateLimitLimit" },
+  },
+  content: {
+    "application/json": { schema: { $ref: "#/components/schemas/LibraryErrorResponse" } },
+  },
+});
+
+const LIB_CORS_OK_HEADERS = {
+  "Access-Control-Allow-Origin": { $ref: "#/components/headers/CorsAllowOrigin" },
+  "X-RateLimit-Limit": { $ref: "#/components/headers/RateLimitLimit" },
+};
+
 export function buildOpenApiSpec(origin = "https://account.route.bible") {
   const cleanOrigin = String(origin).replace(/\/$/, "");
+  const privateToolsList = PRIVATE_MCP_TOOL_NAMES.map((t) => `\`${t}\``).join(", ");
+  const publicToolsList = PUBLIC_MCP_TOOL_NAMES.map((t) => `\`${t}\``).join(", ");
   return {
     openapi: "3.1.0",
     jsonSchemaDialect: "https://spec.openapis.org/oas/3.1/dialect/base",
     info: {
       title: "Interleaf Public API",
-      version: "0.1.0",
-      summary: "Minimal single-resource HTTP, WebSocket, and MCP API for a user's personal .leaf Bible study file.",
+      version: API_VERSION,
+      summary:
+        "HTTP, WebSocket, and MCP API for the public Open .leaf Library & Interleaf QL (`/v1/library/*`, `/mcp/public`) and personal `.leaf` study files (`/v1/leaf`, `/mcp`).",
       description:
-        "Interleaf exposes one canonical resource (`/v1/leaf`) with content negotiation (`text/plain`, `application/json`, `text/markdown`), conditional `ETag`/`If-None-Match` (`304`), additive union merges (`PATCH`), optimistic 3-way merges (`PUT` + `If-Match`), Part II queries (`?q=`), read-only Hibernatable WebSocket pokes (`interleaf-poke-v1`), strict human/AI blame enforcement (`leaf:propose`), and a Streamable HTTP MCP endpoint (`/mcp`).",
+        `Interleaf exposes two complementary API surfaces backed by the same single-source Rust WASM engine: (1) Public, keyless, browser-CORS-enabled (\`Access-Control-Allow-Origin: ${LIBRARY_CORS.allowOrigin}\`, \`Access-Control-Allow-Headers: ${LIBRARY_CORS.allowHeaders}\`) Open .leaf Library & Interleaf QL endpoints (\`/v1/library/*\`, \`/mcp/public\`) serving 49 open-licensed study packs, 31,086 BSB/KJV+Strong's verses, and 13,282 Greek/Hebrew lexicon entries; and (2) Authenticated single-resource personal study sync (\`/v1/leaf\`, \`/mcp\`) with content negotiation (\`text/plain\`, \`application/json\`, \`text/markdown\`), \`ETag\`/\`If-None-Match\` (\`304\`), union merges (\`PATCH\`), optimistic 3-way merges (\`PUT\` + \`If-Match\`), Hibernatable WebSocket pokes (\`interleaf-poke-v1\`), and strict human/AI provenance (\`leaf:propose\`).`,
       license: {
         name: "MIT",
         url: "https://github.com/dpshde/interleaf/blob/main/LICENSE",
@@ -40,8 +80,11 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
     ],
     tags: [
       { name: "Leaf", description: "Canonical personal .leaf study file (`/v1/leaf`)" },
-      { name: "Library", description: "Public Open .leaf Library & Full Interleaf QL API (`/v1/library/*`, zero auth, edge-cached, rate-limited)" },
-      { name: "MCP", description: "Streamable HTTP Model Context Protocol server (`/mcp`)" },
+      {
+        name: "Library",
+        description: `Public Open .leaf Library & Full Interleaf QL API (\`/v1/library/*\`, zero auth, CORS \`${LIBRARY_CORS.allowOrigin}\`, edge-cached, rate-limited \`${LIBRARY_API_LIMITS.getRateLimitPerMinute}/min\` GET / \`${LIBRARY_API_LIMITS.postRateLimitPerMinute}/min\` POST)`,
+      },
+      { name: "MCP", description: "Streamable HTTP Model Context Protocol servers (`/mcp/public` zero-auth read-only and `/mcp` OAuth 2.1 personal vault)" },
       { name: "Auth", description: "OAuth 2.1 + PKCE, stateless DCR, and Personal Access Tokens" },
     ],
     security: [{ bearerAuth: [] }, { oauth2: ["leaf:read"] }],
@@ -52,14 +95,14 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           operationId: "getLibraryCatalog",
           summary: "List all 49 Open .leaf Library packs, categories, licenses, and QL guardrails",
           description:
-            "Public, zero-auth, edge-cached catalog of the Open .leaf Library hosted on R2. Includes pack IDs, categories, licenses, chapter shard count, and query bounds.",
+            `Public, zero-auth, CORS-enabled (\`Access-Control-Allow-Origin: ${LIBRARY_CORS.allowOrigin}\`), edge-cached (1h) catalog of the Open .leaf Library hosted on R2. Includes pack IDs, categories, licenses, chapter shard count, and query bounds.`,
           security: [],
           parameters: [
             {
               name: "category",
               in: "query",
               required: false,
-              schema: { type: "string", enum: ["commentaries", "church-fathers", "creeds", "study-notes", "xrefs"] },
+              schema: { type: "string", enum: [...LIBRARY_CATEGORIES] },
             },
             {
               name: "q",
@@ -70,8 +113,13 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
             },
           ],
           responses: {
-            "200": { description: "Library catalog JSON with packs, totals, endpoints, and limits." },
-            "429": { description: "Per-IP rate limit exceeded (`Retry-After` header set)." },
+            "200": {
+              description: "Library catalog JSON with packs, totals, endpoints, and limits.",
+              headers: { "Access-Control-Allow-Origin": { $ref: "#/components/headers/CorsAllowOrigin" } },
+              content: { "application/json": { schema: { $ref: "#/components/schemas/LibraryCatalogResponse" } } },
+            },
+            "429": LIB_RATE_LIMITED(`Per-IP GET rate limit exceeded (${LIBRARY_API_LIMITS.getRateLimitPerMinute}/min).`),
+            "503": LIB_JSON_ERROR("Library catalog or storage temporarily unavailable."),
           },
         },
       },
@@ -81,27 +129,40 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           operationId: "getLibraryPassage",
           summary: "Query merged notes, xrefs, and chains across the Open .leaf Library for any Scripture passage",
           description:
-            "Parses any OSIS (`ROM.8.28`, `PSA.23`) or human (`Romans 8:28-30`) reference via single-source Rust WASM, reads pre-merged R2 chapter shards (`chapters/{BOOK}.{CH}.leaf.gz`), and returns JSON or merged `.leaf` (`?format=leaf` or `Accept: text/plain`). Edge-cached for 24h.",
+            `Parses any OSIS (\`ROM.8.28\`, \`PSA.23\`) or human (\`Romans 8:28-30\`) reference via single-source Rust WASM, reads pre-merged R2 chapter shards (public static URL \`GET /library/chapters/{BOOK}.{CH}.leaf\`, served gzip/br-compressed), and returns JSON or lossless canonical \`.leaf\` (\`?format=leaf\` or \`Accept: text/plain\`). CORS \`${LIBRARY_CORS.allowOrigin}\`, edge-cached 24h.`,
           security: [],
           parameters: [
-            { name: "ref", in: "path", required: true, schema: { type: "string", example: "ROM.8.28" } },
+            { name: "ref", in: "path", required: true, schema: { type: "string", maxLength: 80, example: "ROM.8.28" } },
             {
               name: "target",
               in: "query",
               required: false,
-              schema: { type: "string", enum: ["artifacts", "notes", "xrefs", "chains", "marks", "reads"], default: "artifacts" },
+              schema: { type: "string", enum: [...LIBRARY_PASSAGE_TARGETS], default: "artifacts" },
             },
-            { name: "packs", in: "query", required: false, description: "Comma-separated pack IDs (omit for all packs).", schema: { type: "string", example: "john-calvin,tsk" } },
-            { name: "category", in: "query", required: false, schema: { type: "string", enum: ["commentaries", "church-fathers", "creeds", "study-notes", "xrefs"] } },
-            { name: "by", in: "query", required: false, description: "Actor filter (supports `*` wildcards, e.g. `source:john-calvin*`).", schema: { type: "string" } },
-            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 500, default: 100 } },
+            {
+              name: "packs",
+              in: "query",
+              required: false,
+              description: `Comma-separated pack IDs (up to ${LIBRARY_API_LIMITS.maxPackIdsPerQuery} in chapter scope; up to ${LIBRARY_API_LIMITS.maxPackFilesPerQuery} pack files in pack-scoped mode; omit for all packs).`,
+              schema: { type: "string", example: "john-calvin,tsk" },
+            },
+            { name: "category", in: "query", required: false, schema: { type: "string", enum: [...LIBRARY_CATEGORIES] } },
+            { name: "by", in: "query", required: false, description: "Actor filter (supports `*` wildcards, e.g. `source:john-calvin*`).", schema: { type: "string", maxLength: 64 } },
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: LIBRARY_API_LIMITS.maxLimit, default: LIBRARY_API_LIMITS.defaultLimit } },
             { name: "format", in: "query", required: false, schema: { type: "string", enum: ["json", "leaf"], default: "json" } },
           ],
           responses: {
-            "200": { description: "Merged passage results as JSON or plain-text `.leaf`." },
-            "400": { description: "Unrecognized Scripture reference or unknown pack ID." },
-            "422": { description: "Scope exceeds per-query budget (max 12 chapters / 8 MB raw)." },
-            "429": { description: "Per-IP rate limit exceeded." },
+            "200": {
+              description: "Merged passage results as JSON or plain-text `.leaf`.",
+              headers: LIB_CORS_OK_HEADERS,
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/LibraryQueryResponse" } },
+                "text/plain": { schema: { type: "string" } },
+              },
+            },
+            "400": LIB_JSON_ERROR("Unrecognized Scripture reference or unknown pack ID."),
+            "422": LIB_JSON_ERROR(`Scope exceeds per-query budget (max ${LIBRARY_API_LIMITS.maxChaptersPerQuery} chapters / ${Math.round(LIBRARY_API_LIMITS.maxRawBytesEvaluated / (1024 * 1024))} MB raw).`),
+            "429": LIB_RATE_LIMITED(`Per-IP GET rate limit exceeded (${LIBRARY_API_LIMITS.getRateLimitPerMinute}/min).`),
           },
         },
       },
@@ -111,16 +172,20 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           operationId: "searchLibraryLexicon",
           summary: "Search all 13,282 Greek & Hebrew Strong's lexicon entries",
           description:
-            "Public, zero-auth, edge-cached search over the OpenScriptures Strong's Greek (`G1`–`G5624`) and Hebrew (`H1`–`H8674`) lexicon enriched with BSB occurrence counts and sample verse references.",
+            `Public, zero-auth, CORS \`${LIBRARY_CORS.allowOrigin}\`, edge-cached (24h) search over the OpenScriptures Strong's Greek (\`G1\`–\`G5624\`) and Hebrew (\`H1\`–\`H8674\`) lexicon enriched with BSB occurrence counts and sample verse references.`,
           security: [],
           parameters: [
             { name: "q", in: "query", required: false, description: "Keyword, transliteration, lemma, or Strong's code (max 120 chars).", schema: { type: "string", maxLength: 120, example: "grace" } },
             { name: "lang", in: "query", required: false, schema: { type: "string", enum: ["greek", "hebrew"] } },
-            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 100, default: 25 } },
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: LIBRARY_API_LIMITS.maxLexiconLimit, default: LIBRARY_API_LIMITS.defaultLexiconLimit } },
           ],
           responses: {
-            "200": { description: "Matching Strong's lexicon entries with definitions, derivations, occurrence counts, and ready-to-paste `.leaf` rules." },
-            "429": { description: "Per-IP rate limit exceeded." },
+            "200": {
+              description: "Matching Strong's lexicon entries with definitions, derivations, occurrence counts, and ready-to-paste `.leaf` rules.",
+              headers: LIB_CORS_OK_HEADERS,
+              content: { "application/json": { schema: { $ref: "#/components/schemas/LibraryLexiconSearchResponse" } } },
+            },
+            "429": LIB_RATE_LIMITED(`Per-IP GET rate limit exceeded (${LIBRARY_API_LIMITS.getRateLimitPerMinute}/min).`),
           },
         },
       },
@@ -132,9 +197,35 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           security: [],
           parameters: [{ name: "code", in: "path", required: true, schema: { type: "string", example: "G5485" } }],
           responses: {
-            "200": { description: "Strong's entry with lemma, transliteration, gloss, definition, derivation, occurrences, sampleRefs, and leafRule." },
-            "400": { description: "Invalid Strong's code format." },
-            "404": { description: "Strong's code not found." },
+            "200": {
+              description: "Strong's entry with lemma, transliteration, gloss, definition, derivation, occurrences, sampleRefs, and leafRule.",
+              headers: LIB_CORS_OK_HEADERS,
+              content: { "application/json": { schema: { $ref: "#/components/schemas/LibraryLexiconEntryResponse" } } },
+            },
+            "400": LIB_JSON_ERROR("Invalid Strong's code format."),
+            "404": LIB_JSON_ERROR("Strong's code not found."),
+            "429": LIB_RATE_LIMITED(`Per-IP GET rate limit exceeded (${LIBRARY_API_LIMITS.getRateLimitPerMinute}/min).`),
+          },
+        },
+      },
+      "/v1/library/interlinear": {
+        get: {
+          tags: ["Library"],
+          operationId: "getLibraryInterlinearByQuery",
+          summary: "Fetch word-level BSB + KJV Strong's interlinear via `?ref=` query parameter",
+          description:
+            `Query-parameter alias of \`GET /v1/library/interlinear/{ref}\` (up to ${LIBRARY_API_LIMITS.maxInterlinearVerses} verses / 1 chapter). CORS \`${LIBRARY_CORS.allowOrigin}\`, edge-cached 24h.`,
+          security: [],
+          parameters: [{ name: "ref", in: "query", required: true, schema: { type: "string", example: "ROM.8.28" } }],
+          responses: {
+            "200": {
+              description: "Verse-by-verse BSB/KJV text with enriched word-level Greek/Hebrew Strong's tokens.",
+              headers: LIB_CORS_OK_HEADERS,
+              content: { "application/json": { schema: { $ref: "#/components/schemas/LibraryInterlinearResponse" } } },
+            },
+            "400": LIB_JSON_ERROR("Missing or unrecognized Scripture reference."),
+            "422": LIB_JSON_ERROR(`Reference exceeds ${LIBRARY_API_LIMITS.maxInterlinearVerses}-verse single-chapter limit.`),
+            "429": LIB_RATE_LIMITED(`Per-IP GET rate limit exceeded (${LIBRARY_API_LIMITS.getRateLimitPerMinute}/min).`),
           },
         },
       },
@@ -144,13 +235,18 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           operationId: "getLibraryInterlinear",
           summary: "Fetch CC0 BSB + KJV text with word-level aligned Greek/Hebrew Strong's tokens",
           description:
-            "Accepts any OSIS (`ROM.8.28`, `PSA.23`) or human (`Romans 8:28-30`) reference up to 176 verses (1 chapter). Also accepts `GET /v1/library/interlinear?ref=ROM.8.28`. Edge-cached 24h.",
+            `Accepts any OSIS (\`ROM.8.28\`, \`PSA.23\`) or human (\`Romans 8:28-30\`) reference up to ${LIBRARY_API_LIMITS.maxInterlinearVerses} verses (1 chapter). Also accepts \`GET /v1/library/interlinear?ref=ROM.8.28\`. CORS \`${LIBRARY_CORS.allowOrigin}\`, edge-cached 24h.`,
           security: [],
           parameters: [{ name: "ref", in: "path", required: true, schema: { type: "string", example: "ROM.8.28" } }],
           responses: {
-            "200": { description: "Verse-by-verse BSB/KJV text with enriched word-level Greek/Hebrew Strong's tokens." },
-            "400": { description: "Unrecognized Scripture reference." },
-            "422": { description: "Reference exceeds 176-verse single-chapter limit." },
+            "200": {
+              description: "Verse-by-verse BSB/KJV text with enriched word-level Greek/Hebrew Strong's tokens.",
+              headers: LIB_CORS_OK_HEADERS,
+              content: { "application/json": { schema: { $ref: "#/components/schemas/LibraryInterlinearResponse" } } },
+            },
+            "400": LIB_JSON_ERROR("Unrecognized Scripture reference."),
+            "422": LIB_JSON_ERROR(`Reference exceeds ${LIBRARY_API_LIMITS.maxInterlinearVerses}-verse single-chapter limit.`),
+            "429": LIB_RATE_LIMITED(`Per-IP GET rate limit exceeded (${LIBRARY_API_LIMITS.getRateLimitPerMinute}/min).`),
           },
         },
       },
@@ -160,11 +256,13 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           operationId: "mcpPublicRpc",
           summary: "Zero-auth public read-only Streamable HTTP MCP server (MCP 2025-06-18)",
           description:
-            "Connect any LLM client with zero login to access 6 read-only tools: `library_catalog`, `library_passage`, `library_query` (full Interleaf QL across 49 packs + global chains/typed xrefs + inline `.leaf`), `lexicon_lookup` (13,282 Strong's entries), `interlinear_passage` (word-level BSB/KJV Strong's alignment), and `leaf_validate`. Rate-limited to 20 req/min/IP.",
+            `Connect any LLM client with zero login to access ${PUBLIC_MCP_TOOL_NAMES.length} read-only tools: ${publicToolsList}. Rate-limited to ${LIBRARY_API_LIMITS.postRateLimitPerMinute} req/min/IP.`,
           security: [],
           responses: {
-            "200": { description: "JSON-RPC 2.0 response or batch array." },
-            "429": { description: "Per-IP rate limit exceeded." },
+            "200": { description: "JSON-RPC 2.0 response or batch array.", content: { "application/json": { schema: { type: "object" } } } },
+            "400": { description: "Invalid JSON-RPC payload.", content: { "application/json": { schema: { type: "object" } } } },
+            "413": { description: `Request body exceeds ${Math.round(LIBRARY_API_LIMITS.maxPostBodyBytes / 1024)} KB limit.`, content: { "application/json": { schema: { type: "object" } } } },
+            "429": { description: `Per-IP rate limit exceeded (${LIBRARY_API_LIMITS.postRateLimitPerMinute}/min).`, content: { "application/json": { schema: { type: "object" } } } },
           },
         },
       },
@@ -174,20 +272,33 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           operationId: "queryLibraryGet",
           summary: "Evaluate full Interleaf Query Language (QL) — SQL for Scripture + Personal Study (edge-cached)",
           description:
-            "Runs canonical Rust `interleaf-core` Part II QL (`verses`, `chapters`, `notes`, `xrefs`, `chains`, `artifacts`, `where`, `group by`, `order by`, `limit`, `strongs = G4151`, `ref in`, `links in`, `NT -> OT`, `by =`, `contains`, boolean logic) over the 31,086-verse BSB/KJV+Strong's corpus, 1,338 chapter shards (all 49 packs), whole-Bible global `chains` & typed `xrefs`, automatic `by = source:*` packs, or explicit `packs`.",
+            `Runs canonical Rust \`interleaf-core\` Part II QL (\`verses\`, \`chapters\`, \`notes\`, \`xrefs\`, \`chains\`, \`artifacts\`, \`where\`, \`group by\`, \`order by\`, \`limit\`, \`strongs = G4151\`, \`ref in\`, \`links in\`, \`NT -> OT\`, \`by =\`, \`contains\`, boolean logic) over the 31,086-verse BSB/KJV+Strong's corpus, 1,338 chapter shards (all 49 packs), whole-Bible global \`chains\` & typed \`xrefs\`, automatic \`by = source:*\` packs, or explicit \`packs\`. CORS \`${LIBRARY_CORS.allowOrigin}\`, edge-cached 1h.`,
           security: [],
           parameters: [
-            { name: "q", in: "query", required: true, description: "Interleaf QL expression (max 512 chars).", schema: { type: "string", example: 'notes where ref in ROM.8 and text contains "adoption" group by by' } },
-            { name: "packs", in: "query", required: false, description: "Comma-separated pack IDs (or omit/`*` for all packs within chapter scope).", schema: { type: "string" } },
-            { name: "category", in: "query", required: false, schema: { type: "string", enum: ["commentaries", "church-fathers", "creeds", "study-notes", "xrefs"] } },
-            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 500, default: 100 } },
+            { name: "q", in: "query", required: true, description: `Interleaf QL expression (max ${LIBRARY_API_LIMITS.maxQueryLength} chars).`, schema: { type: "string", maxLength: LIBRARY_API_LIMITS.maxQueryLength, example: 'notes where ref in ROM.8 and text contains "adoption" group by by' } },
+            {
+              name: "packs",
+              in: "query",
+              required: false,
+              description: `Comma-separated pack IDs (up to ${LIBRARY_API_LIMITS.maxPackIdsPerQuery} in chapter scope; up to ${LIBRARY_API_LIMITS.maxPackFilesPerQuery} pack files / ${Math.round(LIBRARY_API_LIMITS.maxRawBytesEvaluated / (1024 * 1024))} MB raw in whole-Bible pack scope; omit or \`*\` for all packs within chapter scope).`,
+              schema: { type: "string" },
+            },
+            { name: "category", in: "query", required: false, schema: { type: "string", enum: [...LIBRARY_CATEGORIES] } },
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: LIBRARY_API_LIMITS.maxLimit, default: LIBRARY_API_LIMITS.defaultLimit } },
             { name: "format", in: "query", required: false, schema: { type: "string", enum: ["json", "leaf"], default: "json" } },
           ],
           responses: {
-            "200": { description: "Interleaf QL JSON result (with `groups` when `group by` is present) or merged `.leaf`." },
-            "400": { description: "Invalid Interleaf QL syntax or unknown pack." },
-            "422": { description: "Unbounded query — specify a chapter scope (<= 12 chapters) or explicit `packs` (<= 8 MB raw)." },
-            "429": { description: "Per-IP rate limit exceeded." },
+            "200": {
+              description: "Interleaf QL JSON result (with `groups` when `group by` is present) or canonical merged `.leaf`.",
+              headers: LIB_CORS_OK_HEADERS,
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/LibraryQueryResponse" } },
+                "text/plain": { schema: { type: "string" } },
+              },
+            },
+            "400": LIB_JSON_ERROR("Invalid Interleaf QL syntax or unknown pack."),
+            "422": LIB_JSON_ERROR(`Unbounded query or budget exceeded (max ${LIBRARY_API_LIMITS.maxChaptersPerQuery} chapters / ${LIBRARY_API_LIMITS.maxPackFilesPerQuery} pack files / ${Math.round(LIBRARY_API_LIMITS.maxRawBytesEvaluated / (1024 * 1024))} MB raw).`),
+            "429": LIB_RATE_LIMITED(`Per-IP GET rate limit exceeded (${LIBRARY_API_LIMITS.getRateLimitPerMinute}/min).`),
           },
         },
         post: {
@@ -195,7 +306,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           operationId: "queryLibraryPost",
           summary: "Evaluate full Interleaf QL across any combination of library packs plus optional inline `.leaf`",
           description:
-            "Uncacheable POST variant (rate-limited to 20/min/IP) that also accepts caller-supplied inline `.leaf` (`leaf`, up to 64 KB) merged alongside library chapters or packs. Pass `packs: []` with `leaf` for stateless inline-only QL evaluation.",
+            `Uncacheable POST variant (rate-limited to ${LIBRARY_API_LIMITS.postRateLimitPerMinute}/min/IP, CORS \`${LIBRARY_CORS.allowOrigin}\`) that also accepts caller-supplied inline \`.leaf\` (\`leaf\`, up to ${Math.round(LIBRARY_API_LIMITS.maxInlineLeafBytes / 1024)} KB) merged alongside library chapters or packs. Pass \`packs: []\` with \`leaf\` for stateless inline-only QL evaluation.`,
           security: [],
           requestBody: {
             required: true,
@@ -205,11 +316,16 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
                   type: "object",
                   required: ["query"],
                   properties: {
-                    query: { type: "string", maxLength: 512, example: 'notes where ref in ROM.8 and text contains "adoption" group by by' },
-                    packs: { type: "array", items: { type: "string" }, maxItems: 24, description: "Pack IDs (omit for all packs in chapter scope; pass `[]` for inline-only)." },
-                    category: { type: "string", enum: ["commentaries", "church-fathers", "creeds", "study-notes", "xrefs"] },
-                    leaf: { type: "string", maxLength: 65536, description: "Optional inline `.leaf` snippet (<= 64 KB) merged with library packs." },
-                    limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
+                    query: { type: "string", maxLength: LIBRARY_API_LIMITS.maxQueryLength, example: 'notes where ref in ROM.8 and text contains "adoption" group by by' },
+                    packs: {
+                      type: "array",
+                      items: { type: "string" },
+                      maxItems: LIBRARY_API_LIMITS.maxPackIdsPerQuery,
+                      description: `Up to ${LIBRARY_API_LIMITS.maxPackIdsPerQuery} pack IDs in chapter-scoped queries; up to ${LIBRARY_API_LIMITS.maxPackFilesPerQuery} pack files (${Math.round(LIBRARY_API_LIMITS.maxRawBytesEvaluated / (1024 * 1024))} MB raw) in whole-Bible pack-scoped queries. Omit for all packs in chapter scope; pass \`[]\` for inline-only.`,
+                    },
+                    category: { type: "string", enum: [...LIBRARY_CATEGORIES] },
+                    leaf: { type: "string", maxLength: LIBRARY_API_LIMITS.maxInlineLeafBytes, description: `Optional inline \`.leaf\` snippet (<= ${Math.round(LIBRARY_API_LIMITS.maxInlineLeafBytes / 1024)} KB) merged with library packs.` },
+                    limit: { type: "integer", minimum: 1, maximum: LIBRARY_API_LIMITS.maxLimit, default: LIBRARY_API_LIMITS.defaultLimit },
                     format: { type: "string", enum: ["json", "leaf"], default: "json" },
                   },
                 },
@@ -217,11 +333,18 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
             },
           },
           responses: {
-            "200": { description: "Interleaf QL JSON result or merged `.leaf`." },
-            "400": { description: "Invalid JSON, query syntax, or unknown pack." },
-            "413": { description: "Body exceeds 96 KB or inline `leaf` exceeds 64 KB." },
-            "422": { description: "Query exceeds per-request chapter/pack/raw-byte limits." },
-            "429": { description: "Per-IP POST rate limit exceeded (20/min)." },
+            "200": {
+              description: "Interleaf QL JSON result or lossless canonical `.leaf`.",
+              headers: LIB_CORS_OK_HEADERS,
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/LibraryQueryResponse" } },
+                "text/plain": { schema: { type: "string" } },
+              },
+            },
+            "400": LIB_JSON_ERROR("Invalid JSON, query syntax, or unknown pack."),
+            "413": LIB_JSON_ERROR(`Body exceeds ${Math.round(LIBRARY_API_LIMITS.maxPostBodyBytes / 1024)} KB or inline \`leaf\` exceeds ${Math.round(LIBRARY_API_LIMITS.maxInlineLeafBytes / 1024)} KB.`),
+            "422": LIB_JSON_ERROR(`Query exceeds per-request chapter (${LIBRARY_API_LIMITS.maxChaptersPerQuery}), pack file (${LIBRARY_API_LIMITS.maxPackFilesPerQuery}), or raw-byte (${Math.round(LIBRARY_API_LIMITS.maxRawBytesEvaluated / (1024 * 1024))} MB) limits.`),
+            "429": LIB_RATE_LIMITED(`Per-IP POST rate limit exceeded (${LIBRARY_API_LIMITS.postRateLimitPerMinute}/min).`),
           },
         },
       },
@@ -493,7 +616,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           operationId: "mcpRpc",
           summary: "Streamable HTTP Model Context Protocol (MCP) JSON-RPC 2.0 endpoint",
           description:
-            "Exposes Interleaf tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_validate`, `leaf_propose`, `leaf_patch`, `leaf_put`), resources (`leaf://me/study.leaf`, `leaf://me/study.json`, `leaf://me/study.md`), and study prompts over MCP Streamable HTTP. Unauthenticated requests return `401` with RFC 9728 `WWW-Authenticate` discovery pointing to `/.well-known/oauth-protected-resource`.",
+            `Exposes ${PRIVATE_MCP_TOOL_NAMES.length} Interleaf tools (${privateToolsList}), resources (\`leaf://me/study.leaf\`, \`leaf://me/study.json\`, \`leaf://me/study.md\`), and study prompts over MCP Streamable HTTP. Unauthenticated requests return \`401\` with RFC 9728 \`WWW-Authenticate\` discovery pointing to \`/.well-known/oauth-protected-resource\`.`,
           security: [{ bearerAuth: [] }, { oauth2: ["leaf:read", "leaf:propose"] }],
           requestBody: {
             required: true,
@@ -863,7 +986,261 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           },
         },
       },
+      headers: {
+        CorsAllowOrigin: {
+          description: `Permissive browser CORS header (\`Access-Control-Allow-Origin: ${LIBRARY_CORS.allowOrigin}\`; allowed methods \`${LIBRARY_CORS.allowMethods}\`; allowed headers \`${LIBRARY_CORS.allowHeaders}\`).`,
+          schema: { type: "string", const: LIBRARY_CORS.allowOrigin },
+        },
+        RateLimitLimit: {
+          description: "Per-minute per-IP request allowance for this endpoint.",
+          schema: { type: "string", example: String(LIBRARY_API_LIMITS.getRateLimitPerMinute) },
+        },
+        RetryAfter: {
+          description: "Seconds to wait before retrying after a `429 Too Many Requests` response.",
+          schema: { type: "string", example: "60" },
+        },
+      },
       schemas: {
+        LibraryApiLimits: {
+          type: "object",
+          required: [
+            "maxQueryLength",
+            "maxInlineLeafBytes",
+            "maxPostBodyBytes",
+            "maxChaptersPerQuery",
+            "maxPackFilesPerQuery",
+            "maxPackIdsPerQuery",
+            "maxRawBytesEvaluated",
+            "maxLimit",
+            "defaultLimit",
+            "getRateLimitPerMinute",
+            "postRateLimitPerMinute",
+          ],
+          properties: {
+            maxQueryLength: { type: "integer", const: LIBRARY_API_LIMITS.maxQueryLength },
+            maxInlineLeafBytes: { type: "integer", const: LIBRARY_API_LIMITS.maxInlineLeafBytes },
+            maxPostBodyBytes: { type: "integer", const: LIBRARY_API_LIMITS.maxPostBodyBytes },
+            maxChaptersPerQuery: { type: "integer", const: LIBRARY_API_LIMITS.maxChaptersPerQuery },
+            maxPackFilesPerQuery: { type: "integer", const: LIBRARY_API_LIMITS.maxPackFilesPerQuery },
+            maxPackIdsPerQuery: { type: "integer", const: LIBRARY_API_LIMITS.maxPackIdsPerQuery },
+            maxRawBytesEvaluated: { type: "integer", const: LIBRARY_API_LIMITS.maxRawBytesEvaluated },
+            maxLimit: { type: "integer", const: LIBRARY_API_LIMITS.maxLimit },
+            defaultLimit: { type: "integer", const: LIBRARY_API_LIMITS.defaultLimit },
+            maxLexiconLimit: { type: "integer", const: LIBRARY_API_LIMITS.maxLexiconLimit },
+            defaultLexiconLimit: { type: "integer", const: LIBRARY_API_LIMITS.defaultLexiconLimit },
+            maxInterlinearVerses: { type: "integer", const: LIBRARY_API_LIMITS.maxInterlinearVerses },
+            getRateLimitPerMinute: { type: "integer", const: LIBRARY_API_LIMITS.getRateLimitPerMinute },
+            postRateLimitPerMinute: { type: "integer", const: LIBRARY_API_LIMITS.postRateLimitPerMinute },
+          },
+        },
+        LibraryErrorResponse: {
+          type: "object",
+          required: ["ok", "error"],
+          properties: {
+            ok: { type: "boolean", const: false },
+            error: { type: "string" },
+            hint: { type: "string" },
+            limits: { $ref: "#/components/schemas/LibraryApiLimits" },
+            parquetUrl: { type: "string", format: "uri" },
+            retryAfter: { type: "integer" },
+          },
+        },
+        LibraryQueryItem: {
+          type: "object",
+          required: ["kind", "id", "ref", "title", "snippet", "groupKey"],
+          properties: {
+            kind: { type: "string" },
+            id: { type: "string" },
+            ref: { type: "string" },
+            toRef: { type: ["string", "null"] },
+            title: { type: "string" },
+            snippet: { type: "string" },
+            style: { type: ["string", "null"] },
+            rel: { type: ["string", "null"] },
+            blame: { oneOf: [{ $ref: "#/components/schemas/Blame" }, { type: "null" }] },
+            date: { type: ["string", "null"] },
+            groupKey: { type: "string" },
+            file: { type: ["string", "null"] },
+            line: { type: ["integer", "null"] },
+            sourceLine: { type: ["integer", "null"] },
+            sourceFile: { type: ["string", "null"] },
+            strongs: { type: "array", items: { type: "string" } },
+          },
+        },
+        LibraryQueryResponse: {
+          type: "object",
+          required: ["ok", "target", "total", "totalBeforeLimit", "count", "items", "query", "meta"],
+          properties: {
+            ok: { type: "boolean", const: true },
+            target: { type: "string" },
+            groupBy: { type: ["string", "null"] },
+            orderBy: {
+              type: ["object", "null"],
+              properties: {
+                field: { type: "string" },
+                direction: { type: "string", enum: ["asc", "desc"] },
+              },
+            },
+            limit: { type: ["integer", "null"] },
+            total: { type: "integer" },
+            totalBeforeLimit: { type: "integer" },
+            count: { type: "integer" },
+            items: { type: "array", items: { $ref: "#/components/schemas/LibraryQueryItem" } },
+            query: { type: "string" },
+            groups: {
+              type: "array",
+              items: {
+                type: "object",
+                required: ["key", "count"],
+                properties: {
+                  key: { type: "string" },
+                  count: { type: "integer" },
+                },
+              },
+            },
+            meta: {
+              type: "object",
+              required: ["engine", "mode", "chapters", "packsScanned", "r2Reads", "rawBytesEvaluated", "elapsedMs", "limits"],
+              properties: {
+                engine: { type: "string", const: "interleaf-core-wasm" },
+                mode: { type: "string", enum: ["corpus", "chapters", "packs", "global-chains", "global-xrefs", "inline"] },
+                chapters: { type: "array", items: { type: "string" } },
+                packsScanned: { type: "integer" },
+                r2Reads: { type: "integer" },
+                rawBytesEvaluated: { type: "integer" },
+                elapsedMs: { type: "integer" },
+                corpusLoaded: { type: "boolean" },
+                limits: { $ref: "#/components/schemas/LibraryApiLimits" },
+              },
+            },
+          },
+        },
+        LibraryCatalogResponse: {
+          type: "object",
+          required: ["version", "updatedAt", "totals", "chaptersIndexed", "limits", "endpoints", "examples", "packs"],
+          properties: {
+            version: { type: "integer" },
+            updatedAt: { type: "string" },
+            totals: {
+              type: "object",
+              required: ["packs", "files", "notes", "xrefs", "chains", "rawBytes"],
+              properties: {
+                packs: { type: "integer" },
+                files: { type: "integer" },
+                notes: { type: "integer" },
+                xrefs: { type: "integer" },
+                chains: { type: "integer" },
+                rawBytes: { type: "integer" },
+              },
+            },
+            chaptersIndexed: { type: "integer" },
+            limits: { $ref: "#/components/schemas/LibraryApiLimits" },
+            endpoints: { type: "object" },
+            examples: { type: "array", items: { type: "string" } },
+            packs: {
+              type: "array",
+              items: {
+                type: "object",
+                required: ["id", "category", "title", "author", "by", "license", "kind", "notes", "xrefs", "chains", "rawBytes"],
+                properties: {
+                  id: { type: "string" },
+                  category: { type: "string", enum: [...LIBRARY_CATEGORIES] },
+                  title: { type: "string" },
+                  shortTitle: { type: "string" },
+                  author: { type: "string" },
+                  by: { type: "string" },
+                  description: { type: "string" },
+                  license: { type: "string" },
+                  licenseUrl: { type: ["string", "null"] },
+                  upstreamUrl: { type: "string" },
+                  kind: { type: "string", enum: ["single", "sharded"] },
+                  notes: { type: "integer" },
+                  xrefs: { type: "integer" },
+                  chains: { type: "integer" },
+                  rawBytes: { type: "integer" },
+                  rawUrl: { type: ["string", "null"] },
+                },
+              },
+            },
+          },
+        },
+        LibraryLexiconEntry: {
+          type: "object",
+          required: ["code", "language", "lemma", "transliteration", "gloss", "definition", "occurrences", "sampleRefs"],
+          properties: {
+            code: { type: "string", example: "G5485" },
+            language: { type: "string", enum: ["greek", "hebrew"] },
+            lemma: { type: "string" },
+            transliteration: { type: "string" },
+            gloss: { type: "string" },
+            definition: { type: "string" },
+            derivation: { type: "string" },
+            occurrences: { type: "integer" },
+            sampleRefs: { type: "array", items: { type: "string" } },
+            leafRule: { type: "string" },
+          },
+        },
+        LibraryLexiconSearchResponse: {
+          type: "object",
+          required: ["ok", "source", "count", "entries"],
+          properties: {
+            ok: { type: "boolean", const: true },
+            source: { type: "string" },
+            query: { type: "string" },
+            totalEntries: { type: "integer" },
+            totalMatches: { type: "integer" },
+            count: { type: "integer" },
+            entries: { type: "array", items: { $ref: "#/components/schemas/LibraryLexiconEntry" } },
+          },
+        },
+        LibraryLexiconEntryResponse: {
+          type: "object",
+          required: ["ok", "source", "entry"],
+          properties: {
+            ok: { type: "boolean", const: true },
+            source: { type: "string" },
+            entry: { $ref: "#/components/schemas/LibraryLexiconEntry" },
+          },
+        },
+        LibraryInterlinearResponse: {
+          type: "object",
+          required: ["ok", "ref", "book", "source", "verseCount", "uniqueStrongsCount", "verses"],
+          properties: {
+            ok: { type: "boolean", const: true },
+            ref: { type: "string", example: "ROM.8.28" },
+            book: { type: "string", example: "ROM" },
+            source: { type: "string" },
+            verseCount: { type: "integer" },
+            uniqueStrongsCount: { type: "integer" },
+            verses: {
+              type: "array",
+              items: {
+                type: "object",
+                required: ["ref", "bsb", "kjv", "tokens"],
+                properties: {
+                  ref: { type: "string" },
+                  bsb: { type: "string" },
+                  kjv: { type: "string" },
+                  tokens: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      required: ["phrase", "strongs", "language"],
+                      properties: {
+                        phrase: { type: "string" },
+                        strongs: { type: "string" },
+                        language: { type: "string", enum: ["greek", "hebrew"] },
+                        lemma: { type: ["string", "null"] },
+                        transliteration: { type: ["string", "null"] },
+                        gloss: { type: ["string", "null"] },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
         Blame: {
           type: "object",
           required: ["by", "status", "verifiedBy"],

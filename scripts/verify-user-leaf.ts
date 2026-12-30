@@ -23,6 +23,16 @@ import {
 import { applyLeafMutations, createInitialUserLeaf, projectUserSnapshot, userActorFromName } from "../worker/user-leaf-codec";
 import { resetLibraryApiCachesForTest } from "../worker/library-api";
 import { setLibraryTelemetrySinkForTest, type LibraryTelemetryEvent } from "../worker/library-telemetry";
+import { MCP_TOOLS } from "../worker/mcp";
+import { PUBLIC_MCP_TOOLS } from "../worker/mcp-public";
+import {
+  API_VERSION,
+  LIBRARY_API_LIMITS,
+  LIBRARY_CORS,
+  PRIVATE_MCP_TOOL_NAMES,
+  PUBLIC_MCP_TOOL_NAMES,
+} from "../scripts/library-contract.mjs";
+import { buildOpenApiSpec } from "../scripts/openapi-spec.mjs";
 import { PRESETS } from "../src/core/presets";
 import { UserLeafDO, UserLeafEngine } from "../worker/user-leaf";
 import {
@@ -5315,6 +5325,287 @@ async function run() {
       uiEvs.length === 1 && uiEvs[0]?.ev === "ql_ui" && uiEvs[0].action === "copy_agent_snippet" && uiEvs[0].detail === "claude",
       `ql_ui telemetry must accept only allowlisted actions; got ${JSON.stringify(uiEvs)}`,
     );
+
+    // 22n. Empirical zero-drift proof: validate ACTUAL Worker responses, CORS headers, MCP tool
+    // lists, and /openapi.json directly against OpenAPI 3.1.0 schemas & single-source contract.
+    {
+      const resolveRef = (spec: Record<string, unknown>, ref: string): Record<string, unknown> => {
+        const parts = ref.replace(/^#\//, "").split("/");
+        let cur: unknown = spec;
+        for (const p of parts) cur = (cur as Record<string, unknown>)[p];
+        if (!cur || typeof cur !== "object") throw new Error(`Broken OpenAPI $ref: ${ref}`);
+        return cur as Record<string, unknown>;
+      };
+
+      const validateSchema = (
+        value: unknown,
+        rawSchema: Record<string, unknown>,
+        spec: Record<string, unknown>,
+        at = "$",
+      ): string | null => {
+        const schema = typeof rawSchema.$ref === "string" ? resolveRef(spec, rawSchema.$ref) : rawSchema;
+        if (Array.isArray(schema.oneOf)) {
+          const okAny = (schema.oneOf as Record<string, unknown>[]).some(
+            (sub) => validateSchema(value, sub, spec, at) === null,
+          );
+          return okAny ? null : `${at}: did not match any oneOf branch`;
+        }
+        if ("const" in schema && value !== schema.const) {
+          return `${at}: expected const ${JSON.stringify(schema.const)}, got ${JSON.stringify(value)}`;
+        }
+        if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+          return `${at}: value ${JSON.stringify(value)} not in enum ${JSON.stringify(schema.enum)}`;
+        }
+        if (schema.type !== undefined) {
+          const allowed = Array.isArray(schema.type) ? (schema.type as string[]) : [String(schema.type)];
+          const actualType =
+            value === null
+              ? "null"
+              : Array.isArray(value)
+                ? "array"
+                : typeof value === "number" && Number.isInteger(value)
+                  ? "integer"
+                  : typeof value;
+          const matches = allowed.some((t) => t === actualType || (t === "number" && actualType === "integer"));
+          if (!matches) {
+            return `${at}: expected type ${allowed.join("|")}, got ${actualType} (${JSON.stringify(value)})`;
+          }
+        }
+        if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+          const obj = value as Record<string, unknown>;
+          if (Array.isArray(schema.required)) {
+            for (const reqKey of schema.required as string[]) {
+              if (!(reqKey in obj)) return `${at}: missing required property '${reqKey}'`;
+            }
+          }
+          if (schema.properties && typeof schema.properties === "object") {
+            const props = schema.properties as Record<string, Record<string, unknown>>;
+            for (const k of Object.keys(obj)) {
+              if (obj[k] !== undefined && !(k in props)) {
+                return `${at}: undocumented response property '${k}' (add to OpenAPI schema)`;
+              }
+            }
+            for (const [k, propSchema] of Object.entries(props)) {
+              if (k in obj && obj[k] !== undefined) {
+                const err = validateSchema(obj[k], propSchema, spec, `${at}.${k}`);
+                if (err) return err;
+              }
+            }
+          }
+        }
+        if (Array.isArray(value) && schema.items && typeof schema.items === "object") {
+          for (let i = 0; i < value.length; i++) {
+            const err = validateSchema(value[i], schema.items as Record<string, unknown>, spec, `${at}[${i}]`);
+            if (err) return err;
+          }
+        }
+        return null;
+      };
+
+      // 1. Live MCP tool exports match single-source contract 1-to-1
+      assert(
+        JSON.stringify(MCP_TOOLS.map((t) => t.name)) === JSON.stringify(PRIVATE_MCP_TOOL_NAMES),
+        `worker/mcp.ts MCP_TOOLS drifted from PRIVATE_MCP_TOOL_NAMES`,
+      );
+      assert(
+        JSON.stringify(PUBLIC_MCP_TOOLS.map((t) => t.name)) === JSON.stringify(PUBLIC_MCP_TOOL_NAMES),
+        `worker/mcp-public.ts PUBLIC_MCP_TOOLS drifted from PUBLIC_MCP_TOOL_NAMES`,
+      );
+
+      // 2. Live GET /openapi.json matches buildOpenApiSpec() and API_VERSION
+      const oaRes = await workerDefault.fetch(new Request("https://interleaf.bible/openapi.json"), mockEnv);
+      assert(oaRes.status === 200, "GET /openapi.json must return 200");
+      const liveSpec = (await oaRes.json()) as Record<string, unknown> & {
+        info: { version: string };
+        paths: Record<string, Record<string, { responses: Record<string, { headers?: Record<string, unknown>; content?: Record<string, { schema: Record<string, unknown> }> }> }>>;
+      };
+      const expectedSpec = buildOpenApiSpec("https://interleaf.bible");
+      assert(
+        JSON.stringify(liveSpec) === JSON.stringify(expectedSpec) && liveSpec.info.version === API_VERSION,
+        "live GET /openapi.json must match buildOpenApiSpec() byte-for-byte and carry API_VERSION",
+      );
+
+      // 3. Live OPTIONS preflight headers match LIBRARY_CORS exactly
+      const preflight = await workerDefault.fetch(
+        new Request("https://interleaf.bible/v1/library/query", { method: "OPTIONS" }),
+        mockEnv,
+      );
+      assert(
+        preflight.status === 204 &&
+          preflight.headers.get("access-control-allow-origin") === LIBRARY_CORS.allowOrigin &&
+          preflight.headers.get("access-control-allow-methods") === LIBRARY_CORS.allowMethods &&
+          preflight.headers.get("access-control-allow-headers") === LIBRARY_CORS.allowHeaders &&
+          preflight.headers.get("access-control-max-age") === LIBRARY_CORS.maxAge,
+        "OPTIONS /v1/library/query CORS headers drifted from LIBRARY_CORS",
+      );
+
+      // 4. Empirically validate real Worker responses for every /v1/library/* route & status against OpenAPI schemas
+      const verifyRoute = async (
+        label: string,
+        oaPath: string,
+        method: "get" | "post",
+        expectedStatus: number,
+        request: Request,
+      ) => {
+        const res = await workerDefault.fetch(request, mockEnv);
+        assert(res.status === expectedStatus, `${label}: expected HTTP ${expectedStatus}, got ${res.status}`);
+        const respSpec = liveSpec.paths[oaPath]?.[method]?.responses?.[String(expectedStatus)];
+        assert(Boolean(respSpec), `${label}: OpenAPI missing ${method.toUpperCase()} ${oaPath} ${expectedStatus}`);
+        if (respSpec?.headers?.["Access-Control-Allow-Origin"]) {
+          assert(
+            res.headers.get("access-control-allow-origin") === LIBRARY_CORS.allowOrigin,
+            `${label}: missing or mismatched Access-Control-Allow-Origin`,
+          );
+        }
+        if (expectedStatus === 429) {
+          assert(
+            Boolean(res.headers.get("retry-after")) && Boolean(res.headers.get("x-ratelimit-limit")),
+            `${label}: 429 missing Retry-After or X-RateLimit-Limit`,
+          );
+        }
+        const jsonSchema = respSpec?.content?.["application/json"]?.schema;
+        assert(Boolean(jsonSchema), `${label}: OpenAPI missing application/json schema`);
+        const body = await res.json();
+        const schemaErr = validateSchema(body, jsonSchema!, liveSpec);
+        assert(schemaErr === null, `${label}: response violated OpenAPI schema: ${schemaErr}`);
+        return body;
+      };
+
+      const catBody = (await verifyRoute(
+        "catalog 200",
+        "/v1/library/catalog",
+        "get",
+        200,
+        new Request("https://interleaf.bible/v1/library/catalog"),
+      )) as { limits: Record<string, unknown> };
+      assert(
+        JSON.stringify(catBody.limits) === JSON.stringify(LIBRARY_API_LIMITS),
+        "catalog limits drifted from LIBRARY_API_LIMITS",
+      );
+
+      await verifyRoute(
+        "passage 200",
+        "/v1/library/passage/{ref}",
+        "get",
+        200,
+        new Request("https://interleaf.bible/v1/library/passage/ROM.8.28"),
+      );
+      await verifyRoute(
+        "passage 400",
+        "/v1/library/passage/{ref}",
+        "get",
+        400,
+        new Request("https://interleaf.bible/v1/library/passage/NOTABOOK.99.99"),
+      );
+      await verifyRoute(
+        "lexicon search 200",
+        "/v1/library/lexicon",
+        "get",
+        200,
+        new Request("https://interleaf.bible/v1/library/lexicon?q=steadfast&lang=hebrew"),
+      );
+      await verifyRoute(
+        "lexicon code 200",
+        "/v1/library/lexicon/{code}",
+        "get",
+        200,
+        new Request("https://interleaf.bible/v1/library/lexicon/G5485"),
+      );
+      await verifyRoute(
+        "lexicon code 404",
+        "/v1/library/lexicon/{code}",
+        "get",
+        404,
+        new Request("https://interleaf.bible/v1/library/lexicon/G9999"),
+      );
+      await verifyRoute(
+        "interlinear query 200",
+        "/v1/library/interlinear",
+        "get",
+        200,
+        new Request("https://interleaf.bible/v1/library/interlinear?ref=ROM.8.28"),
+      );
+      await verifyRoute(
+        "interlinear path 200",
+        "/v1/library/interlinear/{ref}",
+        "get",
+        200,
+        new Request("https://interleaf.bible/v1/library/interlinear/ROM.8.28"),
+      );
+      await verifyRoute(
+        "interlinear 400",
+        "/v1/library/interlinear",
+        "get",
+        400,
+        new Request("https://interleaf.bible/v1/library/interlinear"),
+      );
+      await verifyRoute(
+        "query GET 200",
+        "/v1/library/query",
+        "get",
+        200,
+        new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent("verses where ref in ROM.8 and strongs = G4151")}`),
+      );
+      await verifyRoute(
+        "query GET 422",
+        "/v1/library/query",
+        "get",
+        422,
+        new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where text contains "grace"')}`),
+      );
+      await verifyRoute(
+        "query POST 200",
+        "/v1/library/query",
+        "post",
+        200,
+        new Request("https://interleaf.bible/v1/library/query", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: 'notes where ref in ROM.8 and text contains "adoption" group by by',
+            packs: ["john-calvin"],
+          }),
+        }),
+      );
+      await verifyRoute(
+        "query POST >24 packs 400",
+        "/v1/library/query",
+        "post",
+        400,
+        new Request("https://interleaf.bible/v1/library/query", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: "notes where ref in ROM.8",
+            packs: Array.from({ length: LIBRARY_API_LIMITS.maxPackIdsPerQuery + 1 }, (_, i) => `pack-${i}`),
+          }),
+        }),
+      );
+      await verifyRoute(
+        "query POST 413",
+        "/v1/library/query",
+        "post",
+        413,
+        new Request("https://interleaf.bible/v1/library/query", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: "notes", packs: [], leaf: "x".repeat(LIBRARY_API_LIMITS.maxInlineLeafBytes + 512) }),
+        }),
+      );
+      blockPostRl = true;
+      await verifyRoute(
+        "query POST 429",
+        "/v1/library/query",
+        "post",
+        429,
+        new Request("https://interleaf.bible/v1/library/query", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: "notes where ref in ROM.8" }),
+        }),
+      );
+      blockPostRl = false;
+    }
   }
 
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);
