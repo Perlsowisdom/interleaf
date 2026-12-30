@@ -4793,6 +4793,32 @@ final class ReaderStore {
         }
     }
 
+    func updateApiKey(id: String, scope: RouteBibleApiKeyScope? = nil, rotate: Bool = false) {
+        guard accountGrant != nil, !apiKeysBusy else { return }
+        apiKeysBusy = true
+        apiKeysError = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let res = await self.accountSync.updateApiKey(id: id, scope: scope, rotate: rotate)
+            self.apiKeysBusy = false
+            if res.ok, let updated = res.key {
+                self.apiKeys = self.apiKeys.map { $0.id == updated.id ? updated : $0 }
+                if let token = res.token, !token.isEmpty {
+                    self.apiKeyCreatedToken = token
+                    UIPasteboard.general.string = token
+                    InterleafHaptics.success()
+                    self.showToast("Rotated API key copied")
+                } else {
+                    InterleafHaptics.soft()
+                    self.showToast("Integration updated")
+                }
+            } else {
+                InterleafHaptics.warning()
+                self.apiKeysError = res.error ?? "Could not update integration."
+            }
+        }
+    }
+
     func revokeApiKey(id: String) {
         guard accountGrant != nil, !apiKeysBusy else { return }
         apiKeysBusy = true

@@ -9,7 +9,6 @@ import {
   LoadSearchPack,
   LoadSkillMd,
   LoadStudyTools,
-  ManageApiKeys,
   ManageConnectHandoff,
   ManageEmailIngest,
   OrderWithWasm,
@@ -1402,11 +1401,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       Boolean($.model.accountUserId) &&
       !$.model.emailIngestLoaded &&
       !$.model.emailIngestLoading;
-    const shouldFetchApiKeys =
-      tab === "history" &&
-      Boolean($.model.accountUserId) &&
-      !$.model.apiKeysLoaded &&
-      !$.model.apiKeysLoading;
     const step = $.evolve({
       openPanel: "script",
       scriptTab: tab,
@@ -1414,7 +1408,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       recordingShortcutId: null,
       ...(shouldFetchHistory ? { coldBackupHistoryLoading: true } : {}),
       ...(shouldFetchEmail ? { emailIngestLoading: true } : {}),
-      ...(shouldFetchApiKeys ? { apiKeysLoading: true } : {}),
     });
     const cmds: AppCmd[] = [];
     if (!getStudyTools()) {
@@ -1453,23 +1446,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
               sshHost: res.sshHost,
               sshCommand: res.sshCommand,
               keys: res.keys ? [...res.keys] : null,
-              error: res.error,
-            }),
-          ),
-        ),
-      );
-    }
-    if (shouldFetchApiKeys) {
-      cmds.push(
-        ManageApiKeys.make({ action: "list" }).pipe(
-          Command.map((res) =>
-            Msg.ApiKeysUpdated({
-              ok: res.ok,
-              action: res.action,
-              keys: [...res.keys],
-              createdKey: res.createdKey,
-              createdToken: res.createdToken,
-              revokedId: res.revokedId,
               error: res.error,
             }),
           ),

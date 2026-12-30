@@ -3051,10 +3051,10 @@ export class UserLeafEngine {
       return jsonResp({ revoked: true });
     }
 
-    const canManagePats = isOwner || isFirstPartyPatManagerClient(token.clientId);
+    const canManageIntegrations = isOwner || isFirstPartyPatManagerClient(token.clientId);
 
     if ((path === "/api/me/grants" || path === "/v2/grants") && method === "POST") {
-      if (!canManagePats) return jsonResp({ error: "owner or first-party session required" }, 403);
+      if (!canManageIntegrations) return jsonResp({ error: "owner or first-party session required" }, 403);
       const body = (await request.json().catch(() => null)) as {
         name?: unknown;
         scopes?: unknown;
@@ -3099,6 +3099,7 @@ export class UserLeafEngine {
           id,
           token: pat.raw,
           clientId,
+          kind: "api_key",
           scopes,
           createdAt: nowSec,
           expiresAt: nowSec + ttlSec,
@@ -3108,48 +3109,115 @@ export class UserLeafEngine {
     }
 
     if ((path === "/api/me/grants" || path === "/v2/grants") && method === "GET") {
-      if (!canManagePats) return jsonResp({ error: "owner or first-party session required" }, 403);
+      if (!canManageIntegrations) return jsonResp({ error: "owner or first-party session required" }, 403);
       const nowSec = Math.floor(this.now() / 1000);
-      const rows = isOwner
-        ? this.sql
-            .exec(
-              "SELECT id, scopes, client_id, created_at, expires_at FROM tokens WHERE client_id IS NOT NULL AND expires_at > ?1 ORDER BY created_at DESC",
-              nowSec,
-            )
-            .toArray()
-        : this.sql
-            .exec(
-              "SELECT id, scopes, client_id, created_at, expires_at FROM tokens WHERE client_id LIKE 'pat:%' AND expires_at > ?1 ORDER BY created_at DESC",
-              nowSec,
-            )
-            .toArray();
+      const rows = this.sql
+        .exec(
+          "SELECT id, scopes, client_id, created_at, expires_at FROM tokens WHERE client_id IS NOT NULL AND expires_at > ?1 ORDER BY created_at DESC",
+          nowSec,
+        )
+        .toArray();
       return jsonResp({
-        grants: rows.map((r) => ({
-          id: String(r.id),
-          clientId: String(r.client_id),
-          scopes: String(r.scopes).split(" ").filter(Boolean),
-          createdAt: Number(r.created_at),
-          expiresAt: Number(r.expires_at),
-        })),
+        grants: rows.map((r) => {
+          const cid = String(r.client_id);
+          return {
+            id: String(r.id),
+            clientId: cid,
+            kind: cid.startsWith("pat:") ? "api_key" : "oauth",
+            current: String(r.id) === token.id,
+            scopes: String(r.scopes).split(" ").filter(Boolean),
+            createdAt: Number(r.created_at),
+            expiresAt: Number(r.expires_at),
+          };
+        }),
+      });
+    }
+
+    if ((path.startsWith("/api/me/grants/") || path.startsWith("/v2/grants/")) && method === "PATCH") {
+      if (!canManageIntegrations) return jsonResp({ error: "owner or first-party session required" }, 403);
+      const prefix = path.startsWith("/api/me/grants/") ? "/api/me/grants/" : "/v2/grants/";
+      const id = decodeURIComponent(path.slice(prefix.length));
+      if (!id || id === token.id) {
+        return jsonResp({ error: "Cannot modify the active session token." }, 400);
+      }
+      const existing = this.sql
+        .exec(
+          "SELECT id, scopes, client_id, created_at, expires_at FROM tokens WHERE id = ?1 AND client_id IS NOT NULL",
+          id,
+        )
+        .toArray()[0];
+      if (!existing) return jsonResp({ error: "Integration not found." }, 404);
+
+      const body = (await request.json().catch(() => null)) as {
+        name?: unknown;
+        scopes?: unknown;
+        scope?: unknown;
+        rotate?: unknown;
+      } | null;
+      if (!body) return jsonResp({ error: "body must be JSON" }, 400);
+
+      let nextClientId = String(existing.client_id);
+      const isPat = nextClientId.startsWith("pat:");
+      if (body.name !== undefined) {
+        if (!isPat) return jsonResp({ error: "Only API keys can be renamed." }, 400);
+        const sanitized = sanitizePatName(body.name);
+        if (!sanitized) return jsonResp({ error: "Invalid token 'name' (1-60 characters)." }, 400);
+        nextClientId = `pat:${sanitized}`;
+      }
+
+      let nextScopes = String(existing.scopes).split(" ").filter(Boolean);
+      if (body.scopes !== undefined || body.scope !== undefined) {
+        const parsedScopes = parseScopes(body.scopes ?? body.scope);
+        if (!parsedScopes) return jsonResp({ error: "One or more requested scopes are invalid." }, 400);
+        if (!grantCoversRequestedScopes(token.scopes, parsedScopes)) {
+          return jsonResp({ error: "Requested scopes exceed the current session." }, 403);
+        }
+        nextScopes = parsedScopes;
+      }
+
+      let rotatedToken: string | null = null;
+      if (body.rotate === true) {
+        if (!isPat) return jsonResp({ error: "Only API keys can be rotated." }, 400);
+        const nextPat = makeToken(userId);
+        const nextHash = await sha256Hex(nextPat.secret);
+        rotatedToken = nextPat.raw;
+        this.sql.exec(
+          "UPDATE tokens SET client_id = ?1, scopes = ?2, secret_hash = ?3 WHERE id = ?4",
+          nextClientId,
+          nextScopes.join(" "),
+          nextHash,
+          id,
+        );
+        this.closeWsFn(id);
+      } else {
+        this.sql.exec(
+          "UPDATE tokens SET client_id = ?1, scopes = ?2 WHERE id = ?3",
+          nextClientId,
+          nextScopes.join(" "),
+          id,
+        );
+      }
+
+      return jsonResp({
+        id,
+        clientId: nextClientId,
+        kind: isPat ? "api_key" : "oauth",
+        current: false,
+        scopes: nextScopes,
+        createdAt: Number(existing.created_at),
+        expiresAt: Number(existing.expires_at),
+        ...(rotatedToken ? { token: rotatedToken } : {}),
       });
     }
 
     if ((path.startsWith("/api/me/grants/") || path.startsWith("/v2/grants/")) && method === "DELETE") {
-      if (!canManagePats) return jsonResp({ error: "owner or first-party session required" }, 403);
+      if (!canManageIntegrations) return jsonResp({ error: "owner or first-party session required" }, 403);
       const prefix = path.startsWith("/api/me/grants/") ? "/api/me/grants/" : "/v2/grants/";
       const id = decodeURIComponent(path.slice(prefix.length));
-      if (isOwner) {
-        this.sql.exec("DELETE FROM tokens WHERE id = ?1 AND client_id IS NOT NULL", id);
-        this.closeWsFn(id);
-        return jsonResp({ revoked: true });
+      if (!id || (!isOwner && id === token.id)) {
+        return jsonResp({ error: "Use DELETE /api/me/grants/self to sign out the active session." }, 400);
       }
-      const existing = this.sql
-        .exec("SELECT id FROM tokens WHERE id = ?1 AND client_id LIKE 'pat:%'", id)
-        .toArray();
-      if (existing.length === 0) {
-        return jsonResp({ error: "API key not found." }, 404);
-      }
-      this.sql.exec("DELETE FROM tokens WHERE id = ?1 AND client_id LIKE 'pat:%'", id);
+      this.sql.exec("DELETE FROM tokens WHERE id = ?1 AND client_id IS NOT NULL", id);
       this.closeWsFn(id);
       return jsonResp({ revoked: true });
     }

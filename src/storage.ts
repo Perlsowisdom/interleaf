@@ -2590,16 +2590,17 @@ export const ManageApiKeys = Command.make(
   "ManageApiKeys",
   {
     args: {
-      action: Schema.Literals(["list", "create", "revoke"]),
+      action: Schema.Literals(["list", "create", "update", "revoke"]),
       name: Schema.optional(Schema.String),
       scope: Schema.optional(Schema.Literals(["propose", "read", "write"])),
+      rotate: Schema.optional(Schema.Boolean),
       id: Schema.optional(Schema.String),
     },
   },
-  ({ action, name, scope, id }) =>
+  ({ action, name, scope, rotate, id }) =>
     Effect.promise<{
       ok: boolean;
-      action: "list" | "create" | "revoke";
+      action: "list" | "create" | "update" | "revoke";
       keys: readonly ApiKeyRecord[];
       createdKey: ApiKeyRecord | null;
       createdToken: string | null;
@@ -2610,6 +2611,23 @@ export const ManageApiKeys = Command.make(
         const res = await liveAccountClient.createApiKey({
           name: name ?? "",
           scope: scope ?? "propose",
+        });
+        return {
+          ok: res.ok,
+          action,
+          keys: [],
+          createdKey: res.key ?? null,
+          createdToken: res.token ?? null,
+          revokedId: null,
+          error: res.error ?? null,
+        };
+      }
+      if (action === "update") {
+        const res = await liveAccountClient.updateApiKey({
+          id: id ?? "",
+          ...(name !== undefined ? { name } : {}),
+          ...(scope !== undefined ? { scope } : {}),
+          ...(rotate ? { rotate: true } : {}),
         });
         return {
           ok: res.ok,

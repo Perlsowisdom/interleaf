@@ -26,6 +26,7 @@ Target resolution order: `-f` / positional `.leaf` / `INTERLEAF_FILE` → `--rem
 | `interleaf verify <REF\|id>` | Stamp `verified human:<id> YYYY-MM-DD` onto `proposed` item(s) |
 | `interleaf edit [file.leaf]` | Syntax-highlighted `.leaf` editor with Raw ↔ Pretty toggle (`--web` opens a native WebKit overlay via `leaf browser --overlay` or local browser with `Cmd+E` / `Cmd+S`; `--tui` terminal mode; `--external` `$EDITOR`) |
 | `interleaf login` / `logout` / `status` | OAuth 2.1 + PKCE or `--token sv2...` (`--origin`, `--scope`) |
+| `interleaf token [list\|create\|revoke]` | Mint, list, or revoke scoped User API Keys (`sv2.*`: `--scope propose\|read\|write`, `--days 365`, `--json`) |
 | `interleaf pull [out.leaf]` / `push [in.leaf]` | Pull (`--canonical`) or push (`--patch` additive `PATCH`, default `PUT` + `If-Match`) |
 | `interleaf mcp [file.leaf]` | Run stdio MCP server (`-f <path.leaf>`, `--remote`) |
 

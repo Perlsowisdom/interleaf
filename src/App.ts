@@ -477,6 +477,7 @@ export const App = AppDef.make({
       sshHost: null,
       sshKeysLoaded: false,
       sshKeys: [],
+      apiKeysOpen: false,
       apiKeysLoaded: false,
       apiKeysLoading: false,
       apiKeysBusy: false,

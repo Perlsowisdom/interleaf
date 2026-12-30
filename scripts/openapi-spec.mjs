@@ -396,18 +396,18 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
         get: {
           tags: ["Auth"],
           operationId: "listGrants",
-          summary: "List active OAuth grants (owner) or Personal Access Tokens (first-party Interleaf session)",
+          summary: "List active OAuth integrations and User API Keys (account.route.bible or first-party Interleaf session)",
           security: [{ bearerAuth: [] }],
           responses: {
-            "200": { description: "Active grants list.", content: { "application/json": { schema: { type: "object" } } } },
+            "200": { description: "Active integrations list (`kind: \"api_key\" | \"oauth\"`).", content: { "application/json": { schema: { type: "object" } } } },
             "401": { description: "Unauthorized." },
-            "403": { description: "Requires owner (`*`) or first-party Interleaf session." },
+            "403": { description: "Requires owner (`*`) or first-party Interleaf / route.bible session." },
           },
         },
         post: {
           tags: ["Auth"],
           operationId: "createPersonalAccessToken",
-          summary: "Mint a scoped Personal Access Token (`pat:<name>`) for scripts, third-party apps, CLI, or MCP",
+          summary: "Mint a scoped User API Key (`pat:<name>`) for third-party apps, scripts, CLI, or MCP",
           security: [{ bearerAuth: [] }],
           requestBody: {
             required: true,
@@ -430,22 +430,51 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
             },
           },
           responses: {
-            "201": { description: "Minted PAT (token is shown once).", content: { "application/json": { schema: { type: "object" } } } },
+            "201": { description: "Minted User API Key (token is shown once).", content: { "application/json": { schema: { type: "object" } } } },
             "401": { description: "Unauthorized." },
-            "403": { description: "Requires owner (`*`) or first-party Interleaf session within granted scopes." },
+            "403": { description: "Requires owner (`*`) or first-party Interleaf / route.bible session within granted scopes." },
           },
         },
       },
       "/api/me/grants/{id}": {
+        patch: {
+          tags: ["Auth"],
+          operationId: "updateGrant",
+          summary: "Update scopes on an OAuth integration or rename/re-scope/rotate a User API Key",
+          security: [{ bearerAuth: [] }],
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    name: { type: "string", minLength: 1, maxLength: 60 },
+                    scopes: { type: "array", items: { type: "string" } },
+                    rotate: { type: "boolean", description: "When true on an API key, replaces its secret and returns the new `token` once." },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "Updated integration metadata (and rotated `token` when `rotate: true`).", content: { "application/json": { schema: { type: "object" } } } },
+            "401": { description: "Unauthorized." },
+            "403": { description: "Requires owner (`*`) or first-party session within granted scopes." },
+            "404": { description: "Integration not found." },
+          },
+        },
         delete: {
           tags: ["Auth"],
           operationId: "revokeGrant",
-          summary: "Revoke an OAuth grant or Personal Access Token immediately",
+          summary: "Revoke any OAuth integration or User API Key immediately",
           security: [{ bearerAuth: [] }],
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
           responses: {
-            "200": { description: "Grant revoked and active WebSockets closed." },
+            "200": { description: "Integration revoked and active WebSockets closed." },
             "401": { description: "Unauthorized." },
+            "403": { description: "Requires owner (`*`) or first-party Interleaf / route.bible session." },
           },
         },
       },

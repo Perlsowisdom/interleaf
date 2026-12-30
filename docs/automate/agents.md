@@ -48,20 +48,18 @@ Both expose the same 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_v
 }
 ```
 
-## 3. Direct HTTP Proposals & Structured Edits (`/v1/leaf`)
+## 3. User API Keys, OAuth 2.1 & Direct HTTP Edits (`/v1/leaf`)
 
-Append proposals safely with a `leaf:propose` token (`PUT`, `human:*`, `verified`, and JSON `ops` are rejected with `403`; syntax errors return `422` diagnostics):
+Both **User API Keys** (`sv2.*`) and **zero-registration OAuth 2.1 + PKCE** are approved for `/v1/leaf` and `/mcp`. Create, edit scopes, rotate, or revoke any integration in **Sync → Integrations** (Interleaf Web/iOS), on `account.route.bible`, or via `interleaf token create study-agent --scope propose`. Full schema: [`/openapi.json`](/openapi.json).
 
 ```bash
+# Append-only proposal (`leaf:propose`, union-merged)
 curl -X PATCH https://account.route.bible/v1/leaf \
   -H "Authorization: Bearer $INTERLEAF_PROPOSE_TOKEN" \
   -H "Content-Type: text/plain; charset=utf-8" \
   --data-binary $'by ai:study-assistant\n\n@ROM.8.1\n  xref -> ISA.53.5 [rel fulfills]\n'
-```
 
-Or apply line-preserving JSON `ops` with `leaf:write` (or `highlights:write` / `notes:write` / `schedules:write`):
-
-```bash
+# Line-preserving JSON ops (`leaf:write`; optional If-Match returns 412 on stale rev)
 curl -X PATCH https://account.route.bible/v1/leaf \
   -H "Authorization: Bearer $INTERLEAF_WRITE_TOKEN" \
   -H "Content-Type: application/json" \

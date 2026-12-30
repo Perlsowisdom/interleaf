@@ -3,801 +3,191 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Interleaf Flat List — API Key Example</title>
+  <title>Interleaf Flat List</title>
   <style>
     :root {
-      --bg: #fdfcf9;
-      --subtle: #f4f4f2;
-      --border: rgba(24, 24, 26, 0.12);
-      --border-strong: rgba(24, 24, 26, 0.24);
-      --ink: #18181a;
-      --ink-soft: #575654;
-      --ink-faint: #7d7c78;
-      --accent: #c33d29;
-      --accent-ink: #9d2b1b;
-      --accent-soft: rgba(195, 61, 41, 0.1);
-      --ai: #683ea1;
-      --ai-soft: rgba(104, 62, 161, 0.1);
-      --ok: #1d6840;
-      --ok-soft: rgba(29, 104, 64, 0.1);
-      --font-ui: -apple-system, BlinkMacSystemFont, "Source Sans 3", "Segoe UI", sans-serif;
-      --font-serif: "Newsreader", "Literata", Georgia, serif;
-      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      --rad: 4px;
+      color-scheme: light dark;
+      --bg: light-dark(#fdfcf9, #1b1a18);
+      --sub: light-dark(#f4f4f2, #23211e);
+      --bd: light-dark(rgba(24,24,26,.12), rgba(242,237,226,.14));
+      --bds: light-dark(rgba(24,24,26,.25), rgba(242,237,226,.26));
+      --ink: light-dark(#18181a, #f2ede2);
+      --soft: light-dark(#575654, #a8a094);
+      --acc: light-dark(#c33d29, #f07867);
+      --ai: light-dark(#683ea1, #c2a0f2);
+      --ok: light-dark(#1d6840, #6cd09a);
     }
-
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #1b1a18;
-        --subtle: #23211e;
-        --border: rgba(242, 237, 226, 0.13);
-        --border-strong: rgba(242, 237, 226, 0.24);
-        --ink: #f2ede2;
-        --ink-soft: #a8a094;
-        --ink-faint: #787167;
-        --accent: #f07867;
-        --accent-ink: #f07867;
-        --accent-soft: rgba(240, 120, 103, 0.14);
-        --ai: #c2a0f2;
-        --ai-soft: rgba(194, 160, 242, 0.14);
-        --ok: #6cd09a;
-        --ok-soft: rgba(108, 208, 154, 0.14);
-      }
-    }
-
     * { box-sizing: border-box; }
-
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--ink);
-      font-family: var(--font-ui);
-      font-size: 14px;
-      line-height: 1.5;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    main {
-      max-width: 720px;
-      margin: 0 auto;
-      padding: 28px 20px 64px;
-    }
-
-    header {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 12px;
-      padding-bottom: 14px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    h1 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 700;
-      letter-spacing: -0.01em;
-    }
-
-    .meta {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      font-variant-numeric: tabular-nums;
-      color: var(--ink-soft);
-    }
-
-    .row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .connect-form {
-      margin-top: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    input, select, button {
-      font: inherit;
-      color: var(--ink);
-      border-radius: var(--rad);
-    }
-
-    input[type="text"], input[type="password"], input[type="search"], input[type="url"] {
-      height: 36px;
-      padding: 0 10px;
-      background: var(--bg);
-      border: 1px solid var(--border-strong);
-      font-size: 14px;
-      min-width: 0;
-      flex: 1 1 auto;
-    }
-
-    input[type="password"], .mono {
-      font-family: var(--font-mono);
-      font-size: 12.5px;
-    }
-
-    input:focus-visible, button:focus-visible {
-      outline: none;
-      border-color: var(--accent);
-      box-shadow: inset 0 0 0 1px var(--accent);
-    }
-
-    button {
-      height: 36px;
-      padding: 0 14px;
-      border: 1px solid var(--border-strong);
-      background: transparent;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-    }
-
-    button.primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: var(--bg);
-    }
-
-    button.sm {
-      height: 28px;
-      padding: 0 10px;
-      font-size: 12px;
-    }
-
-    button.ghost {
-      border-color: transparent;
-      color: var(--ink-soft);
-    }
-
-    button.ghost:hover { background: var(--subtle); color: var(--ink); }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-
-    .toolbar {
-      margin-top: 16px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .tabs {
-      display: inline-flex;
-      gap: 4px;
-    }
-
-    .tab {
-      height: 28px;
-      padding: 0 9px;
-      font-size: 12px;
-      border-color: transparent;
-      color: var(--ink-soft);
-    }
-
-    .tab[aria-pressed="true"] {
-      background: var(--subtle);
-      color: var(--ink);
-      border-color: var(--border-strong);
-    }
-
-    .composer {
-      margin-top: 12px;
-      display: flex;
-      gap: 8px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .composer .ref-input {
-      flex: 0 0 124px;
-      font-family: var(--font-mono);
-      font-size: 12.5px;
-      text-transform: uppercase;
-    }
-
-    .error {
-      margin-top: 12px;
-      padding: 8px 10px;
-      border: 1px solid var(--accent);
-      border-radius: var(--rad);
-      background: var(--accent-soft);
-      color: var(--accent-ink);
-      font-size: 12.5px;
-    }
-
-    ul.flat-list {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-    }
-
-    ul.flat-list li {
-      padding: 11px 0;
-      border-bottom: 1px solid var(--border);
-      display: grid;
-      grid-template-columns: 110px minmax(0, 1fr) auto;
-      gap: 10px;
-      align-items: baseline;
-    }
-
-    @media (max-width: 600px) {
-      ul.flat-list li {
-        grid-template-columns: minmax(0, 1fr) auto;
-      }
-      ul.flat-list .item-body {
-        grid-column: 1 / -1;
-      }
-      input[type="text"], input[type="password"], input[type="search"], input[type="url"] {
-        font-size: 16px;
-      }
-    }
-
-    .item-ref {
-      font-family: var(--font-mono);
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--accent-ink);
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .item-body {
-      min-width: 0;
-      font-family: var(--font-serif);
-      font-size: 15px;
-      line-height: 1.5;
-      color: var(--ink);
-      word-break: break-word;
-    }
-
-    .item-tags {
-      display: inline-flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-left: 6px;
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--ink-soft);
-    }
-
-    .item-meta {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-family: var(--font-mono);
-      font-size: 11px;
-      font-variant-numeric: tabular-nums;
-      color: var(--ink-faint);
-      white-space: nowrap;
-    }
-
-    .pill {
-      padding: 1px 6px;
-      border-radius: var(--rad);
-      background: var(--subtle);
-      color: var(--ink-soft);
-      font-family: var(--font-mono);
-      font-size: 10.5px;
-      font-weight: 600;
-    }
-
-    .pill.is-ai { background: var(--ai-soft); color: var(--ai); }
-    .pill.is-ok { background: var(--ok-soft); color: var(--ok); }
-
-    .empty {
-      padding: 36px 0;
-      color: var(--ink-faint);
-      font-size: 13px;
-    }
-
-    details.origin-toggle {
-      font-size: 12px;
-      color: var(--ink-soft);
-    }
-
-    details.origin-toggle summary {
-      cursor: pointer;
-      user-select: none;
-    }
-
-    details.origin-toggle .row {
-      margin-top: 8px;
-    }
-
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Source Sans 3", sans-serif; }
+    main { max-width: 720px; margin: 0 auto; padding: 24px 18px 56px; }
+    header, .row { display: flex; align-items: center; gap: 8px; }
+    header { justify-content: space-between; padding-bottom: 12px; border-bottom: 1px solid var(--bd); }
+    h1 { margin: 0; font-size: 16px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-variant-numeric: tabular-nums; }
+    input, select, button { font: inherit; color: var(--ink); height: 34px; border-radius: 4px; border: 1px solid var(--bds); background: var(--bg); padding: 0 10px; }
+    input { flex: 1 1 auto; min-width: 0; }
+    input:focus-visible, select:focus-visible, button:focus-visible { outline: none; border-color: var(--acc); box-shadow: inset 0 0 0 1px var(--acc); }
+    button { font-weight: 600; cursor: pointer; white-space: nowrap; }
+    button.primary { background: var(--acc); border-color: var(--acc); color: var(--bg); }
+    button.ghost { border-color: transparent; color: var(--soft); height: 28px; padding: 0 8px; font-size: 12px; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .bar { margin-top: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--bd); }
+    .ref { flex: 0 0 116px; text-transform: uppercase; }
+    .err { margin-top: 10px; padding: 7px 10px; border: 1px solid var(--acc); border-radius: 4px; color: var(--acc); font-size: 12.5px; }
+    ul { list-style: none; margin: 0; padding: 0; }
+    li { display: grid; grid-template-columns: 108px minmax(0,1fr) auto; gap: 10px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--bd); }
+    .body { font: 15px/1.5 Georgia, serif; word-break: break-word; }
+    .pill { padding: 1px 6px; border-radius: 4px; background: var(--sub); color: var(--soft); font-weight: 600; font-size: 11px; }
+    .pill.ai { color: var(--ai); }
+    .pill.ok { color: var(--ok); }
     [hidden] { display: none !important; }
+    @media (max-width: 580px) { li { grid-template-columns: 1fr auto; } .body { grid-column: 1 / -1; } input { font-size: 16px; } }
   </style>
 </head>
 <body>
   <main>
     <header>
-      <h1 id="doc-title">Interleaf Flat List</h1>
-      <div class="meta">
-        <span id="status-pill" class="pill" hidden></span>
-        <span id="count-label"></span>
-        <button id="refresh-btn" class="sm ghost" type="button" hidden aria-label="Refresh">Refresh</button>
-        <button id="disconnect-btn" class="sm ghost" type="button" hidden>Disconnect</button>
+      <h1 id="title">Interleaf Flat List</h1>
+      <div class="row mono">
+        <span id="scope" class="pill" hidden></span>
+        <span id="count"></span>
+        <button id="out" class="ghost" type="button" hidden>Disconnect</button>
       </div>
     </header>
 
-    <form id="connect-form" class="connect-form">
-      <div class="row">
-        <input
-          id="key-input"
-          type="password"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="Paste Interleaf API key (sv2...)"
-          aria-label="Interleaf API key"
-          required
-        />
-        <button id="connect-btn" class="primary" type="submit">Connect</button>
-      </div>
-      <details class="origin-toggle">
-        <summary>API origin</summary>
-        <div class="row">
-          <input
-            id="origin-input"
-            type="url"
-            class="mono"
-            value="https://account.route.bible"
-            aria-label="Interleaf API origin"
-          />
-        </div>
-      </details>
+    <form id="login" class="row bar">
+      <input id="key" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="Paste Interleaf API key (sv2...)" required />
+      <button id="go" class="primary" type="submit">Connect</button>
     </form>
 
-    <div id="error-box" class="error" role="alert" hidden></div>
+    <div id="err" class="err" role="alert" hidden></div>
 
-    <section id="app-view" hidden>
-      <div class="toolbar">
-        <div class="tabs" role="group" aria-label="Filter kind">
-          <button class="tab" type="button" data-kind="all" aria-pressed="true">All</button>
-          <button class="tab" type="button" data-kind="note" aria-pressed="false">Notes</button>
-          <button class="tab" type="button" data-kind="mark" aria-pressed="false">Marks</button>
-          <button class="tab" type="button" data-kind="xref" aria-pressed="false">Xrefs</button>
-          <button class="tab" type="button" data-kind="read" aria-pressed="false">Reads</button>
-        </div>
-        <input id="filter-input" type="search" placeholder="Filter ref, text, #tag" aria-label="Filter artifacts" />
+    <section id="app" hidden>
+      <div class="row bar">
+        <select id="kind" aria-label="Filter kind">
+          <option value="all">All</option><option value="note">Notes</option><option value="mark">Marks</option><option value="xref">Xrefs</option><option value="read">Reads</option>
+        </select>
+        <input id="q" type="search" placeholder="Filter ref, text, #tag" aria-label="Filter" />
       </div>
 
-      <form id="composer-form" class="composer" hidden>
-        <input
-          id="ref-input"
-          class="ref-input"
-          type="text"
-          placeholder="ROM.8.28"
-          aria-label="OSIS passage reference"
-          required
-        />
-        <input
-          id="note-input"
-          type="text"
-          placeholder="Add a note"
-          aria-label="Note text"
-          required
-        />
-        <button id="add-btn" class="primary" type="submit">Add</button>
+      <form id="add" class="row bar" hidden>
+        <input id="ref" class="mono ref" type="text" placeholder="ROM.8.28" required />
+        <input id="note" type="text" placeholder="Add a note" required />
+        <button id="save" class="primary" type="submit">Add</button>
       </form>
 
-      <ul id="flat-list" class="flat-list"></ul>
-      <div id="empty-state" class="empty" hidden>No matching artifacts.</div>
+      <ul id="list"></ul>
     </section>
   </main>
 
   <script>
     (() => {
-      const STORAGE_KEY = "interleaf.flatlist.key";
-      const STORAGE_ORIGIN = "interleaf.flatlist.origin";
+      const $ = (id) => document.getElementById(id);
+      const origin = (new URLSearchParams(location.search).get("origin") || "https://account.route.bible").replace(/\/+$/, "");
+      const S = { key: "", scopes: [], etag: null, doc: null, ws: null, backoff: 1000, timer: null };
+      const canWrite = () => S.scopes.some((s) => s === "*" || s === "leaf:write" || s === "notes:write");
+      const canPropose = () => canWrite() || S.scopes.includes("leaf:propose");
+      const showErr = (m = "") => { $("err").textContent = m; $("err").hidden = !m; };
 
-      const els = {
-        title: document.getElementById("doc-title"),
-        statusPill: document.getElementById("status-pill"),
-        countLabel: document.getElementById("count-label"),
-        refreshBtn: document.getElementById("refresh-btn"),
-        disconnectBtn: document.getElementById("disconnect-btn"),
-        connectForm: document.getElementById("connect-form"),
-        keyInput: document.getElementById("key-input"),
-        originInput: document.getElementById("origin-input"),
-        connectBtn: document.getElementById("connect-btn"),
-        errorBox: document.getElementById("error-box"),
-        appView: document.getElementById("app-view"),
-        filterInput: document.getElementById("filter-input"),
-        tabs: Array.from(document.querySelectorAll(".tab")),
-        composerForm: document.getElementById("composer-form"),
-        refInput: document.getElementById("ref-input"),
-        noteInput: document.getElementById("note-input"),
-        addBtn: document.getElementById("add-btn"),
-        flatList: document.getElementById("flat-list"),
-        emptyState: document.getElementById("empty-state"),
+      const closeWs = () => {
+        clearTimeout(S.timer); S.timer = null;
+        if (S.ws) { const w = S.ws; S.ws = null; try { w.close(1000); } catch {} }
       };
 
-      const state = {
-        origin: "https://account.route.bible",
-        token: "",
-        scopes: [],
-        etag: null,
-        doc: null,
-        kind: "all",
-        filter: "",
-        ws: null,
-        reconnectTimer: null,
-        reconnectMs: 1000,
-      };
-
-      function showError(msg) {
-        if (!msg) {
-          els.errorBox.hidden = true;
-          els.errorBox.textContent = "";
-          return;
-        }
-        els.errorBox.textContent = msg;
-        els.errorBox.hidden = false;
-      }
-
-      function normalizeOrigin(raw) {
-        const trimmed = (raw || "").trim().replace(/\/+$/, "");
-        return trimmed || "https://account.route.bible";
-      }
-
-      function formatActor(blame) {
-        const by = (blame && blame.by) || "";
-        if (by.startsWith("human:")) return { label: by.slice(6), isAi: false };
-        if (by) return { label: by, isAi: by.startsWith("ai:") || by.startsWith("source:") };
-        return { label: "", isAi: false };
-      }
-
-      function hasWriteScope() {
-        return state.scopes.includes("*") || state.scopes.includes("leaf:write") || state.scopes.includes("notes:write");
-      }
-
-      function hasProposeScope() {
-        return hasWriteScope() || state.scopes.includes("leaf:propose");
-      }
-
-      function closeSocket() {
-        if (state.reconnectTimer !== null) {
-          clearTimeout(state.reconnectTimer);
-          state.reconnectTimer = null;
-        }
-        if (state.ws) {
-          const sock = state.ws;
-          state.ws = null;
-          try { sock.close(1000, "disconnect"); } catch {}
-        }
-      }
-
-      function scheduleReconnect() {
-        if (!state.token || document.hidden || state.reconnectTimer !== null) return;
-        const delay = state.reconnectMs;
-        state.reconnectMs = Math.min(30000, delay * 2);
-        state.reconnectTimer = setTimeout(() => {
-          state.reconnectTimer = null;
-          openPokeSocket();
-          void fetchLeaf(false).catch(() => {});
-        }, delay);
-      }
-
-      function openPokeSocket() {
-        closeSocket();
-        if (!state.token) return;
-        try {
-          const wsUrl = new URL("/v1/leaf", state.origin);
-          wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
-          const ws = new WebSocket(wsUrl.toString(), ["interleaf-poke-v1", `token.${state.token}`]);
-          ws.addEventListener("open", () => {
-            state.reconnectMs = 1000;
-          });
-          ws.addEventListener("message", (ev) => {
-            try {
-              const msg = JSON.parse(String(ev.data || "{}"));
-              if (typeof msg.rev === "number") void fetchLeaf(false).catch(() => {});
-            } catch {}
-          });
-          ws.addEventListener("close", (ev) => {
-            if (state.ws === ws) state.ws = null;
-            if (ev.code === 4001) {
-              showError("API key revoked or expired.");
-              return;
-            }
-            scheduleReconnect();
-          });
-          state.ws = ws;
-        } catch {}
-      }
-
-      function describeArtifact(a) {
-        if (a.kind === "note") return a.text || "";
-        if (a.kind === "mark") return a.quote ? `"${a.quote}" (${a.style})` : `${a.style} highlight`;
-        if (a.kind === "xref") return `${a.bidirectional ? "↔" : "→"} ${a.to}${a.rel ? ` (${a.rel})` : ""}`;
-        if (a.kind === "read") return `Read ${a.date || ""}${a.plan ? ` · ${a.plan}` : ""}`.trim();
-        return "";
-      }
-
-      function artifactRef(a) {
-        return a.kind === "xref" ? a.from : (a.ref || "");
-      }
-
-      function renderList() {
-        const all = (state.doc && Array.isArray(state.doc.artifacts)) ? state.doc.artifacts : [];
-        const q = state.filter.trim().toLowerCase();
-        const filtered = all.filter((a) => {
-          if (state.kind !== "all" && a.kind !== state.kind) return false;
-          if (!q) return true;
-          const hay = [
-            artifactRef(a),
-            a.kind,
-            describeArtifact(a),
-            ...(Array.isArray(a.tags) ? a.tags : []),
-            (a.blame && a.blame.by) || "",
-          ].join(" ").toLowerCase();
-          return hay.includes(q);
-        });
-
-        els.countLabel.textContent = `${filtered.length} / ${all.length}`;
-        els.flatList.replaceChildren();
-        els.emptyState.hidden = filtered.length > 0;
-
-        for (const item of filtered) {
-          const li = document.createElement("li");
-
-          const refEl = document.createElement("span");
-          refEl.className = "item-ref";
-          refEl.textContent = artifactRef(item);
-
-          const bodyEl = document.createElement("span");
-          bodyEl.className = "item-body";
-          bodyEl.textContent = describeArtifact(item);
-          if (Array.isArray(item.tags) && item.tags.length > 0) {
-            const tagsEl = document.createElement("span");
-            tagsEl.className = "item-tags";
-            tagsEl.textContent = item.tags.join(" ");
-            bodyEl.appendChild(tagsEl);
-          }
-
-          const metaEl = document.createElement("span");
-          metaEl.className = "item-meta";
-
-          const kindPill = document.createElement("span");
-          kindPill.className = "pill";
-          kindPill.textContent = item.kind;
-          metaEl.appendChild(kindPill);
-
-          const blame = item.blame || {};
-          const actor = formatActor(blame);
-          if (blame.status === "proposed") {
-            const propPill = document.createElement("span");
-            propPill.className = "pill is-ai";
-            propPill.textContent = actor.label || "proposed";
-            metaEl.appendChild(propPill);
-          } else if (blame.verifiedBy && actor.isAi) {
-            const verPill = document.createElement("span");
-            verPill.className = "pill is-ok";
-            verPill.textContent = `verified · ${actor.label}`;
-            metaEl.appendChild(verPill);
-          } else if (blame.actorKind === "source" && actor.label) {
-            const srcPill = document.createElement("span");
-            srcPill.className = "pill";
-            srcPill.textContent = actor.label;
-            metaEl.appendChild(srcPill);
-          }
-
-          if (blame.date) {
-            const dateEl = document.createElement("span");
-            dateEl.textContent = blame.date;
-            metaEl.appendChild(dateEl);
-          }
-
-          li.append(refEl, bodyEl, metaEl);
-          els.flatList.appendChild(li);
-        }
-      }
-
-      async function fetchLeaf(force) {
-        if (!state.token) return;
-        const headers = {
-          Authorization: `Bearer ${state.token}`,
-          Accept: "application/json",
+      const openWs = () => {
+        closeWs();
+        if (!S.key) return;
+        const u = new URL("/v1/leaf", origin); u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+        const ws = new WebSocket(u, ["interleaf-poke-v1", `token.${S.key}`]);
+        ws.onopen = () => { S.backoff = 1000; };
+        ws.onmessage = (e) => { try { if (typeof JSON.parse(e.data).rev === "number") void load(false); } catch {} };
+        ws.onclose = (e) => {
+          if (S.ws === ws) S.ws = null;
+          if (e.code === 4001) return showErr("API key revoked or expired.");
+          if (S.key && !document.hidden) S.timer = setTimeout(() => { S.backoff = Math.min(30000, S.backoff * 2); openWs(); void load(false); }, S.backoff);
         };
-        if (!force && state.etag) headers["If-None-Match"] = state.etag;
+        S.ws = ws;
+      };
 
-        const res = await fetch(`${state.origin}/v1/leaf`, { headers });
+      const describe = (a) =>
+        a.kind === "note" ? a.text || "" :
+        a.kind === "mark" ? (a.quote ? `"${a.quote}" (${a.style})` : `${a.style} highlight`) :
+        a.kind === "xref" ? `${a.bidirectional ? "↔" : "→"} ${a.to}${a.rel ? ` (${a.rel})` : ""}` :
+        `Read ${a.date || ""}${a.plan ? ` · ${a.plan}` : ""}`.trim();
+
+      const render = () => {
+        const all = S.doc?.artifacts || [];
+        const k = $("kind").value, q = $("q").value.trim().toLowerCase();
+        const rows = all.filter((a) => (k === "all" || a.kind === k) && (!q || `${a.ref || a.from} ${a.kind} ${describe(a)} ${(a.tags || []).join(" ")}`.toLowerCase().includes(q)));
+        $("count").textContent = `${rows.length} / ${all.length}`;
+        $("list").replaceChildren(...rows.map((a) => {
+          const li = document.createElement("li");
+          const r = Object.assign(document.createElement("span"), { className: "mono", style: "color:var(--acc);font-weight:600", textContent: a.kind === "xref" ? a.from : a.ref });
+          const b = Object.assign(document.createElement("span"), { className: "body", textContent: describe(a) + (a.tags?.length ? ` ${a.tags.join(" ")}` : "") });
+          const m = Object.assign(document.createElement("span"), { className: "row mono" });
+          m.append(Object.assign(document.createElement("span"), { className: "pill", textContent: a.kind }));
+          const bl = a.blame || {}, by = (bl.by || "").replace(/^human:/, "");
+          if (bl.status === "proposed") m.append(Object.assign(document.createElement("span"), { className: "pill ai", textContent: by || "proposed" }));
+          else if (bl.verifiedBy && /^(ai|source):/.test(bl.by || "")) m.append(Object.assign(document.createElement("span"), { className: "pill ok", textContent: `verified · ${by}` }));
+          else if (bl.actorKind === "source" && by) m.append(Object.assign(document.createElement("span"), { className: "pill", textContent: by }));
+          li.append(r, b, m);
+          return li;
+        }));
+      };
+
+      const load = async (force) => {
+        const headers = { Authorization: `Bearer ${S.key}`, Accept: "application/json" };
+        if (!force && S.etag) headers["If-None-Match"] = S.etag;
+        const res = await fetch(`${origin}/v1/leaf`, { headers });
         if (res.status === 304) return;
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || `HTTP ${res.status}`);
-        }
-        state.etag = res.headers.get("ETag");
-        state.doc = await res.json();
-        els.title.textContent = (state.doc.header && state.doc.header.title) || "Interleaf Flat List";
-        renderList();
-      }
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+        S.etag = res.headers.get("ETag");
+        S.doc = await res.json();
+        $("title").textContent = S.doc.header?.title || "Interleaf Flat List";
+        render();
+      };
 
-      async function connect(token, origin) {
-        showError("");
-        state.origin = normalizeOrigin(origin);
-        state.token = token.trim();
-        state.etag = null;
-        els.connectBtn.disabled = true;
+      const connect = async (key) => {
+        showErr(); S.key = key.trim(); S.etag = null; $("go").disabled = true;
         try {
-          const [meRes] = await Promise.all([
-            fetch(`${state.origin}/auth/me`, {
-              headers: { Authorization: `Bearer ${state.token}`, Accept: "application/json" },
-            }).catch(() => null),
-            fetchLeaf(true),
-          ]);
-          if (meRes && meRes.ok) {
-            const me = await meRes.json().catch(() => ({}));
-            state.scopes = Array.isArray(me.scopes) ? me.scopes : [];
-          } else {
-            state.scopes = [];
-          }
-          try {
-            sessionStorage.setItem(STORAGE_KEY, state.token);
-            sessionStorage.setItem(STORAGE_ORIGIN, state.origin);
-          } catch {}
+          const [me] = await Promise.all([fetch(`${origin}/auth/me`, { headers: { Authorization: `Bearer ${S.key}` } }).catch(() => null), load(true)]);
+          S.scopes = me?.ok ? ((await me.json().catch(() => ({}))).scopes || []) : [];
+          sessionStorage.setItem("il.key", S.key);
+          const mode = canWrite() ? "write" : canPropose() ? "propose" : "read";
+          $("scope").textContent = mode; $("scope").className = `pill ${mode === "propose" ? "ai" : mode === "write" ? "ok" : ""}`;
+          $("scope").hidden = $("out").hidden = $("app").hidden = false;
+          $("login").hidden = true;
+          $("add").hidden = !canPropose();
+          $("save").textContent = canWrite() ? "Add" : "Propose";
+          $("note").placeholder = canWrite() ? "Add a note" : "Propose a note";
+          openWs();
+        } catch (e) { S.key = ""; showErr(e.message || "Could not connect."); } finally { $("go").disabled = false; }
+      };
 
-          const scopeText = hasWriteScope()
-            ? "write"
-            : hasProposeScope()
-              ? "propose"
-              : "read";
-          els.statusPill.textContent = scopeText;
-          els.statusPill.className = `pill ${scopeText === "propose" ? "is-ai" : scopeText === "write" ? "is-ok" : ""}`;
-          els.statusPill.hidden = false;
+      $("login").onsubmit = (e) => { e.preventDefault(); void connect($("key").value); };
+      $("out").onclick = () => { closeWs(); S.key = ""; S.doc = S.etag = null; sessionStorage.removeItem("il.key"); $("login").hidden = false; $("app").hidden = $("out").hidden = $("scope").hidden = true; $("count").textContent = ""; $("title").textContent = "Interleaf Flat List"; $("key").value = ""; showErr(); };
+      $("kind").onchange = $("q").oninput = render;
 
-          els.connectForm.hidden = true;
-          els.appView.hidden = false;
-          els.refreshBtn.hidden = false;
-          els.disconnectBtn.hidden = false;
-
-          const canCompose = hasProposeScope();
-          els.composerForm.hidden = !canCompose;
-          els.addBtn.textContent = hasWriteScope() ? "Add" : "Propose";
-          els.noteInput.placeholder = hasWriteScope() ? "Add a note" : "Propose a note";
-
-          openPokeSocket();
-        } catch (err) {
-          state.token = "";
-          showError(err instanceof Error ? err.message : "Could not connect with API key.");
-        } finally {
-          els.connectBtn.disabled = false;
-        }
-      }
-
-      function disconnect() {
-        closeSocket();
-        state.token = "";
-        state.doc = null;
-        state.etag = null;
-        state.scopes = [];
-        try { sessionStorage.removeItem(STORAGE_KEY); } catch {}
-        els.title.textContent = "Interleaf Flat List";
-        els.countLabel.textContent = "";
-        els.statusPill.hidden = true;
-        els.refreshBtn.hidden = true;
-        els.disconnectBtn.hidden = true;
-        els.appView.hidden = true;
-        els.connectForm.hidden = false;
-        els.keyInput.value = "";
-        els.keyInput.focus();
-        showError("");
-      }
-
-      els.connectForm.addEventListener("submit", (e) => {
+      $("add").onsubmit = async (e) => {
         e.preventDefault();
-        void connect(els.keyInput.value, els.originInput.value);
-      });
-
-      els.disconnectBtn.addEventListener("click", disconnect);
-      els.refreshBtn.addEventListener("click", () => {
-        showError("");
-        void fetchLeaf(true).catch((err) => showError(err.message));
-      });
-
-      els.filterInput.addEventListener("input", () => {
-        state.filter = els.filterInput.value;
-        renderList();
-      });
-
-      for (const tab of els.tabs) {
-        tab.addEventListener("click", () => {
-          state.kind = tab.dataset.kind || "all";
-          for (const t of els.tabs) t.setAttribute("aria-pressed", String(t === tab));
-          renderList();
-        });
-      }
-
-      els.composerForm.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const ref = els.refInput.value.trim().toUpperCase();
-        const text = els.noteInput.value.trim();
-        if (!ref || !text || !state.token) return;
-        showError("");
-        els.addBtn.disabled = true;
+        const ref = $("ref").value.trim().toUpperCase(), text = $("note").value.trim();
+        if (!ref || !text) return;
+        showErr(); $("save").disabled = true;
         try {
-          let res;
-          if (hasWriteScope()) {
-            const headers = {
-              Authorization: `Bearer ${state.token}`,
-              "Content-Type": "application/json",
-              Accept: "application/json",
-              "Idempotency-Key": crypto.randomUUID(),
-            };
-            if (state.etag) headers["If-Match"] = state.etag;
-            res = await fetch(`${state.origin}/v1/leaf`, {
-              method: "PATCH",
-              headers,
-              body: JSON.stringify({ ops: [{ op: "note.set", ref, text }] }),
-            });
-            if (res.status === 412) {
-              await fetchLeaf(true);
-              showError("Study changed in another app — refreshed. Submit again to apply.");
-              return;
-            }
-          } else {
-            const indented = text.split(/\r?\n/).map((line) => `    ${line}`).join("\n");
-            const fragment = `by source:flat-list\n\n@${ref}\n  note:\n${indented}\n`;
-            res = await fetch(`${state.origin}/v1/leaf`, {
-              method: "PATCH",
-              headers: {
-                Authorization: `Bearer ${state.token}`,
-                "Content-Type": "text/plain; charset=utf-8",
-                Accept: "application/json",
-                "Idempotency-Key": crypto.randomUUID(),
-              },
-              body: fragment,
-            });
-          }
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            throw new Error(err.error || `Write failed (HTTP ${res.status})`);
-          }
-          els.noteInput.value = "";
-          await fetchLeaf(true);
-        } catch (err) {
-          showError(err instanceof Error ? err.message : "Could not save note.");
-        } finally {
-          els.addBtn.disabled = false;
-        }
-      });
+          const headers = { Authorization: `Bearer ${S.key}`, Accept: "application/json", "Idempotency-Key": crypto.randomUUID() };
+          const res = canWrite()
+            ? await fetch(`${origin}/v1/leaf`, { method: "PATCH", headers: { ...headers, "Content-Type": "application/json", ...(S.etag ? { "If-Match": S.etag } : {}) }, body: JSON.stringify({ ops: [{ op: "note.set", ref, text }] }) })
+            : await fetch(`${origin}/v1/leaf`, { method: "PATCH", headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" }, body: `by source:flat-list\n\n@${ref}\n  note:\n${text.split(/\r?\n/).map((l) => `    ${l}`).join("\n")}\n` });
+          if (res.status === 412) { await load(true); return showErr("Study changed elsewhere — refreshed. Submit again to apply."); }
+          if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+          $("note").value = ""; await load(true);
+        } catch (err) { showErr(err.message || "Could not save."); } finally { $("save").disabled = false; }
+      };
 
-      function refreshOnReturn() {
-        if (!state.token || document.hidden) return;
-        void fetchLeaf(false).catch(() => {});
-        if (!state.ws || state.ws.readyState === WebSocket.CLOSED) {
-          state.reconnectMs = 1000;
-          openPokeSocket();
-        }
-      }
-
-      document.addEventListener("visibilitychange", refreshOnReturn);
-      window.addEventListener("focus", refreshOnReturn);
-      window.addEventListener("online", refreshOnReturn);
-
-      const params = new URLSearchParams(location.search);
-      const urlOrigin = params.get("origin");
-      const savedOrigin = (() => { try { return sessionStorage.getItem(STORAGE_ORIGIN); } catch { return null; } })();
-      const savedKey = (() => { try { return sessionStorage.getItem(STORAGE_KEY); } catch { return null; } })();
-      els.originInput.value = normalizeOrigin(urlOrigin || savedOrigin || els.originInput.value);
-      if (savedKey) {
-        els.keyInput.value = savedKey;
-        void connect(savedKey, els.originInput.value);
-      }
+      const wake = () => { if (S.key && !document.hidden) { void load(false).catch(() => {}); if (!S.ws || S.ws.readyState === WebSocket.CLOSED) openWs(); } };
+      document.addEventListener("visibilitychange", wake); window.addEventListener("focus", wake); window.addEventListener("online", wake);
+      const saved = sessionStorage.getItem("il.key");
+      if (saved) { $("key").value = saved; void connect(saved); }
     })();
   </script>
 </body>

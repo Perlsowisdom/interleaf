@@ -64,6 +64,7 @@ pbpaste | interleaf import - --into master.leaf
 interleaf export master.leaf --format html --out study.html
 interleaf sync master.leaf ~/Vault/Bible/
 
-interleaf -f study.leaf mcp            # offline stdio MCP server
-interleaf login && interleaf --remote  # OAuth 2.1 + PKCE live /v1/leaf sync (pull / push)
+interleaf -f study.leaf mcp                              # offline stdio MCP server
+interleaf login && interleaf --remote                    # OAuth 2.1 + PKCE live /v1/leaf sync (pull / push)
+interleaf token create flat-list --scope propose         # mint scoped sv2.* API key (list | create | revoke)
 ```

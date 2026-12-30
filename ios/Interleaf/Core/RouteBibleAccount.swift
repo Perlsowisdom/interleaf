@@ -148,19 +148,32 @@ enum RouteBibleApiKeyScope: String, CaseIterable, Identifiable, Sendable {
 struct RouteBibleApiKey: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let clientId: String
+    let kind: String?
+    let current: Bool?
     let scopes: [String]
     let createdAt: Int
     let expiresAt: Int
 
-    var name: String {
-        clientId.hasPrefix("pat:") ? String(clientId.dropFirst(4)) : clientId
+    var isApiKey: Bool {
+        kind == "api_key" || clientId.hasPrefix("pat:")
     }
 
-    var scopeLabel: String {
-        if scopes.contains("leaf:write") { return "Write" }
-        if scopes.contains("leaf:propose") { return "Propose" }
-        return "Read"
+    var name: String {
+        if clientId.hasPrefix("pat:") {
+            return String(clientId.dropFirst(4))
+        }
+        return clientId
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
     }
+
+    var scopePreset: RouteBibleApiKeyScope {
+        if scopes.contains("leaf:write") { return .write }
+        if scopes.contains("leaf:propose") { return .propose }
+        return .read
+    }
+
+    var scopeLabel: String { scopePreset.label }
 }
 
 struct RouteBibleBackupCommit: Codable, Equatable, Identifiable, Sendable {
@@ -1433,8 +1446,55 @@ final class RouteBibleLiveSyncClient {
         guard (200..<300).contains(http.statusCode) else {
             return (false, [], decoded?.error ?? "Could not load API keys (\(http.statusCode)).")
         }
-        let pats = (decoded?.grants ?? []).filter { $0.clientId.hasPrefix("pat:") }
-        return (true, pats, nil)
+        let items = (decoded?.grants ?? []).filter { $0.current != true }
+        return (true, items, nil)
+    }
+
+    func updateApiKey(id: String, scope: RouteBibleApiKeyScope? = nil, rotate: Bool = false) async -> (ok: Bool, key: RouteBibleApiKey?, token: String?, error: String?) {
+        guard let active = grant ?? RouteBibleKeychain.load(),
+              let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "\(active.origin)/api/me/grants/\(encoded)") else {
+            return (false, nil, nil, "Sign in to update integrations.")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "PATCH"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
+        var payload: [String: Any] = [:]
+        if let scope { payload["scopes"] = scope.scopes }
+        if rotate { payload["rotate"] = true }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse else {
+            return (false, nil, nil, "Network error updating integration.")
+        }
+        struct PatchResp: Decodable {
+            let id: String?
+            let clientId: String?
+            let kind: String?
+            let scopes: [String]?
+            let createdAt: Int?
+            let expiresAt: Int?
+            let token: String?
+            let error: String?
+        }
+        let decoded = try? JSONDecoder().decode(PatchResp.self, from: data)
+        guard (200..<300).contains(http.statusCode),
+              let rid = decoded?.id,
+              let cid = decoded?.clientId else {
+            return (false, nil, nil, decoded?.error ?? "Could not update integration (\(http.statusCode)).")
+        }
+        let key = RouteBibleApiKey(
+            id: rid,
+            clientId: cid,
+            kind: decoded?.kind,
+            current: false,
+            scopes: decoded?.scopes ?? [],
+            createdAt: decoded?.createdAt ?? 0,
+            expiresAt: decoded?.expiresAt ?? 0
+        )
+        return (true, key, decoded?.token, nil)
     }
 
     func createApiKey(name: String, scope: RouteBibleApiKeyScope, ttlDays: Int = 365) async -> (ok: Bool, key: RouteBibleApiKey?, token: String?, error: String?) {
@@ -1476,6 +1536,8 @@ final class RouteBibleLiveSyncClient {
         let key = RouteBibleApiKey(
             id: id,
             clientId: decoded?.clientId ?? "pat:\(name)",
+            kind: "api_key",
+            current: false,
             scopes: decoded?.scopes ?? scope.scopes,
             createdAt: decoded?.createdAt ?? now,
             expiresAt: decoded?.expiresAt ?? (now + ttlDays * 86_400)

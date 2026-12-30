@@ -119,30 +119,32 @@ const conv = leaf.convertDraftBlocks(sliceText, { today: "2026-12-21", headerSou
 
 `.leaf` files require no server—sync via local files, iCloud/Dropbox, or Git freely. If you also want hosted cross-device live sync, Interleaf ships an optional reference `/v1/leaf` protocol (hosted at `account.route.bible/v1/leaf` or self-hostable via `worker/`).
 
-Auth (`Authorization: Bearer <token>`):
-- **User API Key (zero OAuth code):** Ask the user for a scoped `sv2.*` key they minted in Interleaf's **API Keys** panel (Web, iOS, or `interleaf token create <app> --scope propose|read|write`) and send it as `Authorization: Bearer <key>` (`CORS: *`). See the single-file zero-dependency [`examples/flat-list.html`](https://github.com/dpshde/interleaf/blob/main/examples/flat-list.html) reference UI.
-- **Stateless OAuth 2.1 + PKCE:** Zero developer registration via `/.well-known/oauth-authorization-server` + HTTPS `client_id`, `127.0.0.1` loopback, or `POST /oauth/register`. Scopes: `leaf:read`, `leaf:propose`, `leaf:write`, or granular `{highlights,notes,schedules}:write`.
+Approved auth methods (both issue the same `Authorization: Bearer sv2.*` token, `CORS: *`, with full integration CRUD via `GET`/`POST`/`PATCH`/`DELETE /api/me/grants` in Interleaf **Sync → Integrations** and `account.route.bible`):
+- **User API Key (zero OAuth code):** Ask the user for a scoped `sv2.*` key (`leaf:propose`, `leaf:read`, or `leaf:write`) minted in **Sync → Integrations** or `interleaf token create <app> --scope propose`. See the ~190-line zero-dependency [`examples/flat-list.html`](https://github.com/dpshde/interleaf/blob/main/examples/flat-list.html).
+- **Zero-Registration OAuth 2.1 + PKCE:** 1-click user sign-in via `/.well-known/oauth-authorization-server` + HTTPS `client_id` (`https://your-app.com`), `127.0.0.1` loopback, or stateless `POST /oauth/register`. Scopes: `leaf:read`, `leaf:propose`, `leaf:write`, or `{highlights,notes,schedules}:write`.
 
 | Endpoint | Purpose |
 | --- | --- |
+| `GET /auth/me` | Inspect user display name and active key scopes (`["leaf:read"]`, `["leaf:propose"]`, `["leaf:write"]`) |
 | `GET` / `HEAD /v1/leaf` | `Accept`: `text/plain`, `application/json` (AST), `text/markdown`; `If-None-Match` → `304`; `?q=<query>` → JSON; `ETag: "<rev>"` |
-| `PATCH /v1/leaf` | `application/json` structured `ops` (`mark.set`, `note.set`, `read.set`, `xref.add`, …) or `text/plain` additive union merge (`Idempotency-Key`) |
+| `PATCH /v1/leaf` | `application/json` structured `ops` (`mark.set`, `note.set`, `read.set`, `xref.add`, …; optional `If-Match` → `412` on stale rev) or `text/plain` additive union merge (`Idempotency-Key`) |
 | `PUT /v1/leaf` | Full `.leaf` commit requiring `If-Match: "<rev>"` (`428` if missing); server 3-way merges or returns `412` with current `source` + `ETag` |
-| `GET /v1/leaf` *(WS)* | Subprotocol `interleaf-poke-v1` (+ `token.<sv2>` in browsers) streaming `{"rev": N}` pokes |
+| `GET /v1/leaf` *(WS)* | Optional live pokes: subprotocol `interleaf-poke-v1` (+ `token.<sv2>` in browsers) streaming `{"rev": N}` (stop on close code `4001`) |
 
 ```js
 const API = "https://account.route.bible/v1/leaf";
 let etag = null;
 
-// Thin read + structured write + live poke (zero WASM)
+// Thin read + guarded structured write + optional live poke (zero WASM, zero OAuth)
 const res = await fetch(API, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(etag ? { "If-None-Match": etag } : {}) } });
 if (res.status === 200) { etag = res.headers.get("ETag"); const ast = await res.json(); }
 
-await fetch(API, {
+const writeRes = await fetch(API, {
   method: "PATCH",
-  headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+  headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID(), ...(etag ? { "If-Match": etag } : {}) },
   body: JSON.stringify({ ops: [{ op: "note.set", ref: "ROM.8.1", text: "Forensic acquittal." }] }),
 });
+if (writeRes.status === 412) { /* refresh via GET /v1/leaf before retrying */ }
 
 const ws = new WebSocket("wss://account.route.bible/v1/leaf", ["interleaf-poke-v1", `token.${token}`]);
 ```

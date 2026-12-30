@@ -89,6 +89,7 @@ struct StudyControlsSheet: View {
     @State private var documentScannerPresented = false
     @State private var apiKeyNameDraft: String = ""
     @State private var apiKeyScopeDraft: RouteBibleApiKeyScope = .propose
+    @State private var apiKeysExpanded: Bool = false
     @FocusState private var pasteFocused: Bool
     @FocusState private var apiKeyNameFocused: Bool
 
@@ -212,7 +213,6 @@ struct StudyControlsSheet: View {
         .task {
             await refreshYouVersionConfig()
             store.loadEmailIngest()
-            store.loadApiKeys()
         }
         .sheet(isPresented: Binding(
             get: { mergeSheetConfig != nil },
@@ -714,31 +714,49 @@ struct StudyControlsSheet: View {
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "key")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(p.inkSoft)
-                Text("API Keys")
-                    .font(InterleafFonts.ui(12.5, weight: .semibold))
-                    .foregroundStyle(p.ink)
-                Spacer(minLength: 4)
-                if !store.apiKeys.isEmpty {
-                    Text("\(store.apiKeys.count)")
-                        .font(InterleafFonts.mono(11))
-                        .monospacedDigit()
-                        .foregroundStyle(p.inkFaint)
-                }
                 Button {
-                    store.loadApiKeys(force: true)
+                    InterleafHaptics.soft()
+                    apiKeysExpanded.toggle()
+                    if apiKeysExpanded { store.loadApiKeys() }
                 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(p.inkFaint)
+                    HStack(spacing: 6) {
+                        Image(systemName: "key")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
+                        Text("Integrations")
+                            .font(InterleafFonts.ui(12.5, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                        if !store.apiKeys.isEmpty {
+                            Text("\(store.apiKeys.count)")
+                                .font(InterleafFonts.mono(11))
+                                .monospacedDigit()
+                                .foregroundStyle(p.inkFaint)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(p.inkFaint)
+                            .rotationEffect(.degrees(apiKeysExpanded ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(store.apiKeysLoading)
-                .accessibilityLabel("Refresh API keys")
+
+                if apiKeysExpanded {
+                    Button {
+                        store.loadApiKeys(force: true)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.inkFaint)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.apiKeysLoading)
+                    .accessibilityLabel("Refresh API keys")
+                }
             }
 
+            if apiKeysExpanded {
             HStack(spacing: 6) {
                 TextField("App name", text: $apiKeyNameDraft)
                     .textFieldStyle(.plain)
@@ -852,28 +870,53 @@ struct StudyControlsSheet: View {
             if !store.apiKeys.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(store.apiKeys) { key in
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
                             Text(key.name)
                                 .font(InterleafFonts.mono(11.5))
                                 .foregroundStyle(p.ink)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
+                            Text(key.isApiKey ? "Key" : "OAuth")
+                                .font(InterleafFonts.mono(10, weight: .semibold))
+                                .foregroundStyle(key.isApiKey ? p.inkFaint : p.ai)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(key.isApiKey ? p.subtle : p.aiSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             Spacer(minLength: 4)
-                            Text(key.scopeLabel)
-                                .font(InterleafFonts.mono(10.5, weight: .semibold))
-                                .foregroundStyle(
-                                    key.scopeLabel == "Propose"
-                                        ? p.ai
-                                        : (key.scopeLabel == "Write" ? p.accentInk : p.inkSoft)
-                                )
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    key.scopeLabel == "Propose"
-                                        ? p.aiSoft
-                                        : (key.scopeLabel == "Write" ? p.accentSoft : p.subtle),
-                                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                )
+                            Menu {
+                                ForEach(RouteBibleApiKeyScope.allCases) { s in
+                                    Button {
+                                        store.updateApiKey(id: key.id, scope: s)
+                                    } label: {
+                                        if key.scopePreset == s {
+                                            Label(s.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(s.label)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Text(key.scopeLabel)
+                                    .font(InterleafFonts.mono(10.5, weight: .semibold))
+                                    .foregroundStyle(p.inkSoft)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(p.subtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                            .disabled(store.apiKeysBusy)
+                            if key.isApiKey {
+                                Button {
+                                    store.updateApiKey(id: key.id, rotate: true)
+                                } label: {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(p.inkSoft)
+                                        .frame(width: 24, height: 24)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(store.apiKeysBusy)
+                                .accessibilityLabel("Rotate \(key.name)")
+                            }
                             Button {
                                 store.revokeApiKey(id: key.id)
                             } label: {
@@ -895,6 +938,7 @@ struct StudyControlsSheet: View {
                 Text(err)
                     .font(InterleafFonts.ui(11.5))
                     .foregroundStyle(p.accentInk)
+            }
             }
         }
     }

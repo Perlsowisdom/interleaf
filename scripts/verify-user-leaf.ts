@@ -1431,7 +1431,7 @@ async function run() {
   const fpMint = (await fpMintRes.json()) as { id: string; token: string; clientId: string; scopes: string[] };
   assert(fpMint.clientId === "pat:flat-list-demo" && fpMint.scopes[0] === "leaf:propose", "minted PAT metadata must match");
 
-  // First-party grant listing returns only `pat:*` keys (never non-PAT OAuth grants)
+  // First-party grant listing returns ALL active integrations (both `api_key` PATs and `oauth` apps)
   const fpListRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/grants", {
       method: "GET",
@@ -1439,12 +1439,54 @@ async function run() {
     }),
     workerEnv,
   );
-  assert(fpListRes.status === 200, "first-party interleaf grant must list PATs");
-  const fpList = (await fpListRes.json()) as { grants: Array<{ id: string; clientId: string }> };
+  assert(fpListRes.status === 200, "first-party interleaf grant must list all integrations");
+  const fpList = (await fpListRes.json()) as {
+    grants: Array<{ id: string; clientId: string; kind: string; current: boolean; scopes: string[] }>;
+  };
   assert(
-    fpList.grants.some((g) => g.id === fpMint.id) && fpList.grants.every((g) => g.clientId.startsWith("pat:")),
-    "first-party grant listing must return only pat:* keys",
+    fpList.grants.some((g) => g.id === fpMint.id && g.kind === "api_key") &&
+      fpList.grants.some((g) => g.clientId === "interleaf" && g.kind === "oauth" && g.current === true),
+    "first-party grant listing must include both api_key and oauth integrations with current flag",
   );
+
+  // Full CRUD Update (`PATCH /api/me/grants/{id}`): rename, update scope, and rotate API key
+  const fpPatchRes = await workerDefault.fetch(
+    new Request(`https://account.route.bible/api/me/grants/${encodeURIComponent(fpMint.id)}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${fpToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "flat-list-renamed", scopes: ["leaf:read"], rotate: true }),
+    }),
+    workerEnv,
+  );
+  assert(fpPatchRes.status === 200, "first-party PATCH /api/me/grants/{id} must rename, update scope, and rotate PAT");
+  const fpPatched = (await fpPatchRes.json()) as { id: string; clientId: string; scopes: string[]; token?: string };
+  assert(
+    fpPatched.clientId === "pat:flat-list-renamed" &&
+      fpPatched.scopes[0] === "leaf:read" &&
+      typeof fpPatched.token === "string" &&
+      fpPatched.token.startsWith(`sv2.${userId}.`) &&
+      fpPatched.token !== fpMint.token,
+    "rotated PAT must return new secret, renamed clientId, and updated scopes",
+  );
+  const oldKeyAfterRotate = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      headers: { authorization: `Bearer ${fpMint.token}` },
+    }),
+    workerEnv,
+  );
+  assert(oldKeyAfterRotate.status === 401, "previous API key secret must fail immediately after rotate");
+  fpMint.token = fpPatched.token!;
+
+  // First-party grant cannot escalate scopes via PATCH either
+  const fpPatchEscalate = await workerDefault.fetch(
+    new Request(`https://account.route.bible/api/me/grants/${encodeURIComponent(fpMint.id)}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${fpToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ scopes: ["srs:write"] }),
+    }),
+    workerEnv,
+  );
+  assert(fpPatchEscalate.status === 403, "first-party PATCH must not escalate scopes outside current session");
 
   // First-party grant cannot mint scopes outside its own grant (e.g. srs:write)
   const fpEscalateRes = await workerDefault.fetch(

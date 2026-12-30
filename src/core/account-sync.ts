@@ -92,6 +92,7 @@ export interface ApiKeyRecord {
   readonly id: string;
   readonly name: string;
   readonly clientId: string;
+  readonly kind: "api_key" | "oauth";
   readonly scopes: readonly string[];
   readonly createdAt: number;
   readonly expiresAt: number;
@@ -1392,6 +1393,8 @@ class LiveAccountClient {
         grants?: Array<{
           id?: unknown;
           clientId?: unknown;
+          kind?: unknown;
+          current?: unknown;
           scopes?: unknown;
           createdAt?: unknown;
           expiresAt?: unknown;
@@ -1399,18 +1402,23 @@ class LiveAccountClient {
         error?: string;
       };
       if (!res.ok) {
-        return { ok: false, error: data.error || `Could not load API keys (${res.status}).` };
+        return { ok: false, error: data.error || `Could not load integrations (${res.status}).` };
       }
       const keys: ApiKeyRecord[] = (Array.isArray(data.grants) ? data.grants : [])
-        .filter((g) => typeof g.id === "string" && typeof g.clientId === "string" && g.clientId.startsWith("pat:"))
-        .map((g) => ({
-          id: String(g.id),
-          clientId: String(g.clientId),
-          name: String(g.clientId).slice(4) || "API key",
-          scopes: Array.isArray(g.scopes) ? g.scopes.filter((s): s is string => typeof s === "string") : [],
-          createdAt: typeof g.createdAt === "number" ? g.createdAt : 0,
-          expiresAt: typeof g.expiresAt === "number" ? g.expiresAt : 0,
-        }));
+        .filter((g) => typeof g.id === "string" && typeof g.clientId === "string" && g.current !== true)
+        .map((g) => {
+          const cid = String(g.clientId);
+          const isPat = g.kind === "api_key" || cid.startsWith("pat:");
+          return {
+            id: String(g.id),
+            clientId: cid,
+            kind: isPat ? "api_key" : "oauth",
+            name: isPat ? cid.slice(4) || "API key" : cid.replace(/^https?:\/\//, ""),
+            scopes: Array.isArray(g.scopes) ? g.scopes.filter((s): s is string => typeof s === "string") : [],
+            createdAt: typeof g.createdAt === "number" ? g.createdAt : 0,
+            expiresAt: typeof g.expiresAt === "number" ? g.expiresAt : 0,
+          };
+        });
       return { ok: true, keys };
     } catch (err) {
       return {
@@ -1471,6 +1479,7 @@ class LiveAccountClient {
         key: {
           id: data.id,
           clientId,
+          kind: "api_key",
           name: clientId.startsWith("pat:") ? clientId.slice(4) : clientId,
           scopes: Array.isArray(data.scopes) ? data.scopes : scopes,
           createdAt: typeof data.createdAt === "number" ? data.createdAt : Math.floor(Date.now() / 1000),
@@ -1481,6 +1490,75 @@ class LiveAccountClient {
       return {
         ok: false,
         error: err instanceof Error ? err.message : "Network error creating API key.",
+      };
+    }
+  }
+
+  public async updateApiKey(input: {
+    readonly id: string;
+    readonly scope?: ApiKeyScopePreset;
+    readonly name?: string;
+    readonly rotate?: boolean;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly key?: ApiKeyRecord;
+    readonly token?: string | null;
+    readonly error?: string;
+  }> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Sign in to update integrations." };
+    const payload: Record<string, unknown> = {};
+    if (input.name !== undefined) payload.name = input.name.trim();
+    if (input.scope !== undefined) {
+      payload.scopes =
+        input.scope === "write"
+          ? ["leaf:write"]
+          : input.scope === "read"
+            ? ["leaf:read"]
+            : ["leaf:propose"];
+    }
+    if (input.rotate) payload.rotate = true;
+    try {
+      const res = await fetch(`${active.origin}/api/me/grants/${encodeURIComponent(input.id)}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        clientId?: string;
+        kind?: string;
+        scopes?: string[];
+        createdAt?: number;
+        expiresAt?: number;
+        token?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.id || !data.clientId) {
+        return { ok: false, error: data.error || `Could not update integration (${res.status}).` };
+      }
+      const isPat = data.kind === "api_key" || data.clientId.startsWith("pat:");
+      return {
+        ok: true,
+        token: typeof data.token === "string" ? data.token : null,
+        key: {
+          id: data.id,
+          clientId: data.clientId,
+          kind: isPat ? "api_key" : "oauth",
+          name: isPat ? data.clientId.slice(4) || "API key" : data.clientId.replace(/^https?:\/\//, ""),
+          scopes: Array.isArray(data.scopes) ? data.scopes : [],
+          createdAt: typeof data.createdAt === "number" ? data.createdAt : 0,
+          expiresAt: typeof data.expiresAt === "number" ? data.expiresAt : 0,
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error updating integration.",
       };
     }
   }

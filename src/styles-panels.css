@@ -9844,9 +9844,38 @@
   color: var(--accent-ink);
 }
 
-.api-keys-label {
+.api-keys-toggle {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 0;
+  border: none;
+  background: transparent;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.api-keys-toggle:hover {
+  color: var(--ink);
+}
+
+.api-keys-chevron {
+  display: inline-flex;
+  color: var(--ink-faint);
+  transform: rotate(-90deg);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.api-keys-chevron.is-open {
+  transform: rotate(0deg);
+}
+
+.api-keys-body {
+  display: flex;
+  flex-direction: column;
   gap: 6px;
 }
 
@@ -9946,17 +9975,24 @@
   color: var(--ai);
 }
 
-.api-keys-scope.is-accent {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-}
-
-.api-keys-exp {
+.api-keys-row-select {
+  height: 22px;
+  padding: 0 4px;
   font-family: var(--font-mono);
   font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-faint);
+  font-weight: 600;
+  color: var(--ink-soft);
+  background: var(--subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  cursor: pointer;
   flex-shrink: 0;
+}
+
+.api-keys-row-select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .exports-disclosure-card {

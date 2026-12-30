@@ -92,16 +92,14 @@ rule "Auto-tag covenant notes" [by human:dylan]
 - `order by`: `ref | date | by | via | book | kind | line | title | file` (`asc` | `desc`).
 - Unknown fields, out-of-bounds references, or invalid enum/date/operator pairs fail validation (`E016` inside `rule` blocks).
 
-## 5. Interleaf MCP Servers
+## 5. Interleaf MCP Servers & Integrations (`/v1/leaf`)
 
-Interleaf provides an official Model Context Protocol (MCP) server in both hosted and offline local forms. When connected via MCP, prefer `leaf_query` or `ref`-scoped `leaf_read` before loading a full `.leaf` archive, and use `leaf_propose` to suggest AI artifacts safely without altering human work.
+Interleaf provides an official Model Context Protocol (MCP) server (hosted and offline local) plus a single-resource HTTP + WebSocket API (`/v1/leaf`, `CORS: *`). Both **User API Keys** (`sv2.<userId>.<secret>`) and **zero-registration OAuth 2.1 + PKCE** (`client_id = https://your-app.com`, loopback `127.0.0.1`, or stateless `POST /oauth/register`) are approved integration methods sharing the same `Authorization: Bearer <token>` primitive:
 
-- **Hosted Streamable HTTP MCP:** `https://account.route.bible/mcp`
-  - Supports automatic RFC 9728 OAuth 2.1 + PKCE discovery (`/.well-known/oauth-protected-resource` + stateless `POST /oauth/register`) or a scoped Bearer Personal Access Token (`leaf:read`, `leaf:propose`, `leaf:write`).
-  - Full OpenAPI 3.1 schema for `/v1/leaf` and `/mcp`: `https://interleaf.bible/openapi.json`
-  - Building a `.leaf` client (offline/local files, Remote Sync API, or Git repo): `https://interleaf.bible/docs/automate/build-a-client.md`
-- **Local / Offline Stdio MCP:** `interleaf -f /path/to/study.leaf mcp`
-  - Zero-dependency local MCP server operating directly on any `.leaf` file with no account or network required (or against a remote `/v1/leaf` server with `--remote`).
+- **Manage integrations (full CRUD on API keys & OAuth apps):** Both Interleaf Web/iOS (**Sync → Integrations**) and `account.route.bible` (`GET`/`POST`/`PATCH`/`DELETE /api/me/grants[/{id}]`), plus CLI `interleaf token create <name> --scope propose|read|write` (`list` / `revoke`).
+- **Hosted Streamable HTTP MCP:** `https://account.route.bible/mcp` — supports RFC 9728 OAuth 2.1 + PKCE discovery or `Authorization: Bearer sv2.<userId>.<secret>`.
+- **Direct `/v1/leaf` & reference client:** Full HTTP/WebSocket contract (`GET /auth/me`, `If-None-Match` `304`, `PATCH` `text/plain` vs. JSON `ops` + `If-Match` `412`, `PUT` + `If-Match`, `interleaf-poke-v1` WS) lives in [`https://interleaf.bible/openapi.json`](https://interleaf.bible/openapi.json), [`https://interleaf.bible/docs/automate/build-a-client.md`](https://interleaf.bible/docs/automate/build-a-client.md), and the single-file [`examples/flat-list.html`](https://github.com/dpshde/interleaf/blob/main/examples/flat-list.html).
+- **Local / Offline Stdio MCP:** `interleaf -f /path/to/study.leaf mcp` — zero account or network required (or `--remote` against `/v1/leaf`).
 
 ### MCP Tools, Resources, & Prompts
 
