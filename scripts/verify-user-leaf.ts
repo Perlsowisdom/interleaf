@@ -5805,6 +5805,30 @@ async function run() {
         `Blood 503 must fall back seamlessly to WASM; got status=${fallbackRes.status}, engine=${fallbackBody.meta?.engine}`,
       );
       bloodFail = false;
+
+      // MCP / executePublicLibraryQuery escalates unbounded whole-Bible WASM 422 queries to Blood
+      const mcpUnboundedRes = await workerDefault.fetch(
+        new Request("https://interleaf.bible/mcp/public", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 99,
+            method: "tools/call",
+            params: { name: "library_query", arguments: { query: 'notes where text contains "predestined"', limit: 10 } },
+          }),
+        }),
+        bloodEnv,
+      );
+      const mcpUnbounded = (await mcpUnboundedRes.json()) as {
+        result?: { isError?: boolean; structuredContent?: { meta?: { engine?: string }; totalBeforeLimit?: number } };
+      };
+      assert(
+        mcpUnboundedRes.status === 200 &&
+          !mcpUnbounded.result?.isError &&
+          mcpUnbounded.result?.structuredContent?.meta?.engine === "blood-0.0.28",
+        `MCP library_query must escalate unbounded whole-Bible 422 to Blood; got ${JSON.stringify(mcpUnbounded)}`,
+      );
     }
   }
 

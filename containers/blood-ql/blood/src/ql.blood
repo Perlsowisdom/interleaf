@@ -775,16 +775,22 @@ pub fn parse_ql(raw: str, default_limit: u64) -> Option<QlPlan> {
         }
     }
 
+    let has_where = false
     if tok_ident_lower(p) is .Some(kw) && kw == "where" {
+        has_where = true
         p.pos += 1
     }
 
-    let root: Option<u64> = if p.pos < p.toks.len() {
+    let root: Option<u64> = if has_where {
+        let .Some(expr_idx) = parse_or_expr(mut p) else { return .None }
+        .Some(expr_idx)
+    } else if p.pos < p.toks.len() {
         let peek = tok_ident_lower(p) ?? ""
         if peek == "group" || peek == "order" || peek == "limit" {
             .None
         } else {
-            parse_or_expr(mut p)
+            let .Some(expr_idx) = parse_or_expr(mut p) else { return .None }
+            .Some(expr_idx)
         }
     } else {
         .None
@@ -799,16 +805,18 @@ pub fn parse_ql(raw: str, default_limit: u64) -> Option<QlPlan> {
         let kw = tok_ident_lower(p) ?? ""
         if kw == "group" {
             p.pos += 1
-            if tok_ident_lower(p) is .Some(b) && b == "by" { p.pos += 1 }
+            if tok_ident_lower(p) is .Some(b) && b == "by" { p.pos += 1 } else { return .None }
             if tok_ident_lower(p) is .Some(f) {
                 group_by = .Some(f)
                 p.pos += 1
+            } else {
+                return .None
             }
             continue
         }
         if kw == "order" {
             p.pos += 1
-            if tok_ident_lower(p) is .Some(b) && b == "by" { p.pos += 1 }
+            if tok_ident_lower(p) is .Some(b) && b == "by" { p.pos += 1 } else { return .None }
             if tok_ident_lower(p) is .Some(f) {
                 order_by = .Some(f)
                 p.pos += 1
@@ -816,19 +824,22 @@ pub fn parse_ql(raw: str, default_limit: u64) -> Option<QlPlan> {
                     if dir == "desc" { order_desc = true; p.pos += 1 }
                     else if dir == "asc" { order_desc = false; p.pos += 1 }
                 }
+            } else {
+                return .None
             }
             continue
         }
         if kw == "limit" {
             p.pos += 1
-            if tok_text(p) is .Some(ns) {
-                let n = std.num.parse_u64(ns) catch { _ => limit }
-                if n > 0 { limit = if n > 500 { 500 } else { n } }
-                p.pos += 1
-            }
+            let .Some(ns) = tok_text(p) else { return .None }
+            let n = std.num.parse_u64(ns) catch { _ => return .None }
+            if n == 0 { return .None }
+            limit = if n > 500 { 500 } else { n }
+            p.pos += 1
             continue
         }
-        p.pos += 1
+        // Reject any unrecognized trailing token so Worker falls back to canonical E016 syntax errors
+        return .None
     }
 
     let hint_books: Vec<str> = []

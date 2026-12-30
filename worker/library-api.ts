@@ -1174,6 +1174,7 @@ export interface LibraryQueryParams {
   readonly includeSourceFiles?: boolean;
   readonly cacheOrigin?: string;
   readonly waitUntil?: (p: Promise<unknown>) => void;
+  readonly skipBloodFallback?: boolean;
 }
 
 export interface LibraryQueryExecution {
@@ -1187,7 +1188,7 @@ export interface LibraryQueryExecution {
   readonly sourceFiles?: readonly { readonly name: string; readonly source: string }[];
   readonly groups?: readonly { readonly key: string; readonly count: number }[];
   readonly meta?: {
-    readonly engine: "interleaf-core-wasm";
+    readonly engine: "interleaf-core-wasm" | "blood-0.0.28";
     readonly mode: "corpus" | "chapters" | "packs" | "global-chains" | "global-xrefs";
     readonly chapters: readonly string[];
     readonly packsScanned: number;
@@ -1204,8 +1205,22 @@ export interface LibraryQueryExecution {
 
 /**
  * Shared public library QL execution engine used by both `/v1/library/*` HTTP routes and `/mcp`.
+ * Escalates WASM 422 budget/unbounded-scan errors to the persistent Blood 0.0.28 container
+ * when available so MCP agents can run >8 MB and whole-Bible 299 MB scans seamlessly.
  */
 export async function executePublicLibraryQuery(
+  env: LibraryApiEnv,
+  params: LibraryQueryParams,
+): Promise<LibraryQueryExecution> {
+  const out = await executePublicLibraryQueryWasm(env, params);
+  if (out.status === 422 && !params.skipBloodFallback && !params.includeSourceFiles) {
+    const escalated = await tryBloodExecutionFallback(env, params);
+    if (escalated) return escalated;
+  }
+  return out;
+}
+
+async function executePublicLibraryQueryWasm(
   env: LibraryApiEnv,
   params: LibraryQueryParams,
 ): Promise<LibraryQueryExecution> {
@@ -1863,7 +1878,7 @@ function buildExecutionResponse(
   );
 }
 
-const BLOOD_QL_TIMEOUT_MS = 3_000;
+const BLOOD_QL_TIMEOUT_MS = 1_800;
 const BLOOD_UNSUPPORTED_QUERY_RE =
   /\b(?:word|entity|tr|style|status|verified|trusted|via|date|plan|count)\s*(?:=|!=|<=|>=|<|>|\bin\b|\bnot\b|\bcontains\b)|\bhas\s+(?:no\s+)?(?:quote|date|plan|tr|via|verified)\b|\btext\s*\[|\bcontains\s*\/|~\s*\/|<=|>=/i;
 
@@ -1945,6 +1960,74 @@ async function tryBloodQlContainer(
       }),
     });
     return { response, elapsedMs, serverUs };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function tryBloodExecutionFallback(
+  env: LibraryApiEnv,
+  params: LibraryQueryParams,
+): Promise<LibraryQueryExecution | null> {
+  const ns = env.BLOOD_QL_DO;
+  if (!ns) return null;
+  const q = params.query.trim();
+  if (!isBloodQlEligible(q, "json", params.packs ?? null)) return null;
+
+  const qs = new URLSearchParams({ q });
+  if (params.packs && params.packs.length > 0) qs.set("packs", params.packs.join(","));
+  if (params.category) qs.set("category", params.category);
+  if (params.limit) qs.set("limit", String(params.limit));
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), BLOOD_QL_TIMEOUT_MS);
+  try {
+    const stub = ns.get(ns.idFromName("primary"), { locationHint: "enam" });
+    const upstream = await stub.fetch(
+      new Request(`https://blood-ql.internal/v1/library/query?${qs.toString()}`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      }),
+    );
+    if (!upstream.ok) {
+      await upstream.arrayBuffer().catch(() => {});
+      return null;
+    }
+    const body = (await upstream.json()) as {
+      ok?: boolean;
+      target?: string;
+      groupBy?: string | null;
+      orderBy?: { field: string; direction: "asc" | "desc" } | null;
+      limit?: number | null;
+      total?: number;
+      totalBeforeLimit?: number;
+      count?: number;
+      items?: WorkerQueryResultItem[];
+      query?: string;
+      groups?: { key: string; count: number }[];
+      meta?: LibraryQueryExecution["meta"];
+    };
+    if (!body?.ok || !Array.isArray(body.items) || !body.meta) return null;
+    return {
+      status: 200,
+      query: body.query ?? q,
+      result: {
+        ok: true,
+        target: body.target ?? "artifacts",
+        groupBy: body.groupBy ?? null,
+        orderBy: body.orderBy ?? null,
+        limit: body.limit ?? null,
+        total: body.total ?? body.items.length,
+        totalBeforeLimit: body.totalBeforeLimit ?? body.items.length,
+        count: body.count ?? body.items.length,
+        items: body.items,
+      },
+      groups: body.groups ?? [],
+      meta: body.meta,
+    };
   } catch {
     return null;
   } finally {
@@ -2593,6 +2676,7 @@ export async function handlePublicLibraryApiRoute(
       includeSourceFiles: format === "leaf",
       cacheOrigin: url.origin,
       waitUntil,
+      skipBloodFallback: true,
     });
     const resp = buildExecutionResponse(
       exec,
@@ -2762,6 +2846,7 @@ export async function handlePublicLibraryApiRoute(
       includeSourceFiles: format === "leaf",
       cacheOrigin: url.origin,
       waitUntil,
+      skipBloodFallback: true,
     });
     const resp = buildExecutionResponse(
       exec,

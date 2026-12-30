@@ -271,4 +271,7 @@ test "parse_ql parses targets, scopes, chapters, arrows, group by, and limit" {
 
     let p2 = parse_ql("xrefs where NT -> OT and rel = fulfills limit 30", 100)
     assert p2 is .Some(q2) && q2.target == "xrefs" && q2.limit == 30
+
+    assert parse_ql("notes where ===", 100).is_none()
+    assert parse_ql("notes where ref in ROM.8 unexpected_garbage", 100).is_none()
 }

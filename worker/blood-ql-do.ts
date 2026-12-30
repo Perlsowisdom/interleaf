@@ -161,7 +161,8 @@ export class BloodQlDO {
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (!this.ctx.container) {
+    const container = this.ctx.container;
+    if (!container) {
       return new Response(JSON.stringify({ ok: false, error: "Blood QL container unavailable." }), {
         status: 503,
         headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
@@ -176,23 +177,43 @@ export class BloodQlDO {
       });
     }
 
-    let port: BloodContainerFetcherLike;
-    try {
-      const readyP = this.ensureReady();
-      // Keep boot running to completion even if caller aborts on a cold deploy
-      this.ctx.waitUntil?.(readyP.catch(() => {}));
-      port = await readyP;
-    } catch (err) {
-      return new Response(
-        JSON.stringify({
-          ok: false,
-          error: err instanceof Error ? err.message : "Blood QL container starting.",
-        }),
-        {
-          status: 503,
-          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+    // Fail-fast on cold boot/rollout: kick off background warmup and immediately return 503 (<1ms)
+    // so the Worker serves the user in ~50ms via edge WASM instead of stalling 3s for VM boot.
+    if (reqUrl.pathname !== "/health" && !container.running) {
+      this.ready = false;
+      this.ctx.waitUntil?.(this.ensureReady().catch(() => {}));
+      return new Response(JSON.stringify({ ok: false, error: "Blood QL container warming in background." }), {
+        status: 503,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Blood-Status": "warming",
         },
-      );
+      });
+    }
+
+    let port: BloodContainerFetcherLike;
+    if (reqUrl.pathname === "/health") {
+      try {
+        const readyP = this.ensureReady();
+        this.ctx.waitUntil?.(readyP.catch(() => {}));
+        port = await readyP;
+      } catch (err) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            error: err instanceof Error ? err.message : "Blood QL container starting.",
+          }),
+          {
+            status: 503,
+            headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+          },
+        );
+      }
+    } else {
+      // Container is already running (even after DO hibernation): forward directly with 0 extra /health RTT
+      this.refreshInactivityAndAlarm(container);
+      port = container.getTcpPort(BLOOD_QL_PORT);
     }
 
     const targetUrl = `http://container${reqUrl.pathname}${reqUrl.search}`;
@@ -205,9 +226,12 @@ export class BloodQlDO {
     });
 
     try {
-      return await port.fetch(forwarded);
+      const res = await port.fetch(forwarded);
+      if (res.ok) this.ready = true;
+      return res;
     } catch (err) {
       this.ready = false;
+      this.ctx.waitUntil?.(this.ensureReady().catch(() => {}));
       return new Response(
         JSON.stringify({
           ok: false,
