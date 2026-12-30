@@ -20,6 +20,7 @@ export interface RemoteSyncConfig {
   userId: string;
   userName: string;
   authKind: "oauth" | "pat" | "";
+  scopes: string[];
   lastRev: number;
 }
 
@@ -27,6 +28,8 @@ export interface RemoteSyncStateSnapshot {
   readonly phase: SyncPhase;
   readonly connected: boolean;
   readonly mode: RemoteSyncMode;
+  readonly authKind: "oauth" | "pat" | "";
+  readonly canWrite: boolean;
   readonly userName: string;
   readonly rev: number;
   readonly vaultPath: string;
@@ -57,8 +60,30 @@ export const DEFAULT_REMOTE_SYNC_CONFIG: RemoteSyncConfig = {
   userId: "",
   userName: "",
   authKind: "",
+  scopes: [],
   lastRev: 0,
 };
+
+export function scopesAllowWrite(scopes: readonly string[]): boolean {
+  if (scopes.length === 0) return true;
+  return scopes.includes("*") || scopes.includes("leaf:write");
+}
+
+export function resolveSyncModeForScopes(
+  prevMode: RemoteSyncMode,
+  scopes: readonly string[],
+): RemoteSyncMode {
+  if (!scopesAllowWrite(scopes)) {
+    return prevMode === "off" || prevMode === "two-way" ? "pull" : prevMode;
+  }
+  return prevMode === "off" ? "two-way" : prevMode;
+}
+
+export function formatAuthKindLabel(authKind: "oauth" | "pat" | "", canWrite: boolean): string {
+  if (authKind === "oauth") return "route.bible OAuth";
+  if (authKind === "pat") return canWrite ? "API key" : "API key (read-only)";
+  return "";
+}
 
 export function normalizeLineEndings(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();
@@ -86,6 +111,9 @@ export function normalizeRemoteSyncConfig(raw: unknown): RemoteSyncConfig {
   const mode: RemoteSyncMode =
     rec.mode === "pull" || rec.mode === "two-way" || rec.mode === "off" ? rec.mode : "off";
   const authKind = rec.authKind === "oauth" || rec.authKind === "pat" ? rec.authKind : "";
+  const scopes = Array.isArray(rec.scopes)
+    ? rec.scopes.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+    : [];
   return {
     mode,
     origin: normalizeRemoteOrigin(typeof rec.origin === "string" ? rec.origin : DEFAULT_REMOTE_ORIGIN),
@@ -96,6 +124,7 @@ export function normalizeRemoteSyncConfig(raw: unknown): RemoteSyncConfig {
     userId: typeof rec.userId === "string" ? rec.userId.trim() : "",
     userName: typeof rec.userName === "string" ? rec.userName.trim() : "",
     authKind,
+    scopes,
     lastRev: typeof rec.lastRev === "number" && Number.isFinite(rec.lastRev) ? rec.lastRev : 0,
   };
 }

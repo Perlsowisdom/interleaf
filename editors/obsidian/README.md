@@ -10,7 +10,7 @@ Interleaf is an **offline-first annotation viewer and editor** (not a Bible text
 - **Native CodeMirror 6 Source Mode:** Mounted directly on Obsidian's built-in CodeMirror 6 editor with viewport-windowed `.leaf` syntax highlighting, translucent color washes on `mark <style> "phrase"`, inline diagnostics + `Fix` actions, smart `Enter` / `Tab` / `Shift+Tab` / soft-tab `Backspace` indentation, and live Rust IntelliSense.
 - **Markdown Code Blocks:** Renders ```` ```leaf ```` and ```` ```interleaf ```` fenced blocks directly inside `.md` notes.
 - **Open `.leaf` Library Compatible:** Drop any per-book or full-work `.leaf` file from [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library) (24 validated packs including Matthew Henry, Calvin, Spurgeon's *Treasury of David*, Aquinas *Catena Aurea*, historic creeds, and 66-book TSK cross-references) into your vault to browse it natively in Canon Reading View alongside your notes.
-- **Optional Remote Sync (`route.bible` / self-hosted Interleaf Worker):** Opt-in live sync against your personal Interleaf `UserLeafDO` via OAuth 2.1 + PKCE (`obsidian://interleaf-auth`) or a Personal Access Token (`sv2.*`). Supports **Two-way live sync** (WebSocket wakeups + deterministic Rust 3-way `mergeForSync`) and **Pull only (read mirror)** mode.
+- **Optional Remote Sync (`route.bible` / self-hosted Interleaf Worker):** Opt-in live sync against your personal Interleaf `UserLeafDO` using either **route.bible OAuth 2.1 + PKCE** (`obsidian://interleaf-auth`) or a scoped **User API Key** (`sv2.*`, minted in Interleaf **Sync → Integrations**, `account.route.bible`, or `interleaf token create`). Supports **Two-way live sync** (WebSocket wakeups + focus `304` catch-up + deterministic Rust 3-way `mergeForSync` with OAuth or a `Write` API key) and **Pull only (read mirror)** mode (auto-selected for `Read`-only API keys).
 
 ## Commands
 
@@ -23,7 +23,7 @@ Interleaf is an **offline-first annotation viewer and editor** (not a Bible text
 ## Network & Privacy Disclosure
 
 - **Offline by default:** Core `.leaf` viewing, editing, formatting, linting, and IntelliSense run 100% locally via the bundled WebAssembly engine with zero network calls.
-- **Optional remote sync (opt-in only):** No network requests are made unless you explicitly sign in or paste a token under **Settings -> Interleaf -> Remote sync**. When enabled, the plugin communicates only with your configured origin (default `https://account.route.bible`, or any self-hosted Interleaf Worker URL you enter) to authenticate and sync your `.leaf` file.
+- **Optional remote sync (opt-in only):** No network requests are made unless you explicitly sign in with **route.bible OAuth** or connect an **API key (`sv2.*`)** under **Settings -> Interleaf -> Remote sync**. When enabled, the plugin communicates only with your configured origin (default `https://account.route.bible`, or any self-hosted Interleaf Worker URL you enter) to authenticate and sync your `.leaf` file.
 - **External Strong's links:** Clicking a Strong's concordance code (`G####` / `H####`) in Reading view opens its lexicon page on `https://biblehub.com` in your browser.
 - **Zero telemetry or ads:** This plugin collects no analytics, telemetry, or usage metrics, and displays no ads.
 

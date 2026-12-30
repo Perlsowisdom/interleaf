@@ -19,9 +19,13 @@ import {
   OBSIDIAN_OAUTH_CLIENT_ID,
   OBSIDIAN_OAUTH_REDIRECT_URI,
   buildObsidianAuthorizeUrl,
+  formatAuthKindLabel,
   normalizeRemoteOrigin,
+  normalizeRemoteSyncConfig,
   parseEtagRev,
   reconcileRemoteLeafText,
+  resolveSyncModeForScopes,
+  scopesAllowWrite,
 } from "../editors/obsidian/src/remote-sync-core.js";
 
 const ROOT = process.cwd();
@@ -243,6 +247,40 @@ assert(
     authUrl.searchParams.get("redirect_uri") === OBSIDIAN_OAUTH_REDIRECT_URI &&
     authUrl.searchParams.get("code_challenge_method") === "S256",
   `buildObsidianAuthorizeUrl mismatch: ${authUrl.toString()}`,
+);
+
+// Scope-aware OAuth vs API key (PAT) helpers
+assert(scopesAllowWrite(["read", "leaf:write"]), "OAuth read+leaf:write must allow two-way write");
+assert(scopesAllowWrite(["leaf:write"]), "Write API key must allow two-way write");
+assert(scopesAllowWrite(["*"]), "Owner scope must allow two-way write");
+assert(scopesAllowWrite([]), "Legacy empty scopes must default to write-compatible");
+assert(!scopesAllowWrite(["leaf:read"]), "Read-only API key must not allow two-way write");
+assert(!scopesAllowWrite(["leaf:propose"]), "Propose-only API key must not allow PUT two-way write");
+assert(
+  resolveSyncModeForScopes("off", ["leaf:write"]) === "two-way" &&
+    resolveSyncModeForScopes("off", ["leaf:read"]) === "pull" &&
+    resolveSyncModeForScopes("two-way", ["leaf:read"]) === "pull" &&
+    resolveSyncModeForScopes("pull", ["leaf:write"]) === "pull",
+  "resolveSyncModeForScopes must auto-select pull for read-only keys and two-way for write keys",
+);
+assert(
+  formatAuthKindLabel("oauth", true) === "route.bible OAuth" &&
+    formatAuthKindLabel("pat", true) === "API key" &&
+    formatAuthKindLabel("pat", false) === "API key (read-only)",
+  "formatAuthKindLabel must distinguish route.bible OAuth, Write API key, and read-only API key",
+);
+const normPatCfg = normalizeRemoteSyncConfig({
+  mode: "pull",
+  authKind: "pat",
+  accessToken: " sv2.u_1.abc ",
+  scopes: ["leaf:read", ""],
+});
+assert(
+  normPatCfg.authKind === "pat" &&
+    normPatCfg.accessToken === "sv2.u_1.abc" &&
+    normPatCfg.scopes.length === 1 &&
+    normPatCfg.scopes[0] === "leaf:read",
+  "normalizeRemoteSyncConfig must trim token and preserve valid scopes",
 );
 
 const syncBase = 'title "Study"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n';

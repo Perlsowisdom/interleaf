@@ -14,8 +14,10 @@ import { createInitialNavState, renderCanonPreview } from "./canon-preview.js";
 import { LEAF_VIEW_TYPE, LeafFileView, type LeafViewHost } from "./leaf-view.js";
 import { RemoteSyncManager } from "./remote-sync.js";
 import {
+  formatAuthKindLabel,
   normalizeSyncedVaultPath,
   type RemoteSyncConfig,
+  type RemoteSyncMode,
   type RemoteSyncStateSnapshot,
 } from "./remote-sync-core.js";
 import {
@@ -209,7 +211,9 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
     await this.remoteSync.startOAuthSignIn();
   }
 
-  async connectRemoteWithToken(token: string): Promise<{ ok: boolean; error?: string }> {
+  async connectRemoteWithToken(
+    token: string,
+  ): Promise<{ ok: boolean; mode?: RemoteSyncMode; canWrite?: boolean; error?: string }> {
     return this.remoteSync.connectWithToken(token);
   }
 
@@ -292,9 +296,11 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
               ? "Sync error"
               : "Paused";
     this.statusBarEl.setText(`Interleaf · ${stateText}`);
+    const via = formatAuthKindLabel(snap.authKind, snap.canWrite);
+    const viaSuffix = via ? ` via ${via}` : "";
     const title = snap.lastError
       ? `Interleaf remote sync error: ${snap.lastError} (click to retry)`
-      : `Interleaf synced with ${snap.origin} (${snap.vaultPath}, rev #${snap.rev}) — click to sync`;
+      : `Interleaf synced with ${snap.origin}${viaSuffix} (${snap.vaultPath}, rev #${snap.rev}) — click to sync`;
     this.statusBarEl.setAttribute("aria-label", title);
     this.statusBarEl.setAttribute("title", title);
   }

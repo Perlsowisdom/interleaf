@@ -11,9 +11,11 @@ import { normalizeActorSetting } from "./engine.js";
 import {
   DEFAULT_REMOTE_ORIGIN,
   DEFAULT_REMOTE_SYNC_CONFIG,
+  formatAuthKindLabel,
   normalizeRemoteOrigin,
   normalizeRemoteSyncConfig,
   normalizeSyncedVaultPath,
+  scopesAllowWrite,
   type RemoteSyncConfig,
   type RemoteSyncMode,
   type RemoteSyncStateSnapshot,
@@ -40,7 +42,9 @@ export interface InterleafSettingsHost extends Plugin {
   getRemoteSyncState(): RemoteSyncStateSnapshot;
   subscribeRemoteSync(fn: (snap: RemoteSyncStateSnapshot) => void): () => void;
   startRemoteOAuthSignIn(): Promise<void>;
-  connectRemoteWithToken(token: string): Promise<{ ok: boolean; error?: string }>;
+  connectRemoteWithToken(
+    token: string,
+  ): Promise<{ ok: boolean; mode?: RemoteSyncMode; canWrite?: boolean; error?: string }>;
   signOutRemote(): Promise<void>;
   pullRemoteLeaf(): Promise<void>;
   syncRemoteLeaf(): Promise<void>;
@@ -77,14 +81,16 @@ function formatSyncStatusLine(snap: RemoteSyncStateSnapshot): string {
             : snap.phase === "error"
               ? `Error: ${snap.lastError || "sync failed"}`
               : "Disconnected";
+  const via = formatAuthKindLabel(snap.authKind, snap.canWrite);
+  const viaPart = via ? ` via ${via}` : "";
   const revPart = snap.rev > 0 ? ` · rev #${snap.rev}` : "";
-  return `Signed in as ${snap.userName || "Personal"} · ${modeLabel} · ${statusLabel}${revPart}`;
+  return `Connected as ${snap.userName || "Personal"}${viaPart} · ${modeLabel} · ${statusLabel}${revPart}`;
 }
 
 function formatAccountDescription(snap: RemoteSyncStateSnapshot): string {
   if (snap.connected) return formatSyncStatusLine(snap);
   if (snap.lastError) return `Last error: ${snap.lastError}`;
-  return "Sync your personal .leaf Durable Object with route.bible, Interleaf web, and iOS.";
+  return "Sign in with route.bible in your browser (OAuth 2.1 + PKCE) for two-way live sync.";
 }
 
 export class InterleafSettingTab extends PluginSettingTab {
@@ -136,16 +142,16 @@ export class InterleafSettingTab extends PluginSettingTab {
         items: [
           {
             id: "remote-account",
-            name: "Account",
-            desc: "Connect your route.bible account to sync your personal .leaf Durable Object.",
-            aliases: ["sign in", "login", "oauth", "route.bible"],
+            name: "route.bible OAuth",
+            desc: "Sign in with route.bible in your browser (OAuth 2.1 + PKCE) for two-way live sync.",
+            aliases: ["sign in", "login", "oauth", "route.bible", "account"],
             render: (setting) => this.renderAccountSetting(setting, () => this.update?.()),
           },
           {
             id: "remote-pat",
-            name: "Personal access token",
-            desc: "Optional `sv2.*` token (same token used by `interleaf login --token`).",
-            aliases: ["token", "pat", "sv2"],
+            name: "API key",
+            desc: "Or paste an sv2.* API key from Interleaf (Sync → Integrations), account.route.bible, or interleaf token create.",
+            aliases: ["api key", "key", "token", "pat", "sv2", "integrations"],
             visible: () => !isConnected(),
             render: (setting) => this.renderPatSetting(setting),
           },
@@ -213,10 +219,21 @@ export class InterleafSettingTab extends PluginSettingTab {
         await this.host.saveSettings();
         return;
       case "remoteSync.mode": {
-        const nextMode: RemoteSyncMode = str === "two-way" || str === "pull" ? str : "off";
+        let nextMode: RemoteSyncMode = str === "two-way" || str === "pull" ? str : "off";
+        if (
+          nextMode === "two-way" &&
+          this.host.settings.remoteSync.accessToken &&
+          !scopesAllowWrite(this.host.settings.remoteSync.scopes)
+        ) {
+          nextMode = "pull";
+          new Notice(
+            "This API key is read-only — keeping Pull only. Connect a Write API key or sign in with route.bible OAuth for two-way sync.",
+          );
+        }
         this.host.settings.remoteSync.mode = nextMode;
         await this.host.saveSettings();
         this.host.restartRemoteSync();
+        this.update?.();
         return;
       }
       case "remoteSync.origin": {
@@ -246,7 +263,7 @@ export class InterleafSettingTab extends PluginSettingTab {
     const rs = this.host.settings.remoteSync;
     const wasConnected = snap.connected;
 
-    setting.setName(snap.connected ? "Account" : "Sign in with route.bible");
+    setting.setName(snap.connected ? "Connected account" : "route.bible OAuth");
     setting.setDesc(formatAccountDescription(snap));
 
     if (snap.connected) {
@@ -267,11 +284,16 @@ export class InterleafSettingTab extends PluginSettingTab {
         )
         .addButton((btn) =>
           btn
-            .setButtonText("Sign out")
+            .setButtonText(snap.authKind === "pat" ? "Disconnect" : "Sign out")
             .setWarning()
             .onClick(async () => {
+              const wasPat = snap.authKind === "pat";
               await this.host.signOutRemote();
-              new Notice("Disconnected from route.bible remote sync. Local .leaf file kept.");
+              new Notice(
+                wasPat
+                  ? "Disconnected API key from remote sync. Local .leaf file kept."
+                  : "Signed out of route.bible remote sync. Local .leaf file kept.",
+              );
             }),
         );
     } else {
@@ -308,9 +330,36 @@ export class InterleafSettingTab extends PluginSettingTab {
   }
 
   private renderPatSetting(setting: Setting): void {
+    let connectBtnDisabled = false;
+    const submit = async () => {
+      if (connectBtnDisabled) return;
+      if (!this.patDraft) {
+        new Notice("Paste an Interleaf API key (sv2.*) first.");
+        return;
+      }
+      connectBtnDisabled = true;
+      try {
+        const res = await this.host.connectRemoteWithToken(this.patDraft);
+        if (res.ok) {
+          this.patDraft = "";
+          new Notice(
+            res.canWrite === false
+              ? `Connected via read-only API key (Pull only) → ${this.host.settings.remoteSync.vaultPath}. Use a Write key or route.bible OAuth for two-way sync.`
+              : `Connected via API key → ${this.host.settings.remoteSync.vaultPath}`,
+          );
+        } else {
+          new Notice(res.error || "Could not connect with API key.");
+        }
+      } finally {
+        connectBtnDisabled = false;
+      }
+    };
+
     setting
-      .setName("Personal access token")
-      .setDesc("Optional `sv2.*` token (same token used by `interleaf login --token`).")
+      .setName("API key")
+      .setDesc(
+        "Or paste an sv2.* API key from Interleaf (Sync → Integrations), account.route.bible, or interleaf token create. Write = two-way; Read = pull only.",
+      )
       .addText((text) => {
         text.inputEl.type = "password";
         text
@@ -319,22 +368,18 @@ export class InterleafSettingTab extends PluginSettingTab {
           .onChange((value) => {
             this.patDraft = value.trim();
           });
+        text.inputEl.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            void submit();
+          }
+        });
       })
       .addButton((btn) =>
         btn.setButtonText("Connect").onClick(async () => {
-          if (!this.patDraft) {
-            new Notice("Paste an sv2.* token first.");
-            return;
-          }
           btn.setDisabled(true);
           try {
-            const res = await this.host.connectRemoteWithToken(this.patDraft);
-            if (res.ok) {
-              this.patDraft = "";
-              new Notice(`Connected to ${this.host.settings.remoteSync.origin}`);
-            } else {
-              new Notice(res.error || "Could not connect with token.");
-            }
+            await submit();
           } finally {
             btn.setDisabled(false);
           }
@@ -418,7 +463,10 @@ export class InterleafSettingTab extends PluginSettingTab {
           .addOption("pull", "Pull only (read mirror)")
           .addOption("off", "Paused (manual only)")
           .setValue(rs.mode)
-          .onChange(async (value) => this.setControlValue("remoteSync.mode", value)),
+          .onChange(async (value) => {
+            await this.setControlValue("remoteSync.mode", value);
+            dd.setValue(this.host.settings.remoteSync.mode);
+          }),
       );
 
     this.renderVaultPathSetting(new Setting(containerEl));
