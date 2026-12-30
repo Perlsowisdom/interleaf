@@ -945,10 +945,15 @@ shareBtn.addEventListener("click", () => {
 });
 
 themeBtn.addEventListener("click", () => {
-  const isInk = document.body.classList.toggle("ql-theme-ink");
-  document.body.classList.toggle("ql-theme-paper", !isInk);
+  const currentlyInk =
+    document.body.classList.contains("ql-theme-ink") ||
+    (!document.body.classList.contains("ql-theme-paper") &&
+      window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+  const nextInk = !currentlyInk;
+  document.body.classList.toggle("ql-theme-ink", nextInk);
+  document.body.classList.toggle("ql-theme-paper", !nextInk);
   try {
-    localStorage.setItem("interleaf_ql_theme", isInk ? "ink" : "paper");
+    localStorage.setItem("interleaf_ql_theme", nextInk ? "ink" : "paper");
   } catch {
     // ignore storage restrictions
   }
@@ -1062,45 +1067,62 @@ document.getElementById("ql-stage")?.addEventListener("click", (e) => {
 });
 
 // Boot: restore theme + URL params + initialize single-source WASM
-(function boot() {
+function boot(): void {
+  (window as Window & { __IL_QL_BOOTED?: boolean }).__IL_QL_BOOTED = true;
   try {
-    const savedTheme = localStorage.getItem("interleaf_ql_theme");
-    if (savedTheme === "ink") {
-      document.body.classList.remove("ql-theme-paper");
-      document.body.classList.add("ql-theme-ink");
+    try {
+      const savedTheme = localStorage.getItem("interleaf_ql_theme");
+      const preferInk = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+      const useInk = savedTheme === "ink" || (!savedTheme && preferInk);
+      document.body.classList.toggle("ql-theme-ink", useInk);
+      document.body.classList.toggle("ql-theme-paper", !useInk);
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
-  }
 
-  const sp = new URLSearchParams(window.location.search);
-  const urlMode = sp.get("mode") as QlMode | null;
-  if (urlMode && ["query", "passage", "lexicon", "interlinear", "catalog"].includes(urlMode)) {
-    mode = urlMode;
-  }
-  const urlTab = sp.get("tab") as OutputTab | null;
-  if (urlTab && ["study", "leaf", "json", "copy"].includes(urlTab)) {
-    activeTab = urlTab;
-  }
+    const sp = new URLSearchParams(window.location.search);
+    const urlMode = sp.get("mode") as QlMode | null;
+    if (urlMode && ["query", "passage", "lexicon", "interlinear", "catalog"].includes(urlMode)) {
+      mode = urlMode;
+    }
+    const urlTab = sp.get("tab") as OutputTab | null;
+    if (urlTab && ["study", "leaf", "json", "copy"].includes(urlTab)) {
+      activeTab = urlTab;
+    }
 
-  const urlQ = sp.get("q") ?? sp.get("ref") ?? sp.get("code");
-  if (urlQ) {
-    activePresetId = null;
-    mainInput.value = urlQ;
-    packsInput.value = sp.get("packs") ?? "";
-    if (sp.get("limit")) limitInput.value = sp.get("limit")!;
-    if (sp.get("lang")) langSelect.value = sp.get("lang")!;
-    syncModeChrome();
-    setOutputTab(activeTab);
-    void runActiveQuery();
-  } else {
-    const defaultPreset = getPresetsForMode(mode)[0] ?? QUERY_PRESETS[0];
-    applyPreset(defaultPreset);
-    if (activeTab !== "study") setOutputTab(activeTab);
-  }
+    const urlQ = sp.get("q") ?? sp.get("ref") ?? sp.get("code");
+    if (urlQ) {
+      activePresetId = null;
+      mainInput.value = urlQ;
+      packsInput.value = sp.get("packs") ?? "";
+      if (sp.get("limit")) limitInput.value = sp.get("limit")!;
+      if (sp.get("lang")) langSelect.value = sp.get("lang")!;
+      syncModeChrome();
+      setOutputTab(activeTab);
+      void runActiveQuery();
+    } else {
+      const defaultPreset = getPresetsForMode(mode)[0] ?? QUERY_PRESETS[0];
+      applyPreset(defaultPreset);
+      if (activeTab !== "study") setOutputTab(activeTab);
+    }
 
-  void initInterleafWasm().then(() => {
-    validateInputLocally();
-    if (!overlayDrawer.hidden) validateOverlayLocally();
-  });
-})();
+    void initInterleafWasm()
+      .then(() => {
+        validateInputLocally();
+        if (!overlayDrawer.hidden) validateOverlayLocally();
+      })
+      .catch(() => {
+        // Server still validates QL via Rust WASM even if browser WASM is disabled (e.g., Lockdown Mode)
+        validationBar.innerHTML = "<span>Server-side Rust WASM validation active</span>";
+      });
+  } catch (err) {
+    telemetryEl.textContent = "Boot error";
+    panelStudy.innerHTML = `<div class="ql-notice ql-notice-err"><strong>Failed to initialize QL Workbench:</strong> <code>${escapeHtml(err instanceof Error ? err.message : String(err))}</code></div>`;
+  }
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", boot, { once: true });
+} else {
+  boot();
+}

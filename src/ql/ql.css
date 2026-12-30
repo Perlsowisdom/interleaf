@@ -91,7 +91,12 @@
   --font-mono: "Helix Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+body.ql-theme-paper {
+  color-scheme: light;
+}
+
 body.ql-theme-ink {
+  color-scheme: dark;
   --ql-bg: #1b1a18;
   --ql-bg-alt: #23211e;
   --ql-ink: #f2ede2;
@@ -108,6 +113,28 @@ body.ql-theme-ink {
   --w-ai-soft: rgba(194, 160, 242, 0.14);
   --w-guide: #e2b868;
   --w-guide-soft: rgba(226, 184, 104, 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  body:not(.ql-theme-paper) {
+    color-scheme: dark;
+    --ql-bg: #1b1a18;
+    --ql-bg-alt: #23211e;
+    --ql-ink: #f2ede2;
+    --ql-ink-soft: #a8a094;
+    --ql-ink-faint: #787167;
+    --ql-rule: rgba(242, 237, 226, 0.13);
+    --ql-rule-strong: rgba(242, 237, 226, 0.24);
+    --ql-accent: #f07867;
+    --ql-accent-ink: #f07867;
+    --ql-hover: rgba(242, 237, 226, 0.055);
+    --w-ok: #6cd09a;
+    --w-ok-soft: rgba(108, 208, 154, 0.14);
+    --w-ai: #c2a0f2;
+    --w-ai-soft: rgba(194, 160, 242, 0.14);
+    --w-guide: #e2b868;
+    --w-guide-soft: rgba(226, 184, 104, 0.14);
+  }
 }
 
 *,
@@ -296,10 +323,15 @@ body {
 
 /* Composer (Matte Sumi Ink input ground) */
 .ql-composer {
+  color-scheme: dark;
   background: var(--w-sumi-surface);
   color: var(--w-sumi-text);
   border-bottom: 1px solid var(--w-sumi-rule);
   padding: 16px 24px 14px;
+}
+
+body.ql-theme-ink .ql-composer {
+  background: var(--w-sumi-elevated);
 }
 
 .ql-input-row {
@@ -623,6 +655,7 @@ body {
 }
 
 .ql-panel-code {
+  color-scheme: dark;
   background: var(--w-sumi-surface);
   color: var(--w-sumi-text);
   padding: 16px 24px 48px;

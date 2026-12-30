@@ -80,7 +80,10 @@ const assetHash = crypto.createHash("sha256");
 for (const file of [
   path.join(ROOT, "package.json"),
   path.join(ROOT, "index.html"),
+  path.join(ROOT, "ql", "index.html"),
   path.join(ROOT, "src", "main.ts"),
+  path.join(ROOT, "src", "ql", "main.ts"),
+  path.join(ROOT, "src", "ql", "ql.css"),
   path.join(ROOT, "src", "App.ts"),
   path.join(ROOT, "src", "styles.css"),
   path.join(ROOT, "src", "styles-panels.css"),

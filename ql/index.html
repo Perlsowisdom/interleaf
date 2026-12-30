@@ -32,6 +32,7 @@
       content="Query 31,086 BSB/KJV+Strong's verses and 49 commentary, Church Father, creed, and TSK packs in one shareable URL."
     />
     <meta name="twitter:image" content="https://interleaf.bible/og.png" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f7f4ea" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#1b1a18" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=9i" />
@@ -41,7 +42,16 @@
     <link rel="canonical" href="https://interleaf.bible/ql" />
     <link rel="alternate" type="text/markdown" href="/docs/automate/library-api.md" title="API Markdown reference" />
   </head>
-  <body class="ql-theme-paper">
+  <body>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("interleaf_ql_theme");
+          var preferInk = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+          document.body.classList.add(saved === "ink" || (!saved && preferInk) ? "ql-theme-ink" : "ql-theme-paper");
+        } catch (_) {}
+      })();
+    </script>
     <div id="ql-app" class="ql-shell">
       <header class="ql-topbar">
         <div class="ql-topbar-left">
@@ -176,7 +186,14 @@
           ></textarea>
         </div>
 
-        <div id="ql-presets" class="ql-presets" aria-label="Curated presets"></div>
+        <div id="ql-presets" class="ql-presets" aria-label="Curated presets">
+          <button type="button" class="ql-preset-chip" data-preset="g4309" data-active="false">Predestination (G4309) × 1,800 yrs</button>
+          <button type="button" class="ql-preset-chip" data-preset="g4151" data-active="false">Greek πνεῦμα (G4151) in Romans 8</button>
+          <button type="button" class="ql-preset-chip" data-preset="h430" data-active="false">Genesis 1 Elohim (H430)</button>
+          <button type="button" class="ql-preset-chip" data-preset="h2617" data-active="false">Whole-Bible chesed (H2617) by OT book</button>
+          <button type="button" class="ql-preset-chip" data-preset="isa53" data-active="false">Isaiah 53 cross-canon chains</button>
+          <button type="button" class="ql-preset-chip" data-preset="overlay-post" data-active="false">Overlay your .leaf + Calvin &amp; WCF (POST)</button>
+        </div>
       </section>
 
       <div class="ql-output-bar">
@@ -186,17 +203,63 @@
           <button type="button" role="tab" class="ql-view-tab" data-tab="json" aria-selected="false">JSON</button>
           <button type="button" role="tab" class="ql-view-tab" data-tab="copy" aria-selected="false">Copy</button>
         </div>
-        <div id="ql-telemetry" class="ql-telemetry" aria-live="polite">Ready</div>
+        <div id="ql-telemetry" class="ql-telemetry" aria-live="polite">Loading…</div>
       </div>
 
       <main id="ql-stage" class="ql-stage">
-        <div id="ql-panel-study" class="ql-panel ql-panel-study"></div>
+        <div id="ql-panel-study" class="ql-panel ql-panel-study">
+          <noscript>
+            <div class="ql-notice ql-notice-err">
+              JavaScript is required for the interactive QL Workbench. You can still query the open API directly at
+              <a href="/v1/library/catalog"><code>/v1/library/catalog</code></a> or
+              <a href="/docs/automate/library-api"><code>/docs/automate/library-api</code></a>.
+            </div>
+          </noscript>
+        </div>
         <div id="ql-panel-leaf" class="ql-panel ql-panel-code" hidden></div>
         <div id="ql-panel-json" class="ql-panel ql-panel-code" hidden></div>
         <div id="ql-panel-copy" class="ql-panel ql-panel-code" hidden></div>
       </main>
     </div>
 
+    <script>
+      (function () {
+        var bootErr = null;
+        window.addEventListener("error", function (e) {
+          if (!window.__IL_QL_BOOTED && e && e.message) bootErr = e.message;
+        });
+        try {
+          var sp = new URLSearchParams(location.search);
+          var q = sp.get("q") || sp.get("ref") || sp.get("code");
+          var inp = document.getElementById("ql-main-input");
+          if (q && inp) inp.value = q;
+          var pk = sp.get("packs");
+          var pEl = document.getElementById("ql-packs-input");
+          if (pk && pEl) pEl.value = pk;
+          var lim = sp.get("limit");
+          var lEl = document.getElementById("ql-limit-input");
+          if (lim && lEl) lEl.value = lim;
+        } catch (_) {}
+        setTimeout(function () {
+          if (window.__IL_QL_BOOTED) return;
+          var tel = document.getElementById("ql-telemetry");
+          var stage = document.getElementById("ql-panel-study");
+          if (tel) tel.textContent = "Script did not boot";
+          if (stage) {
+            var sp = new URLSearchParams(location.search);
+            var q = sp.get("q") || "notes where ref in (ACT.4, ROM.8, 1CO.2, EPH.1) and strongs = G4309 group by by";
+            var apiUrl = "/v1/library/query?q=" + encodeURIComponent(q) + "&limit=" + encodeURIComponent(sp.get("limit") || "250");
+            stage.innerHTML =
+              '<div class="ql-notice ql-notice-err">' +
+              "<strong>The QL Workbench script did not initialize.</strong>" +
+              (bootErr ? "<p><code>" + String(bootErr).replace(/[<>&]/g, "") + "</code></p>" : "<p>A browser extension, content blocker, or stale service worker cache may have blocked the module bundle.</p>") +
+              '<p><button type="button" class="ql-action-chip" onclick="location.reload()">Reload</button> ' +
+              '<a class="ql-action-chip" href="' + apiUrl + '" style="display:inline-flex;align-items:center;text-decoration:none;margin-left:6px">Open raw JSON API →</a></p>' +
+              "</div>";
+          }
+        }, 4000);
+      })();
+    </script>
     <script type="module" src="/src/ql/main.ts"></script>
   </body>
 </html>
