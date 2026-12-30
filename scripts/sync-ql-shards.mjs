@@ -242,9 +242,9 @@ export async function syncQlShards(rootDir, publicDir) {
     return;
   }
 
-  // In Cloudflare Workers Builds (`INTERLEAF_BUNDLE_SHARDS=1`), hydrate directly from live `/library/*`
+  // In Cloudflare Workers Builds / fresh clones without local `exports/`, hydrate directly from live `/library/*`
   const shouldBundleRemote =
-    process.env.INTERLEAF_BUNDLE_SHARDS === "1" && process.env.INTERLEAF_OFFLINE !== "1";
+    process.env.INTERLEAF_OFFLINE !== "1" && process.env.INTERLEAF_SKIP_SHARD_HYDRATE !== "1";
   if (!shouldBundleRemote) return;
 
   const existingIdxBin = path.join(outRoot, "chapters/index.json.gzbin");
