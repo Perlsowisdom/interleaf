@@ -4765,7 +4765,8 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 {
                     let pad = leadingIndent > 0 ? "  " : ""
                     let replaceRange = NSRange(location: lineRange.location, length: range.location - lineRange.location)
-                    let insertion = "\(pad):::\n\(pad)\n\(pad):::"
+                    let openLine = "\(pad)::: [date \(LeafMutations.todayISO())]"
+                    let insertion = "\(openLine)\n\(pad)\n\(pad):::"
                     isUpdating = true
                     let savedOffset = textView.contentOffset
                     if let startPos = textView.position(from: textView.beginningOfDocument, offset: replaceRange.location),
@@ -4776,7 +4777,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                         textView.textStorage.replaceCharacters(in: replaceRange, with: insertion)
                     }
                     let updatedText = textView.text ?? ""
-                    let caretOffsetInInsertion = pad.count + 4 + pad.count
+                    let caretOffsetInInsertion = (openLine as NSString).length + 1 + (pad as NSString).length
                     let newCaret = min(lineRange.location + caretOffsetInInsertion, (updatedText as NSString).length)
                     let hlRange = NSRange(
                         location: lineRange.location,
@@ -5092,6 +5093,30 @@ struct ConvertPreviewSheet: View {
         return first
     }
 
+    private static let isoDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = TimeZone.current
+        df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
+
+    private func convertDateBinding(for cur: PendingConvertState) -> Binding<Date> {
+        let activeISO = cur.dateOverride ?? cur.effectiveDate ?? cur.focusedDraft?.date ?? cur.noteDateISO ?? LeafMutations.todayISO()
+        let currentDate = Self.isoDateFormatter.date(from: activeISO) ?? Date()
+        return Binding(
+            get: { currentDate },
+            set: { newDate in
+                let nextISO = Self.isoDateFormatter.string(from: newDate)
+                if nextISO != activeISO {
+                    InterleafHaptics.select()
+                    store.updatePendingConvertDate(nextISO)
+                }
+            }
+        )
+    }
+
     var body: some View {
         let _ = store.corpus.revision
         let p = store.palette
@@ -5117,6 +5142,40 @@ struct ConvertPreviewSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    // 0. Quiet inline date selector (defaults to draft creation date; tappable to modify)
+                    HStack(spacing: 8) {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(cur.dateOverride != nil ? p.accent : p.inkFaint)
+                        DatePicker(
+                            "Note date",
+                            selection: convertDateBinding(for: cur),
+                            displayedComponents: .date
+                        )
+                        .labelsHidden()
+                        .datePickerStyle(.compact)
+                        .tint(p.accent)
+                        Spacer(minLength: 0)
+                        if cur.dateOverride != nil {
+                            Button {
+                                InterleafHaptics.soft()
+                                store.updatePendingConvertDate(nil)
+                            } label: {
+                                Image(systemName: "arrow.counterclockwise")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(p.inkSoft)
+                                    .frame(width: 28, height: 28)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Reset to draft date")
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(p.border.opacity(0.6)).frame(height: 0.5)
+                    }
+
                     // 1. Optional Hint input strip (hidden unless toggled on already-parsed drafts)
                     if showHintBar {
                         HStack(spacing: 8) {

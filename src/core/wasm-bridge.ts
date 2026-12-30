@@ -649,6 +649,7 @@ export interface ConvertFocusedDraft {
   readonly tags: readonly string[];
   readonly ownerRef: string | null;
   readonly hint: string | null;
+  readonly date?: string | null;
 }
 
 export interface ConvertEvidenceSelection {
@@ -674,6 +675,7 @@ export interface ConvertDraftResult {
   readonly paraphraseLinks: readonly ConvertParaphraseLink[];
   readonly evidenceCandidates: readonly ConvertEvidenceCandidate[];
   readonly focusedDraft: ConvertFocusedDraft | null;
+  readonly effectiveDate?: string | null;
   readonly artifacts: readonly ConvertArtifactPreview[];
 }
 
@@ -691,6 +693,7 @@ export function convertDraftBlocksWasm(
     readonly evidenceRefs?: readonly ConvertEvidenceSelection[];
     readonly humanAnchored?: boolean;
     readonly selectedArtifacts?: readonly number[];
+    readonly dateOverride?: string;
   } = {},
 ): ConvertDraftResult {
   const raw = callWasm(
@@ -714,6 +717,9 @@ export function convertDraftBlocksWasm(
       ...(Array.isArray(options.selectedArtifacts)
         ? { selectedArtifacts: options.selectedArtifacts.map((n) => Math.floor(n)) }
         : {}),
+      ...(options.dateOverride && options.dateOverride.trim()
+        ? { dateOverride: options.dateOverride.trim() }
+        : {}),
     }),
   );
   if (!raw) {
@@ -728,6 +734,7 @@ export function convertDraftBlocksWasm(
       paraphraseLinks: [],
       evidenceCandidates: [],
       focusedDraft: null,
+      effectiveDate: null,
       artifacts: [],
     };
   }
@@ -737,6 +744,7 @@ export function convertDraftBlocksWasm(
     paraphraseLinks: Array.isArray(parsed.paraphraseLinks) ? parsed.paraphraseLinks : [],
     evidenceCandidates: Array.isArray(parsed.evidenceCandidates) ? parsed.evidenceCandidates : [],
     focusedDraft: parsed.focusedDraft ?? null,
+    effectiveDate: parsed.effectiveDate ?? null,
     artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : [],
   };
 }

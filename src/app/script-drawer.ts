@@ -450,6 +450,7 @@ function runConvertDraftBlocks($: AppUpdate, targetLine?: number) {
           anchorRef: null,
           evidenceRefs: [],
           scopedTarget,
+          dateOverride: null,
           ...res,
         }),
       ),
@@ -523,6 +524,8 @@ function buildNextDraftPending(
       anchorRef: null,
       evidenceRefs: [],
       scopedTarget: null,
+      effectiveDate: nextRes.effectiveDate ?? nextRes.focusedDraft?.date ?? todayIsoDate(),
+      dateOverride: null,
     };
   } catch {
     return null;
@@ -543,6 +546,7 @@ function recomputePendingConvert(
     readonly targetLine?: number | null;
     readonly draftIndex?: number;
     readonly syncDraftTextFromFocused?: boolean;
+    readonly dateOverride?: string | null;
   },
 ) {
   const p = $.model.pendingConvert;
@@ -554,6 +558,12 @@ function recomputePendingConvert(
     next.targetLine !== undefined ? (next.targetLine ?? undefined) : (p.targetLine ?? undefined);
   const nextDraftIndex = next.draftIndex ?? p.draftIndex ?? 0;
   const nextHintOpen = next.targetLine !== undefined ? false : Boolean(p.hintOpen || next.hint.trim().length > 0);
+  const nextDateOverride =
+    next.dateOverride !== undefined
+      ? next.dateOverride
+      : next.targetLine !== undefined
+        ? null
+        : (p.dateOverride ?? null);
 
   if (p.mode === "brainstorm" && !next.draftText.trim() && !next.hint.trim() && !next.anchorRef) {
     return $.evolve({
@@ -578,6 +588,8 @@ function recomputePendingConvert(
         focusedDraft: null,
         artifacts: [],
         excludedArtifactIndices: [],
+        dateOverride: nextDateOverride,
+        effectiveDate: nextDateOverride ?? p.effectiveDate ?? todayIsoDate(),
       },
     });
   }
@@ -598,6 +610,7 @@ function recomputePendingConvert(
       anchorRef: next.anchorRef ?? undefined,
       evidenceRefs: next.evidenceRefs,
       humanAnchored,
+      dateOverride: nextDateOverride ?? undefined,
     });
     const resolvedDraftText = next.syncDraftTextFromFocused
       ? (res.focusedDraft?.text ?? "")
@@ -627,6 +640,8 @@ function recomputePendingConvert(
       paraphraseLinks: [...res.paraphraseLinks],
       evidenceCandidates: [...res.evidenceCandidates],
       focusedDraft: res.focusedDraft ?? (next.syncDraftTextFromFocused ? null : (p.focusedDraft ?? null)),
+      effectiveDate: res.effectiveDate ?? res.focusedDraft?.date ?? nextDateOverride ?? todayIsoDate(),
+      dateOverride: nextDateOverride,
     };
     const bookCmds = loadBooksForChapters(chaptersForPendingConvert(nextPending), $.model.translation);
     const evolved = $.evolve({ pendingConvert: nextPending });
@@ -661,6 +676,7 @@ function recomputePendingConvert(
         anchorRef: next.anchorRef,
         evidenceRefs: [...next.evidenceRefs],
         humanAnchored,
+        dateOverride: nextDateOverride,
       }).pipe(
         Command.map((res) =>
           Msg.ConvertPreviewReady({
@@ -679,6 +695,7 @@ function recomputePendingConvert(
             anchorRef: next.anchorRef,
             evidenceRefs: [...next.evidenceRefs],
             scopedTarget: baseScopedTarget,
+            dateOverride: nextDateOverride,
             ...res,
           }),
         ),
@@ -849,6 +866,7 @@ type ScriptCoreMsgTag =
   | "ToggleConvertHint"
   | "SkipConvertDraft"
   | "SetConvertHint"
+  | "SetConvertDate"
   | "SetConvertDraftText"
   | "SelectConvertAnchor"
   | "ToggleConvertEvidence"
@@ -1532,9 +1550,10 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         !isInsideDraftFenceBefore(value, lineStart)
       ) {
         const pad = leadingIndent > 0 ? "  " : "";
-        const replacement = `${pad}:::\n${pad}\n${pad}:::`;
+        const openLine = `${pad}::: [date ${todayIsoDate()}]`;
+        const replacement = `${openLine}\n${pad}\n${pad}:::`;
         effectiveValue = `${value.slice(0, lineStart)}${replacement}${value.slice(cursor)}`;
-        effectiveCursor = lineStart + pad.length + 4 + pad.length;
+        effectiveCursor = lineStart + openLine.length + 1 + pad.length;
         caretRepositioned = true;
       }
     }
@@ -1996,6 +2015,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       anchorRef: null,
       evidenceRefs: [],
       scopedTarget: null,
+      effectiveDate: todayIsoDate(),
+      dateOverride: null,
     };
     const cmds: AppCmd[] = [
       HtmlCommand.focus(ConvertDraftInputRef, () => Msg.Noop()),
@@ -2037,6 +2058,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
     const nextSource = stageDraftInSource(editTarget.source, trimmed, {
       actor: activeHumanActor($.model),
+      date: todayIsoDate(),
     });
     if (nextSource === editTarget.source) {
       return $.evolve({ openPanel: "none" as const });
@@ -2091,6 +2113,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       anchorRef: payload.anchorRef ?? null,
       evidenceRefs: payload.evidenceRefs ? [...payload.evidenceRefs] : [],
       scopedTarget: payload.scopedTarget ?? null,
+      effectiveDate: payload.effectiveDate ?? payload.focusedDraft?.date ?? payload.dateOverride ?? todayIsoDate(),
+      dateOverride: payload.dateOverride ?? null,
     };
     const bookCmds = loadBooksForChapters(chaptersForPendingConvert(nextPending), $.model.translation);
     const evolved = $.evolve({ pendingConvert: nextPending });
@@ -2148,6 +2172,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         headerSource,
         targetLine: p.targetLine ?? undefined,
         selectedArtifacts: selectedIndices,
+        dateOverride: p.dateOverride ?? undefined,
       });
       return $.evolve({
         pendingConvert: {
@@ -2216,6 +2241,20 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       draftText: p.draftText ?? p.focusedDraft?.text ?? "",
       anchorRef: p.anchorRef ?? null,
       evidenceRefs: p.evidenceRefs ?? [],
+    });
+  },
+  SetConvertDate: ($, { value }) => {
+    const p = $.model.pendingConvert;
+    if (!p) return $.model;
+    const trimmed = value.trim();
+    const nextOverride = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : null;
+    return recomputePendingConvert($, {
+      hint: p.hint,
+      keepProse: p.keepProse,
+      draftText: p.draftText ?? p.focusedDraft?.text ?? "",
+      anchorRef: p.anchorRef ?? null,
+      evidenceRefs: p.evidenceRefs ?? [],
+      dateOverride: nextOverride,
     });
   },
   SetConvertDraftText: ($, { value }) => {
@@ -2402,7 +2441,11 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     if (!body) return $.evolve({ pendingConvert: null });
     const delim = safeDraftFenceDelim(body);
     const hintText = p.hint.trim();
-    const openLine = hintText ? `${delim} ${hintText}` : delim;
+    const stageDate = p.dateOverride ?? p.effectiveDate ?? p.focusedDraft?.date ?? todayIsoDate();
+    const hasDateBracket = /\[[^\]]*\bdate\s+\d{4}-\d{2}-\d{2}\b[^\]]*\]/i.test(hintText);
+    const dateSuffix = stageDate && !hasDateBracket ? `[date ${stageDate}]` : "";
+    const openParts = [delim, hintText, dateSuffix].filter(Boolean);
+    const openLine = openParts.join(" ");
     const fencedBlock = /^:::/m.test(body) ? body : `${openLine}\n${body}\n${delim}`;
     const base = editTarget.source.trimEnd();
     const hasHeader = /^\s*by\s+/im.test(base);
@@ -3752,6 +3795,8 @@ export function renderConvertPreviewModal(
   const showPreviewPane =
     !showEvidenceWorkbench || Boolean(selectedAnchor) || (p.mode === "brainstorm" && p.convertedArtifacts > 0);
   const showHintBar = !showEvidenceWorkbench && Boolean(p.hintOpen || p.hint.trim().length > 0);
+  const convertDateValue = p.dateOverride ?? p.effectiveDate ?? p.focusedDraft?.date ?? todayIsoDate();
+  const isCustomDate = Boolean(p.dateOverride);
   const previewText = p.preview.trim();
   const previewTokens = previewText
     ? (tools ? tools.tokenizeScript(previewText) : tokenizeScript(previewText))
@@ -3788,6 +3833,14 @@ export function renderConvertPreviewModal(
                 : null,
             ),
             h.div.class("convert-head-actions").children(
+              h.input
+                .class("convert-date-input", isCustomDate && "is-custom")
+                .attr("type", "date")
+                .attr("aria-label", "Note date")
+                .attr("title", "Note date (defaults to draft creation date)")
+                .value(convertDateValue)
+                .on("input", ({ value }) => Msg.SetConvertDate({ value }))
+                .on("change", ({ value }) => Msg.SetConvertDate({ value })),
               !showEvidenceWorkbench && artifacts.length > 0
                 ? h.button
                     .class("convert-hint-toggle", showHintBar && "is-active")

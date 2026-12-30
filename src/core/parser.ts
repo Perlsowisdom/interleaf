@@ -242,6 +242,7 @@ export function stageDraftInSource(
     readonly tags?: readonly string[];
     readonly hint?: string;
     readonly actor?: string;
+    readonly date?: string;
   } = {},
 ): string {
   return callMutation({
@@ -251,6 +252,7 @@ export function stageDraftInSource(
     ...(options.tags && options.tags.length > 0 ? { tags: options.tags } : {}),
     ...(options.hint ? { hint: options.hint } : {}),
     ...(options.actor ? { actor: options.actor } : {}),
+    ...(options.date ? { date: options.date } : {}),
   });
 }
 

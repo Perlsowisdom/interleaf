@@ -220,6 +220,7 @@ export const ConvertFocusedDraftSchema = Schema.Struct({
   tags: Schema.Array(Schema.String),
   ownerRef: Schema.NullOr(Schema.String),
   hint: Schema.NullOr(Schema.String),
+  date: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 export const ConvertEvidenceSelectionSchema = Schema.Struct({
@@ -295,6 +296,8 @@ export const PendingConvert = Schema.Struct({
   anchorRef: Schema.optional(Schema.NullOr(Schema.String)),
   evidenceRefs: Schema.optional(Schema.Array(ConvertEvidenceSelectionSchema)),
   scopedTarget: Schema.optional(Schema.NullOr(PendingConvertScope)),
+  effectiveDate: Schema.optional(Schema.NullOr(Schema.String)),
+  dateOverride: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type PendingConvert = typeof PendingConvert.Type;
 
@@ -1386,12 +1389,15 @@ export const Msg = UiSchema.TaggedEnum({
     anchorRef: Schema.optional(Schema.NullOr(Schema.String)),
     evidenceRefs: Schema.optional(Schema.Array(ConvertEvidenceSelectionSchema)),
     scopedTarget: Schema.optional(Schema.NullOr(PendingConvertScope)),
+    effectiveDate: Schema.optional(Schema.NullOr(Schema.String)),
+    dateOverride: Schema.optional(Schema.NullOr(Schema.String)),
   },
   StepConvertDraft: { delta: Schema.Number },
   ToggleConvertArtifact: { index: Schema.Number },
   ToggleConvertHint: {},
   SkipConvertDraft: {},
   SetConvertHint: { value: Schema.String },
+  SetConvertDate: { value: Schema.String },
   SetConvertDraftText: { value: Schema.String },
   SelectConvertAnchor: { ref: Schema.String },
   ToggleConvertEvidence: {

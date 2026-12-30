@@ -266,7 +266,7 @@ impl SearchEngineCache {
     /// and offline `v6-Det` Scripture grounding.
     pub fn convert_draft_blocks_json(&mut self, corpus: Option<&CorpusIndex>, raw: &str) -> String {
         let Ok(val) = parse_json(raw) else {
-            return r#"{"source":"","preview":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false,"hasElidedProse":false,"paraphraseLinks":[],"evidenceCandidates":[],"focusedDraft":null,"artifacts":[]}"#.to_string();
+            return r#"{"source":"","preview":"","convertedBlocks":0,"convertedArtifacts":0,"remainingBlocks":0,"changed":false,"hasElidedProse":false,"paraphraseLinks":[],"evidenceCandidates":[],"focusedDraft":null,"effectiveDate":null,"artifacts":[]}"#.to_string();
         };
         let source = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
         let active_tr = val
@@ -331,6 +331,11 @@ impl SearchEngineCache {
             .get("headerSource")
             .and_then(JsonVal::as_str)
             .filter(|s| !s.is_empty());
+        let date_override = val
+            .get("dateOverride")
+            .and_then(JsonVal::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let mut opts = ConvertDraftOptions {
             default_hint: hint,
             keep_prose,
@@ -340,6 +345,7 @@ impl SearchEngineCache {
             evidence_refs: &evidence_refs,
             human_anchored,
             selected_artifacts: selected_artifacts_owned.as_deref(),
+            date_override,
         };
         if let Some(full_source) = header_source {
             let wrapped = crate::mutations::wrap_slice_with_header(full_source, source);

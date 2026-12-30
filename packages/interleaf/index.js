@@ -330,6 +330,9 @@ function buildEngine(instance) {
       if (Array.isArray(options.selectedArtifacts)) {
         payload.selectedArtifacts = options.selectedArtifacts.map((n) => Math.floor(Number(n)));
       }
+      if (typeof options.dateOverride === "string" && options.dateOverride.trim()) {
+        payload.dateOverride = options.dateOverride.trim();
+      }
       const out = call("wasm_convert_draft_blocks", JSON.stringify(payload));
       return out
         ? JSON.parse(out)
@@ -344,6 +347,7 @@ function buildEngine(instance) {
             paraphraseLinks: [],
             evidenceCandidates: [],
             focusedDraft: null,
+            effectiveDate: null,
             artifacts: [],
           };
     },

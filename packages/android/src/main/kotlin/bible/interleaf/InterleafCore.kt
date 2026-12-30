@@ -127,6 +127,7 @@ data class ConvertDraftResult(
     val paraphraseLinks: List<ConvertParaphraseLink> = emptyList(),
     val evidenceCandidates: List<ConvertEvidenceCandidate> = emptyList(),
     val focusedDraft: ConvertFocusedDraft? = null,
+    val effectiveDate: String? = null,
     val artifacts: List<ConvertArtifactPreview> = emptyList(),
 )
 
@@ -144,6 +145,7 @@ data class ConvertFocusedDraft(
     val tags: List<String>,
     val ownerRef: String? = null,
     val hint: String? = null,
+    val date: String? = null,
 )
 
 data class ConvertEvidenceSelection(
@@ -597,6 +599,7 @@ object InterleafCore {
         evidenceRefs: List<ConvertEvidenceSelection> = emptyList(),
         humanAnchored: Boolean = false,
         selectedArtifacts: List<Int>? = null,
+        dateOverride: String? = null,
     ): ConvertDraftResult {
         val payload = JSONObject()
             .put("source", source)
@@ -632,6 +635,9 @@ object InterleafCore {
                 selArr.put(idx)
             }
             payload.put("selectedArtifacts", selArr)
+        }
+        if (!dateOverride.isNullOrEmpty()) {
+            payload.put("dateOverride", dateOverride)
         }
         val out = str(InterleafNative.convertDraftBlocks(utf8(payload.toString())))
         if (out.isEmpty()) {
@@ -693,6 +699,7 @@ object InterleafCore {
                 tags = tags,
                 ownerRef = optNullableString(fd, "ownerRef"),
                 hint = optNullableString(fd, "hint"),
+                date = optNullableString(fd, "date"),
             )
         }
         val artArr = o.optJSONArray("artifacts")
@@ -724,6 +731,7 @@ object InterleafCore {
             paraphraseLinks = links,
             evidenceCandidates = evCandidates,
             focusedDraft = focusedDraft,
+            effectiveDate = optNullableString(o, "effectiveDate"),
             artifacts = artifacts,
         )
     }

@@ -1064,16 +1064,25 @@ fn normalize_bracket_natural_dates(bracket: &str, today_iso: &str) -> (String, b
 /// unambiguous natural dates (`today`, `yesterday`, `Dec 14`, `2026/12/18`) inside explicit date slots.
 /// Designed to run once when a user finishes a line with Enter/newline; never alters
 /// hand-stamped ISO dates, incomplete lines, comments, note prose, or `rule`/`chain` blocks.
-/// Returns true when 0-based `target_idx` is the opening, body, or closing line of a
-/// fenced draft block (`::: ... :::`), respecting indented `note:` bodies.
-fn is_line_on_or_inside_draft_fence(lines: &[String], target_idx: usize) -> bool {
-    let mut draft_fence: Option<(usize, usize)> = None;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DraftFencePos {
+    Outside,
+    /// Opening `:::` fence line (eligible for creation `[date YYYY-MM-DD]` stamping).
+    Opening,
+    /// Body or closing line of a draft fence (never auto-stamped or mutated).
+    InsideOrClosing(usize),
+}
+
+/// Classifies 0-based `target_idx` relative to fenced draft blocks (`::: ... :::`),
+/// respecting indented `note:` bodies so literal `:::` inside notes is ignored.
+fn draft_fence_position(lines: &[String], target_idx: usize) -> DraftFencePos {
+    let mut draft_fence: Option<(usize, usize, usize)> = None;
     let mut in_note_scan = false;
     let mut note_indent_scan = 0usize;
     for (li, ln) in lines.iter().enumerate().take(target_idx + 1) {
-        if let Some((open_indent, min_colons)) = draft_fence {
+        if let Some((open_idx, open_indent, min_colons)) = draft_fence {
             if li == target_idx {
-                return true;
+                return DraftFencePos::InsideOrClosing(open_idx);
             }
             if crate::parser::is_draft_fence_close_with(ln, open_indent, min_colons) {
                 draft_fence = None;
@@ -1091,9 +1100,9 @@ fn is_line_on_or_inside_draft_fence(lines: &[String], target_idx: usize) -> bool
         }
         if let Some((open_indent, colons, _)) = crate::parser::draft_fence_open(ln) {
             if li == target_idx {
-                return true;
+                return DraftFencePos::Opening;
             }
-            draft_fence = Some((open_indent, colons));
+            draft_fence = Some((li, open_indent, colons));
             continue;
         }
         if ind > 0
@@ -1105,7 +1114,7 @@ fn is_line_on_or_inside_draft_fence(lines: &[String], target_idx: usize) -> bool
             note_indent_scan = ind;
         }
     }
-    false
+    DraftFencePos::Outside
 }
 
 pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> String {
@@ -1119,9 +1128,32 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
         return source.to_string();
     }
 
-    // Never auto-stamp or normalize lines on or inside a column-0 fenced draft block (::: ... :::).
-    if is_line_on_or_inside_draft_fence(&lines, idx) {
-        return source.to_string();
+    match draft_fence_position(&lines, idx) {
+        DraftFencePos::InsideOrClosing(_) => return source.to_string(),
+        DraftFencePos::Opening => {
+            let trimmed_end = lines[idx].trim_end_matches(|c| c == ' ' || c == '\t');
+            let (body, bracket) = split_trailing_bracket(trimmed_end);
+            if !bracket.is_empty() {
+                let inner = bracket.trim_matches(|c| c == '[' || c == ']').trim();
+                let has_date = inner.split(',').any(|p| {
+                    let t = p.trim().to_ascii_lowercase();
+                    t.starts_with("date ") || t.starts_with("verified ")
+                });
+                if has_date {
+                    return source.to_string();
+                }
+                let merged = if inner.is_empty() {
+                    format!("[date {clean_date}]")
+                } else {
+                    format!("[{inner}, date {clean_date}]")
+                };
+                lines[idx] = format!("{} {merged}", body.trim_end());
+                return lines.join("\n");
+            }
+            lines[idx] = format!("{trimmed_end} [date {clean_date}]");
+            return lines.join("\n");
+        }
+        DraftFencePos::Outside => {}
     }
 
     let raw_line = &lines[idx];
@@ -2375,8 +2407,8 @@ pub fn verify_line(source: &str, line_num: usize, verifier: &str, date: &str) ->
         return source.to_string();
     }
 
-    // Never auto-stamp or normalize lines on or inside a column-0 fenced draft block (::: ... :::).
-    if is_line_on_or_inside_draft_fence(&lines, idx) {
+    // Never auto-stamp or normalize lines on or inside a fenced draft block (::: ... :::).
+    if draft_fence_position(&lines, idx) != DraftFencePos::Outside {
         return source.to_string();
     }
     let orig = lines[idx].clone();
@@ -4973,6 +5005,17 @@ pub fn batch_apply_lines(
                     continue;
                 }
                 let idx = ln - 1;
+                match draft_fence_position(&lines, idx) {
+                    DraftFencePos::Opening => {
+                        targets.insert(idx + 1);
+                        continue;
+                    }
+                    DraftFencePos::InsideOrClosing(open_idx) => {
+                        targets.insert(open_idx + 1);
+                        continue;
+                    }
+                    DraftFencePos::Outside => {}
+                }
                 let trimmed = lines[idx].trim();
                 if owner_at_line[idx].is_none() {
                     continue;
@@ -6616,6 +6659,17 @@ pub fn stage_draft(
     hint: Option<&str>,
     actor: &str,
 ) -> String {
+    stage_draft_dated(source, raw_text, extra_tags, hint, actor, None)
+}
+
+pub(crate) fn stage_draft_dated(
+    source: &str,
+    raw_text: &str,
+    extra_tags: &[String],
+    hint: Option<&str>,
+    actor: &str,
+    date: Option<&str>,
+) -> String {
     let mut tags: Vec<String> = Vec::new();
     for t in extra_tags {
         if let Some(norm) = normalize_tag(t) {
@@ -6669,6 +6723,9 @@ pub fn stage_draft(
     }
     for t in &tags {
         header_parts.push(t.clone());
+    }
+    if let Some(d) = date.map(str::trim).filter(|d| is_valid_iso_date(d)) {
+        header_parts.push(format!("[date {d}]"));
     }
 
     let open_line = if header_parts.is_empty() {
@@ -7106,6 +7163,7 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
         "stageDraft" => {
             let text = val.get("text").and_then(JsonVal::as_str).unwrap_or("");
             let hint = val.get("hint").and_then(JsonVal::as_str);
+            let date = val.get("date").and_then(JsonVal::as_str);
             let tags: Vec<String> = val
                 .get("tags")
                 .and_then(JsonVal::as_arr)
@@ -7115,7 +7173,7 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
                         .collect()
                 })
                 .unwrap_or_default();
-            stage_draft(source, text, &tags, hint, actor)
+            stage_draft_dated(source, text, &tags, hint, actor, date)
         }
         _ => source.to_string(),
     }

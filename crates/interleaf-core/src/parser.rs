@@ -1542,10 +1542,17 @@ fn looks_like_ref_statement_start(trimmed: &str) -> bool {
         || strip_leading_arrow(trimmed).is_some()
 }
 
-fn parse_draft_fence_header(raw_hint: &str) -> (Option<String>, Vec<String>) {
+#[cfg(feature = "full")]
+pub(crate) fn split_fence_hint_date(raw_hint: &str) -> (&str, Option<&str>) {
+    let (body, meta, _) = split_trailing_bracket(raw_hint.trim());
+    (body, meta.and_then(|m| m.date))
+}
+
+fn parse_draft_fence_header<'a>(raw_hint: &'a str) -> (Option<String>, Vec<String>, Option<Meta<'a>>) {
+    let (body_no_meta, meta, _) = split_trailing_bracket(raw_hint.trim());
     let mut tags: Vec<String> = Vec::new();
     let mut ref_tokens: Vec<&str> = Vec::new();
-    for tok in raw_hint.split_whitespace() {
+    for tok in body_no_meta.split_whitespace() {
         if let Some(rest) = tok.strip_prefix('#') {
             let clean = rest
                 .trim_end_matches(|c: char| matches!(c, ',' | ';' | '.' | ':'))
@@ -1571,7 +1578,7 @@ fn parse_draft_fence_header(raw_hint: &str) -> (Option<String>, Vec<String>) {
         let clean = joined.trim().trim_start_matches('@').trim();
         parse_ref_canonical(clean)
     };
-    (hint, tags)
+    (hint, tags, meta)
 }
 
 fn strip_leading_indent_cols(line: &str, max_cols: usize) -> &str {
@@ -1773,13 +1780,13 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 }
                 if !trimmed_lines.is_empty() {
                     let text = trimmed_lines.join("\n");
-                    let (hint, tags) = parse_draft_fence_header(&closed.raw_hint);
+                    let (hint, tags, meta) = parse_draft_fence_header(&closed.raw_hint);
                     let inline_refs = extract_inline_refs(&text);
                     let blame = resolve_blame(
                         &header,
                         &header_actor_kind,
                         header_actor_valid,
-                        None,
+                        meta.as_ref(),
                         true,
                         closed.line,
                         &mut diags,

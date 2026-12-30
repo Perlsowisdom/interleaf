@@ -4374,8 +4374,10 @@ date 2026-12-18
     text: "Compassion exclusively follows prayer for them #compassion #prayer",
   }).model;
   assert(
-    dm.source.includes("::: #compassion #prayer\nCompassion exclusively follows prayer for them\n:::"),
-    `StageDraftFromOmni must append canonical ::: block:\n${dm.source}`,
+    /::: #compassion #prayer \[date \d{4}-\d{2}-\d{2}\]\nCompassion exclusively follows prayer for them\n:::/.test(
+      dm.source,
+    ),
+    `StageDraftFromOmni must append dated canonical ::: block:\n${dm.source}`,
   );
   const dmWs = getDerivedWorkspace(dm.source, [], dm.translation, true, ["ROM.8"]);
   const stagedDraft = dmWs.doc.drafts.find((d) => d.tags.includes("#compassion"));
@@ -6165,11 +6167,67 @@ date 2026-12-18
       `Faith-alone claim must surface JAS.2.26 curated biblical tension contrast (got: ${(tm.pendingConvert?.evidenceCandidates ?? []).map((c) => `${c.kind}:${c.ref}:${c.reason}`).join(", ")})`,
     );
 
-    // Stage in ::: from Brainstorm mode parks the live draft text cleanly into study.leaf
+    // Stage in ::: from Brainstorm mode parks the live draft text cleanly into study.leaf with creation date
     tm = step(tm, { _tag: "StagePendingConvert" }).model;
     assert(
-      tm.pendingConvert === null && tm.source.includes(":::\nWe are saved by faith alone.\n:::"),
-      `StagePendingConvert from Brainstorm must park live draftText in ::: fence:\n${tm.source}`,
+      tm.pendingConvert === null &&
+        /::: \[date \d{4}-\d{2}-\d{2}\]\nWe are saved by faith alone\.\n:::/.test(tm.source),
+      `StagePendingConvert from Brainstorm must park live draftText in dated ::: fence:\n${tm.source}`,
+    );
+
+    // Dated ::: draft inherits its original creation date in Convert modal, and SetConvertDate overrides it live
+    const datedDraftSrc =
+      "by human:dylan\n\n::: John15 Pastor Jared Stamey #abide [date 2026-12-20]\n- Dwell in Him, as He is the vine.\n:::\n";
+    let dm = {
+      ...baseBrainstormModel,
+      source: datedDraftSrc,
+      layers: [],
+      pendingConvert: null,
+    };
+    const { convertDraftBlocksWasm } = await import("../src/core/wasm-bridge");
+    const openConvRes = convertDraftBlocksWasm(datedDraftSrc, {
+      activeTranslation: "BSB",
+      today: "2026-12-29",
+      targetLine: 3,
+    });
+    assert(
+      openConvRes.effectiveDate === "2026-12-20" &&
+        openConvRes.preview.includes("date 2026-12-20") &&
+        !openConvRes.preview.includes("date 2026-12-29"),
+      `Convert must inherit original draft creation date 2026-12-20:\n${openConvRes.preview}`,
+    );
+    dm = step(dm, {
+      _tag: "ConvertPreviewReady",
+      mode: "inline",
+      filename: null,
+      rawSource: datedDraftSrc,
+      hint: "",
+      keepProse: false,
+      targetLine: 3,
+      draftLines: [3],
+      draftIndex: 0,
+      stepAfterApply: false,
+      excludedArtifactIndices: [],
+      hintOpen: false,
+      draftText: openConvRes.focusedDraft?.text ?? "",
+      anchorRef: null,
+      evidenceRefs: [],
+      scopedTarget: null,
+      dateOverride: null,
+      ...openConvRes,
+    }).model;
+    assert(dm.pendingConvert?.effectiveDate === "2026-12-20", "PendingConvert must carry draft creation date");
+    dm = step(dm, { _tag: "SetConvertDate", value: "2026-12-18" }).model;
+    assert(
+      dm.pendingConvert?.dateOverride === "2026-12-18" &&
+        dm.pendingConvert?.preview.includes("date 2026-12-18") &&
+        !dm.pendingConvert?.preview.includes("date 2026-12-20"),
+      `SetConvertDate must update live preview date to 2026-12-18:\n${dm.pendingConvert?.preview}`,
+    );
+    dm = step(dm, { _tag: "ApplyPendingConvert" }).model;
+    assert(
+      dm.pendingConvert === null && dm.source.includes("date 2026-12-18") && !dm.source.includes("date 2026-12-20"),
+      `ApplyPendingConvert must persist overridden date 2026-12-18:\n${dm.source}`,
     );
   }
 }

@@ -1042,6 +1042,7 @@ export const ConvertDraftsWithWasm = Command.make(
       ),
       humanAnchored: Schema.optional(Schema.Boolean),
       selectedArtifacts: Schema.optional(Schema.Array(Schema.Number)),
+      dateOverride: Schema.optional(Schema.NullOr(Schema.String)),
     },
   },
   ({
@@ -1057,6 +1058,7 @@ export const ConvertDraftsWithWasm = Command.make(
     evidenceRefs,
     humanAnchored,
     selectedArtifacts,
+    dateOverride,
   }) =>
     Effect.promise(async () => {
       await ensureWasmReady();
@@ -1073,6 +1075,7 @@ export const ConvertDraftsWithWasm = Command.make(
         evidenceRefs: evidenceRefs ?? undefined,
         humanAnchored: Boolean(humanAnchored),
         selectedArtifacts: selectedArtifacts ?? undefined,
+        dateOverride: dateOverride ?? undefined,
       });
     }),
 );

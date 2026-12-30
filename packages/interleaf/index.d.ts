@@ -319,6 +319,8 @@ export interface ConvertDraftOptions {
   readonly humanAnchored?: boolean;
   /** Optional 0-based indices into `artifacts` to emit for the focused draft block, leaving skipped items inside `:::`. */
   readonly selectedArtifacts?: readonly number[];
+  /** Optional ISO `YYYY-MM-DD` date override chosen by the user in the Convert modal (supersedes draft creation date). */
+  readonly dateOverride?: string;
 }
 
 export interface ConvertParaphraseLink {
@@ -342,6 +344,7 @@ export interface ConvertFocusedDraft {
   readonly tags: readonly string[];
   readonly ownerRef: string | null;
   readonly hint: string | null;
+  readonly date?: string | null;
 }
 
 export interface ConvertArtifactPreview {
@@ -362,6 +365,7 @@ export interface ConvertDraftResult {
   readonly paraphraseLinks: readonly ConvertParaphraseLink[];
   readonly evidenceCandidates: readonly ConvertEvidenceCandidate[];
   readonly focusedDraft: ConvertFocusedDraft | null;
+  readonly effectiveDate?: string | null;
   readonly artifacts: readonly ConvertArtifactPreview[];
 }
 

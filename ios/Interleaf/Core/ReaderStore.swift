@@ -2749,7 +2749,8 @@ final class ReaderStore {
         let nextSource = InterleafFFI.stageDraft(
             source: target.source,
             text: trimmed,
-            actor: activeHumanActor
+            actor: activeHumanActor,
+            date: LeafMutations.todayISO()
         )
         guard nextSource != target.source else { return false }
         applyWrite(to: target, nextSource: nextSource)
@@ -2850,7 +2851,9 @@ final class ReaderStore {
             draftText: res.focusedDraft?.text ?? "",
             anchorRef: nil,
             evidenceRefs: [],
-            scopedTarget: scopedTarget
+            scopedTarget: scopedTarget,
+            effectiveDate: res.effectiveDate ?? res.focusedDraft?.date ?? LeafMutations.todayISO(),
+            dateOverride: nil
         )
     }
 
@@ -2902,7 +2905,9 @@ final class ReaderStore {
             draftText: nextRes.focusedDraft?.text ?? "",
             anchorRef: nil,
             evidenceRefs: [],
-            scopedTarget: nil
+            scopedTarget: nil,
+            effectiveDate: nextRes.effectiveDate ?? nextRes.focusedDraft?.date ?? LeafMutations.todayISO(),
+            dateOverride: nil
         )
     }
 
@@ -2915,6 +2920,7 @@ final class ReaderStore {
         pending.draftIndex = nextIdx
         pending.targetLine = nextLine
         pending.excludedArtifactIndices = []
+        pending.dateOverride = nil
         pendingConvert = pending
         recomputePendingConvert(
             hint: "",
@@ -2957,7 +2963,8 @@ final class ReaderStore {
             keepProse: pending.keepProse,
             headerSource: pending.mode == .inline ? pending.scopedTarget?.headerSource : nil,
             targetLine: pending.targetLine,
-            selectedArtifacts: selectedIndices
+            selectedArtifacts: selectedIndices,
+            dateOverride: pending.dateOverride
         )
         pending.excludedArtifactIndices = nextExcluded
         pending.preview = selRes.preview
@@ -2985,6 +2992,23 @@ final class ReaderStore {
         guard let pending = pendingConvert else { return }
         recomputePendingConvert(
             hint: hint,
+            keepProse: pending.keepProse,
+            draftText: pending.draftText,
+            anchorRef: pending.anchorRef,
+            evidenceRefs: pending.evidenceRefs
+        )
+    }
+
+    func updatePendingConvertDate(_ dateISO: String?) {
+        guard var pending = pendingConvert else { return }
+        let cleaned = dateISO?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let valid = cleaned.flatMap { s in
+            s.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil ? s : nil
+        }
+        pending.dateOverride = valid
+        pendingConvert = pending
+        recomputePendingConvert(
+            hint: pending.hint,
             keepProse: pending.keepProse,
             draftText: pending.draftText,
             anchorRef: pending.anchorRef,
@@ -3080,7 +3104,9 @@ final class ReaderStore {
             draftText: seed,
             anchorRef: nil,
             evidenceRefs: [],
-            scopedTarget: nil
+            scopedTarget: nil,
+            effectiveDate: res.effectiveDate ?? res.focusedDraft?.date ?? LeafMutations.todayISO(),
+            dateOverride: nil
         )
     }
 
@@ -3203,7 +3229,8 @@ final class ReaderStore {
             draftText: syncDraftTextFromFocused ? nil : (draftText.isEmpty ? nil : draftText),
             anchorRef: anchorRef,
             evidenceRefs: evidenceRefs,
-            humanAnchored: humanAnchored
+            humanAnchored: humanAnchored,
+            dateOverride: pending.dateOverride
         )
         pending.hint = hint
         pending.keepProse = keepProse
@@ -3221,6 +3248,7 @@ final class ReaderStore {
         pending.evidenceCandidates = res.evidenceCandidates
         pending.artifacts = res.artifacts
         pending.excludedArtifactIndices = []
+        pending.effectiveDate = res.effectiveDate ?? res.focusedDraft?.date ?? pending.dateOverride ?? pending.noteDateISO ?? LeafMutations.todayISO()
         if let fd = res.focusedDraft {
             pending.focusedDraft = fd
         } else if syncDraftTextFromFocused {
@@ -3339,7 +3367,12 @@ final class ReaderStore {
         } else {
             let delim = Self.safeDraftFenceDelim(for: body)
             let hintText = pending.hint.trimmingCharacters(in: .whitespacesAndNewlines)
-            let openLine = hintText.isEmpty ? delim : "\(delim) \(hintText)"
+            let stageDate = pending.dateOverride ?? pending.effectiveDate ?? pending.noteDateISO ?? LeafMutations.todayISO()
+            let hasDateBracket = hintText.range(of: #"\[[^\]]*\bdate\s+\d{4}-\d{2}-\d{2}\b[^\]]*\]"#, options: [.regularExpression, .caseInsensitive]) != nil
+            var parts = [delim]
+            if !hintText.isEmpty { parts.append(hintText) }
+            if !stageDate.isEmpty && !hasDateBracket { parts.append("[date \(stageDate)]") }
+            let openLine = parts.joined(separator: " ")
             fencedBlock = "\(openLine)\n\(body)\n\(delim)"
         }
         let base = writeTarget.source.trimmingCharacters(in: .newlines)

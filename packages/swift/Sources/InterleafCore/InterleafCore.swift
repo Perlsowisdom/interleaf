@@ -404,7 +404,8 @@ public enum InterleafCore {
         anchorRef: String? = nil,
         evidenceRefs: [ConvertEvidenceSelection] = [],
         humanAnchored: Bool = false,
-        selectedArtifacts: [Int]? = nil
+        selectedArtifacts: [Int]? = nil,
+        dateOverride: String? = nil
     ) -> ConvertDraftResult {
         var payload: [String: Any] = [
             "source": source,
@@ -433,6 +434,9 @@ public enum InterleafCore {
         }
         if let selectedArtifacts {
             payload["selectedArtifacts"] = selectedArtifacts
+        }
+        if let dateOverride, !dateOverride.isEmpty {
+            payload["dateOverride"] = dateOverride
         }
         guard let json = encodeJSON(payload) else {
             return ConvertDraftResult(
@@ -674,14 +678,24 @@ public struct ConvertFocusedDraft: Codable, Sendable, Hashable {
     public let tags: [String]
     public let ownerRef: String?
     public let hint: String?
+    public let date: String?
 
-    public init(line: Int, endLine: Int, text: String, tags: [String], ownerRef: String? = nil, hint: String? = nil) {
+    public init(
+        line: Int,
+        endLine: Int,
+        text: String,
+        tags: [String],
+        ownerRef: String? = nil,
+        hint: String? = nil,
+        date: String? = nil
+    ) {
         self.line = line
         self.endLine = endLine
         self.text = text
         self.tags = tags
         self.ownerRef = ownerRef
         self.hint = hint
+        self.date = date
     }
 }
 
@@ -722,6 +736,7 @@ public struct ConvertDraftResult: Codable, Sendable, Hashable {
     public let paraphraseLinks: [ConvertParaphraseLink]
     public let evidenceCandidates: [ConvertEvidenceCandidate]
     public let focusedDraft: ConvertFocusedDraft?
+    public let effectiveDate: String?
     public let artifacts: [ConvertArtifactPreview]
 
     public init(
@@ -735,6 +750,7 @@ public struct ConvertDraftResult: Codable, Sendable, Hashable {
         paraphraseLinks: [ConvertParaphraseLink] = [],
         evidenceCandidates: [ConvertEvidenceCandidate] = [],
         focusedDraft: ConvertFocusedDraft? = nil,
+        effectiveDate: String? = nil,
         artifacts: [ConvertArtifactPreview] = []
     ) {
         self.source = source
@@ -747,6 +763,7 @@ public struct ConvertDraftResult: Codable, Sendable, Hashable {
         self.paraphraseLinks = paraphraseLinks
         self.evidenceCandidates = evidenceCandidates
         self.focusedDraft = focusedDraft
+        self.effectiveDate = effectiveDate
         self.artifacts = artifacts
     }
 
@@ -762,6 +779,7 @@ public struct ConvertDraftResult: Codable, Sendable, Hashable {
         paraphraseLinks = try c.decodeIfPresent([ConvertParaphraseLink].self, forKey: .paraphraseLinks) ?? []
         evidenceCandidates = try c.decodeIfPresent([ConvertEvidenceCandidate].self, forKey: .evidenceCandidates) ?? []
         focusedDraft = try c.decodeIfPresent(ConvertFocusedDraft.self, forKey: .focusedDraft)
+        effectiveDate = try c.decodeIfPresent(String.self, forKey: .effectiveDate)
         artifacts = try c.decodeIfPresent([ConvertArtifactPreview].self, forKey: .artifacts) ?? []
     }
 }

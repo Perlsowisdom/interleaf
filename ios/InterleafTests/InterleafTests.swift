@@ -4169,8 +4169,22 @@ by human:dylan
         let store = ReaderStore()
         store.source = "by human:dylan\n\n@ROM.8.1\n  mark gold #grace\n"
         XCTAssertTrue(store.stageDraftFromOmnibox("Compassion exclusively follows prayer for them #compassion #prayer"))
-        XCTAssertTrue(store.source.contains("::: #compassion #prayer\nCompassion exclusively follows prayer for them\n:::"))
+        XCTAssertTrue(store.source.contains("::: #compassion #prayer [date \(LeafMutations.todayISO())]\nCompassion exclusively follows prayer for them\n:::"))
         XCTAssertEqual(store.mergedDoc.drafts.count, 1)
+        XCTAssertEqual(store.mergedDoc.drafts[0].blame.date, LeafMutations.todayISO())
+
+        // Dated draft inherits its creation date in Convert and supports modal date override
+        let datedStore = ReaderStore()
+        datedStore.source = "by human:dylan\n\n::: John15 Pastor Jared Stamey #abide [date 2026-12-20]\n- Dwell in Him, as He is the vine.\n:::\n"
+        datedStore.prepareConvertDraftBlocks()
+        XCTAssertEqual(datedStore.pendingConvert?.effectiveDate, "2026-12-20")
+        XCTAssertTrue(datedStore.pendingConvert?.preview.contains("date 2026-12-20") == true)
+        datedStore.updatePendingConvertDate("2026-12-18")
+        XCTAssertEqual(datedStore.pendingConvert?.dateOverride, "2026-12-18")
+        XCTAssertTrue(datedStore.pendingConvert?.preview.contains("date 2026-12-18") == true)
+        XCTAssertTrue(datedStore.applyPendingConvert())
+        XCTAssertTrue(datedStore.source.contains("date 2026-12-18"))
+        XCTAssertFalse(datedStore.source.contains("date 2026-12-20"))
         XCTAssertTrue(store.allTags.contains(where: { $0.tag == "#compassion" }))
         XCTAssertTrue(store.allTags.contains(where: { $0.tag == "#prayer" }))
 
@@ -4354,7 +4368,7 @@ by human:dylan
         store.updatePendingConvertDraftText("Unanchored intuition to revisit later")
         XCTAssertTrue(store.stagePendingConvertAsDraft())
         XCTAssertNil(store.pendingConvert)
-        XCTAssertTrue(store.source.contains(":::\nUnanchored intuition to revisit later\n:::"))
+        XCTAssertTrue(store.source.contains("::: [date \(LeafMutations.todayISO())]\nUnanchored intuition to revisit later\n:::"))
     }
 
     @MainActor

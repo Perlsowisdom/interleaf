@@ -739,7 +739,8 @@ enum InterleafFFI {
         text: String,
         tags: [String] = [],
         hint: String? = nil,
-        actor: String = "human:reader"
+        actor: String = "human:reader",
+        date: String? = nil
     ) -> String {
         var payload: [String: Any] = [
             "op": "stageDraft",
@@ -752,6 +753,9 @@ enum InterleafFFI {
         }
         if let hint, !hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["hint"] = hint
+        }
+        if let date, !date.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["date"] = date
         }
         guard let str = encodeJSON(payload) else { return source }
         let out = str.withCString { takeString(interleaf_apply_mutation($0)) }
@@ -770,7 +774,8 @@ enum InterleafFFI {
         anchorRef: String? = nil,
         evidenceRefs: [CoreConvertEvidenceSelection] = [],
         humanAnchored: Bool = false,
-        selectedArtifacts: [Int]? = nil
+        selectedArtifacts: [Int]? = nil,
+        dateOverride: String? = nil
     ) -> CoreConvertDraftResult {
         var payload: [String: Any] = [
             "source": source,
@@ -799,6 +804,9 @@ enum InterleafFFI {
         }
         if let selectedArtifacts {
             payload["selectedArtifacts"] = selectedArtifacts
+        }
+        if let dateOverride, !dateOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["dateOverride"] = dateOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard let str = encodeJSON(payload) else {
             return CoreConvertDraftResult(
@@ -923,6 +931,36 @@ struct CoreConvertFocusedDraft: Codable, Sendable, Hashable {
     let tags: [String]
     let ownerRef: String?
     let hint: String?
+    let date: String?
+
+    init(
+        line: Int,
+        endLine: Int,
+        text: String,
+        tags: [String],
+        ownerRef: String?,
+        hint: String?,
+        date: String? = nil
+    ) {
+        self.line = line
+        self.endLine = endLine
+        self.text = text
+        self.tags = tags
+        self.ownerRef = ownerRef
+        self.hint = hint
+        self.date = date
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        line = try c.decode(Int.self, forKey: .line)
+        endLine = try c.decode(Int.self, forKey: .endLine)
+        text = try c.decode(String.self, forKey: .text)
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        ownerRef = try c.decodeIfPresent(String.self, forKey: .ownerRef)
+        hint = try c.decodeIfPresent(String.self, forKey: .hint)
+        date = try c.decodeIfPresent(String.self, forKey: .date)
+    }
 }
 
 struct CoreConvertEvidenceSelection: Codable, Sendable, Hashable, Identifiable {
@@ -952,6 +990,7 @@ struct CoreConvertDraftResult: Codable, Sendable, Hashable {
     let paraphraseLinks: [CoreConvertParaphraseLink]
     let evidenceCandidates: [CoreConvertEvidenceCandidate]
     let focusedDraft: CoreConvertFocusedDraft?
+    let effectiveDate: String?
     let artifacts: [CoreConvertArtifactPreview]
 
     init(
@@ -965,6 +1004,7 @@ struct CoreConvertDraftResult: Codable, Sendable, Hashable {
         paraphraseLinks: [CoreConvertParaphraseLink] = [],
         evidenceCandidates: [CoreConvertEvidenceCandidate] = [],
         focusedDraft: CoreConvertFocusedDraft? = nil,
+        effectiveDate: String? = nil,
         artifacts: [CoreConvertArtifactPreview] = []
     ) {
         self.source = source
@@ -977,6 +1017,7 @@ struct CoreConvertDraftResult: Codable, Sendable, Hashable {
         self.paraphraseLinks = paraphraseLinks
         self.evidenceCandidates = evidenceCandidates
         self.focusedDraft = focusedDraft
+        self.effectiveDate = effectiveDate
         self.artifacts = artifacts
     }
 
@@ -992,6 +1033,7 @@ struct CoreConvertDraftResult: Codable, Sendable, Hashable {
         paraphraseLinks = try c.decodeIfPresent([CoreConvertParaphraseLink].self, forKey: .paraphraseLinks) ?? []
         evidenceCandidates = try c.decodeIfPresent([CoreConvertEvidenceCandidate].self, forKey: .evidenceCandidates) ?? []
         focusedDraft = try c.decodeIfPresent(CoreConvertFocusedDraft.self, forKey: .focusedDraft)
+        effectiveDate = try c.decodeIfPresent(String.self, forKey: .effectiveDate)
         artifacts = try c.decodeIfPresent([CoreConvertArtifactPreview].self, forKey: .artifacts) ?? []
     }
 }

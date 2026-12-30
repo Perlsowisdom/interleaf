@@ -701,6 +701,8 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
     var evidenceRefs: [CoreConvertEvidenceSelection]
     var scopedTarget: PendingConvertScope?
     var noteDateISO: String?
+    var effectiveDate: String?
+    var dateOverride: String?
 
     init(
         id: UUID = UUID(),
@@ -729,7 +731,9 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
         anchorRef: String? = nil,
         evidenceRefs: [CoreConvertEvidenceSelection] = [],
         scopedTarget: PendingConvertScope? = nil,
-        noteDateISO: String? = nil
+        noteDateISO: String? = nil,
+        effectiveDate: String? = nil,
+        dateOverride: String? = nil
     ) {
         self.id = id
         self.mode = mode
@@ -758,5 +762,7 @@ struct PendingConvertState: Sendable, Identifiable, Equatable {
         self.evidenceRefs = evidenceRefs
         self.scopedTarget = scopedTarget
         self.noteDateISO = noteDateISO
+        self.effectiveDate = effectiveDate
+        self.dateOverride = dateOverride
     }
 }

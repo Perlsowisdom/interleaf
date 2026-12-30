@@ -1604,6 +1604,7 @@ type ConvertFocusedDraft struct {
 	Tags     []string `json:"tags"`
 	OwnerRef *string  `json:"ownerRef"`
 	Hint     *string  `json:"hint"`
+	Date     *string  `json:"date"`
 }
 
 // ConvertDraftOptions configures `ConvertDraftBlocksWithOptions`.
@@ -1621,6 +1622,7 @@ type ConvertDraftOptions struct {
 	EvidenceRefs      []ConvertEvidenceSelection `json:"evidenceRefs,omitempty"`
 	HumanAnchored     bool                       `json:"humanAnchored,omitempty"`
 	SelectedArtifacts []int                      `json:"selectedArtifacts,omitempty"`
+	DateOverride      string                     `json:"dateOverride,omitempty"`
 }
 
 // ConvertArtifactPreview holds a single parsed artifact preview inside a focused `:::` draft block.
@@ -1651,6 +1653,7 @@ type ConvertDraftResult struct {
 	ParaphraseLinks    []ConvertParaphraseLink    `json:"paraphraseLinks"`
 	EvidenceCandidates []ConvertEvidenceCandidate `json:"evidenceCandidates"`
 	FocusedDraft       *ConvertFocusedDraft       `json:"focusedDraft"`
+	EffectiveDate      *string                    `json:"effectiveDate"`
 	Artifacts          []ConvertArtifactPreview   `json:"artifacts"`
 }
 
@@ -1685,6 +1688,7 @@ func ConvertDraftBlocksWithOptions(source string, opts ConvertDraftOptions) Conv
 		EvidenceRefs      []ConvertEvidenceSelection `json:"evidenceRefs,omitempty"`
 		HumanAnchored     bool                       `json:"humanAnchored,omitempty"`
 		SelectedArtifacts []int                      `json:"selectedArtifacts,omitempty"`
+		DateOverride      string                     `json:"dateOverride,omitempty"`
 	}{
 		Source:            source,
 		ActiveTranslation: tr,
@@ -1698,6 +1702,7 @@ func ConvertDraftBlocksWithOptions(source string, opts ConvertDraftOptions) Conv
 		EvidenceRefs:      opts.EvidenceRefs,
 		HumanAnchored:     opts.HumanAnchored,
 		SelectedArtifacts: opts.SelectedArtifacts,
+		DateOverride:      opts.DateOverride,
 	})
 	if err != nil {
 		return ConvertDraftResult{Source: source}

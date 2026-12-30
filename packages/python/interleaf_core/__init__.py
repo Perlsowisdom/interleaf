@@ -98,6 +98,7 @@ class ConvertFocusedDraft(TypedDict):
     tags: list[str]
     ownerRef: Optional[str]
     hint: Optional[str]
+    date: Optional[str]
 
 
 class ConvertArtifactPreview(TypedDict):
@@ -118,6 +119,7 @@ class ConvertDraftResult(TypedDict):
     paraphraseLinks: list[ConvertParaphraseLink]
     evidenceCandidates: list[ConvertEvidenceCandidate]
     focusedDraft: Optional[ConvertFocusedDraft]
+    effectiveDate: Optional[str]
     artifacts: list[ConvertArtifactPreview]
 
 
@@ -609,6 +611,7 @@ class InterleafEngine:
         evidence_refs: Optional[Sequence[Mapping[str, str]]] = None,
         human_anchored: bool = False,
         selected_artifacts: Optional[Sequence[int]] = None,
+        date_override: Optional[str] = None,
     ) -> ConvertDraftResult:
         payload: dict[str, Any] = {
             "source": source,
@@ -631,6 +634,8 @@ class InterleafEngine:
             payload["humanAnchored"] = True
         if selected_artifacts is not None:
             payload["selectedArtifacts"] = [int(i) for i in selected_artifacts]
+        if date_override and date_override.strip():
+            payload["dateOverride"] = date_override.strip()
         out = self._call_json("interleaf_convert_draft_blocks", payload)
         if not out:
             return {
@@ -644,6 +649,7 @@ class InterleafEngine:
                 "paraphraseLinks": [],
                 "evidenceCandidates": [],
                 "focusedDraft": None,
+                "effectiveDate": None,
                 "artifacts": [],
             }
         return json.loads(out)

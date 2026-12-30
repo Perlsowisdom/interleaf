@@ -10267,8 +10267,45 @@
 .convert-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex-shrink: 0;
+}
+
+.convert-date-input {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  color-scheme: light;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+
+.theme-ink .convert-date-input {
+  color-scheme: dark;
+}
+
+.convert-date-input:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.convert-date-input.is-custom {
+  background: var(--subtle);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.convert-date-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .convert-hint-toggle {

@@ -60,6 +60,7 @@ pub struct ConvertFocusedDraft {
     pub tags: Vec<String>,
     pub owner_ref: Option<String>,
     pub hint: Option<String>,
+    pub date: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +87,7 @@ pub struct ConvertDraftOptions<'a> {
     pub evidence_refs: &'a [ConvertEvidenceSelection],
     pub human_anchored: bool,
     pub selected_artifacts: Option<&'a [usize]>,
+    pub date_override: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +103,7 @@ pub struct ConvertDraftResult {
     pub evidence_candidates: Vec<ConvertEvidenceCandidate>,
     pub focused_draft: Option<ConvertFocusedDraft>,
     pub artifacts: Vec<ConvertArtifactPreview>,
+    pub effective_date: Option<String>,
 }
 
 fn push_paraphrase_link(
@@ -299,10 +302,14 @@ impl ConvertDraftResult {
                 push_json_opt_str(&mut out, fd.owner_ref.as_deref());
                 out.push_str(",\"hint\":");
                 push_json_opt_str(&mut out, fd.hint.as_deref());
+                out.push_str(",\"date\":");
+                push_json_opt_str(&mut out, fd.date.as_deref());
                 out.push('}');
             }
             None => out.push_str("null"),
         }
+        out.push_str(",\"effectiveDate\":");
+        push_json_opt_str(&mut out, self.effective_date.as_deref());
         out.push_str(",\"artifacts\":[");
         for (idx, art) in self.artifacts.iter().enumerate() {
             if idx > 0 {
@@ -501,13 +508,18 @@ struct FenceHint {
     scope: Option<ParsedRef>,
     tags: Vec<String>,
     title: Option<String>,
+    date: Option<String>,
 }
 
 fn parse_fence_hint(raw_hint: &str) -> FenceHint {
     let trimmed = raw_hint.trim();
+    let (body_no_meta, bracket_date) = crate::parser::split_fence_hint_date(trimmed);
+    let date = bracket_date
+        .filter(|d| is_valid_iso_date(d))
+        .map(str::to_string);
     let mut tags_set = BTreeSet::new();
     let mut non_tag_tokens: Vec<&str> = Vec::new();
-    for tok in trimmed.split_whitespace() {
+    for tok in body_no_meta.split_whitespace() {
         if tok.starts_with('#') {
             if let Some(t) = normalize_tag(tok) {
                 tags_set.insert(t);
@@ -549,6 +561,7 @@ fn parse_fence_hint(raw_hint: &str) -> FenceHint {
         scope,
         tags: tags_set.into_iter().collect(),
         title,
+        date,
     }
 }
 
@@ -3747,6 +3760,10 @@ pub fn convert_draft_blocks_with_request(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(|s| parse_ref(s.trim_start_matches('@').trim()));
+    let explicit_date_override = opts
+        .date_override
+        .map(str::trim)
+        .filter(|d| is_valid_iso_date(d));
 
     let raw_lines: Vec<&str> = source
         .split('\n')
@@ -3762,6 +3779,7 @@ pub fn convert_draft_blocks_with_request(
     let mut has_elided_prose = false;
     let mut paraphrase_links: Vec<ConvertParaphraseLink> = Vec::new();
     let mut focused_draft: Option<ConvertFocusedDraft> = None;
+    let mut focused_effective_date: Option<String> = None;
     let mut result_artifacts: Vec<ConvertArtifactPreview> = Vec::new();
 
     let mut in_note = false;
@@ -3872,6 +3890,14 @@ pub fn convert_draft_blocks_with_request(
             // Anchor note at `anchor_ref` + attach all picked `evidence_refs` grouped by `rel`.
             if let Some(ref picked_anchor) = explicit_anchor {
                 if is_targeted_block || focused_draft.is_none() {
+                    let wb_effective_today = explicit_date_override
+                        .or(block_hint.date.as_deref())
+                        .unwrap_or(today_iso);
+                    let wb_date_opt = is_valid_iso_date(wb_effective_today)
+                        .then(|| wb_effective_today.to_string());
+                    if focused_effective_date.is_none() {
+                        focused_effective_date = wb_date_opt.clone();
+                    }
                     if focused_draft.is_none() {
                         focused_draft = Some(ConvertFocusedDraft {
                             line: open_line_1based,
@@ -3880,6 +3906,7 @@ pub fn convert_draft_blocks_with_request(
                             tags: effective_tags.clone(),
                             owner_ref: in_block_owner.as_ref().map(|r| r.canonical.clone()),
                             hint: block_hint.scope.as_ref().map(|r| r.canonical.clone()),
+                            date: wb_date_opt,
                         });
                     }
                     if !raw_clean_text.is_empty() {
@@ -3931,7 +3958,7 @@ pub fn convert_draft_blocks_with_request(
                         let mediated = !opts.human_anchored;
                         let preview_rendered = render_emitted_statements(
                             &emitted,
-                            today_iso,
+                            wb_effective_today,
                             header_date,
                             None,
                             mediated,
@@ -3939,7 +3966,7 @@ pub fn convert_draft_blocks_with_request(
                         let out_initial = in_block_owner.as_ref().map(|r| r.canonical.as_str());
                         let out_rendered = render_emitted_statements(
                             &emitted,
-                            today_iso,
+                            wb_effective_today,
                             header_date,
                             out_initial,
                             mediated,
@@ -3999,6 +4026,10 @@ pub fn convert_draft_blocks_with_request(
             }
 
             if is_targeted_block && focused_draft.is_none() {
+                let init_date = explicit_date_override
+                    .or(block_hint.date.as_deref())
+                    .filter(|d| is_valid_iso_date(d))
+                    .map(str::to_string);
                 focused_draft = Some(ConvertFocusedDraft {
                     line: open_line_1based,
                     end_line: end_idx + 1,
@@ -4006,6 +4037,7 @@ pub fn convert_draft_blocks_with_request(
                     tags: effective_tags.clone(),
                     owner_ref: in_block_owner.as_ref().map(|r| r.canonical.clone()),
                     hint: block_hint.scope.as_ref().map(|r| r.canonical.clone()),
+                    date: init_date,
                 });
             }
 
@@ -4133,14 +4165,37 @@ pub fn convert_draft_blocks_with_request(
                     }
                 }
 
-                let has_ref_date = block_date_override.is_some()
+                let has_ref_date = explicit_date_override.is_some()
+                    || block_date_override.is_some()
+                    || block_hint.date.is_some()
                     || is_valid_iso_date(today_iso)
                     || header_date.is_some_and(is_valid_iso_date);
-                let probe_today = block_date_override
-                    .as_deref()
+                let probe_today = explicit_date_override
+                    .or(block_date_override.as_deref())
+                    .or(block_hint.date.as_deref())
                     .or_else(|| is_valid_iso_date(today_iso).then_some(today_iso))
                     .or_else(|| header_date.filter(|d| is_valid_iso_date(d)))
                     .unwrap_or("2026-01-01");
+
+                // 2a. Standalone explicit date line inside a draft body (e.g. `Oct 19, 2026`,
+                //     `2026-12-20`, or `Date: Sun, 06 Sep 2026 ...`), resolved deterministically
+                //     even without the ML extract pack.
+                if !is_bullet && item_lines.len() == 1 && first_trimmed.bytes().any(|b| b.is_ascii_digit()) {
+                    let low = first_trimmed.to_ascii_lowercase();
+                    let is_header_date = low.starts_with("date:")
+                        || low.starts_with("sent:")
+                        || low.starts_with("written:")
+                        || low.starts_with("updated:");
+                    let is_pure_date =
+                        word_count(first_trimmed) <= 4 && resolve_natural_date(first_trimmed, probe_today).is_some();
+                    if is_header_date || is_pure_date {
+                        if let Some(iso) = extract_date_from_meta_text(first_trimmed, probe_today) {
+                            item_records[item_idx].is_date_meta = true;
+                            block_date_override = Some(iso);
+                            continue;
+                        }
+                    }
+                }
 
                 // 2b. Completed reading-log line (`Today I read 1sam 18-21`, `Read Rom 8 yesterday`,
                 //     `1sam 18-21: read today`, `- Read Ps 23`, or `read today` inside an `@REF` scope)
@@ -5395,10 +5450,27 @@ pub fn convert_draft_blocks_with_request(
                 prev.unmatched_end = unmatched_chunks.len();
             }
 
-            let effective_today = block_date_override.as_deref().unwrap_or(today_iso);
+            // Date precedence: modal user override > explicit date in draft body > draft creation
+            // `[date YYYY-MM-DD]` on opening `:::` fence > host `today_iso`.
+            let effective_today = explicit_date_override
+                .or(block_date_override.as_deref())
+                .or(block_hint.date.as_deref())
+                .unwrap_or(today_iso);
+            let resolved_date_opt =
+                is_valid_iso_date(effective_today).then(|| effective_today.to_string());
             let mediated = !opts.human_anchored;
             let capture_artifacts =
                 is_targeted_block || (opts.target_line.is_none() && result_artifacts.is_empty());
+            if capture_artifacts || (is_targeted_block && focused_effective_date.is_none()) {
+                if resolved_date_opt.is_some() {
+                    focused_effective_date = resolved_date_opt.clone();
+                }
+                if let Some(ref mut fd) = focused_draft {
+                    if fd.line == open_line_1based && resolved_date_opt.is_some() {
+                        fd.date = resolved_date_opt.clone();
+                    }
+                }
+            }
             if capture_artifacts && !emitted.is_empty() {
                 for (idx, stmt) in emitted.iter().enumerate() {
                     let (kind, ref_str) = match stmt {
@@ -5597,7 +5669,11 @@ pub fn convert_draft_blocks_with_request(
                         tags: effective_tags.clone(),
                         owner_ref: in_block_owner.as_ref().map(|r| r.canonical.clone()),
                         hint: block_hint.scope.as_ref().map(|r| r.canonical.clone()),
+                        date: resolved_date_opt.clone(),
                     });
+                    if focused_effective_date.is_none() {
+                        focused_effective_date = resolved_date_opt.clone();
+                    }
                 }
                 if !final_emitted.is_empty() {
                     out_lines.push(String::new());
@@ -5700,6 +5776,10 @@ pub fn convert_draft_blocks_with_request(
         Vec::new()
     };
 
+    let final_effective_date = focused_effective_date
+        .or_else(|| explicit_date_override.map(str::to_string))
+        .or_else(|| is_valid_iso_date(today_iso).then(|| today_iso.to_string()));
+
     if !any_changed {
         return ConvertDraftResult {
             source: source.to_string(),
@@ -5713,6 +5793,7 @@ pub fn convert_draft_blocks_with_request(
             evidence_candidates,
             focused_draft,
             artifacts: result_artifacts,
+            effective_date: final_effective_date,
         };
     }
 
@@ -5730,6 +5811,7 @@ pub fn convert_draft_blocks_with_request(
         evidence_candidates,
         focused_draft,
         artifacts: result_artifacts,
+        effective_date: final_effective_date,
     }
 }
 
@@ -6985,14 +7067,56 @@ fn main() { println!(\"hello\"); }
         assert!(f1.contains("```rust\nfn main()"), "fmt corrupted markdown fence:\n{f1}");
         assert!(f1.contains("\n:::\n::::"), "fmt corrupted nested ::::\n{f1}");
 
-        // Enter / date-stamping NEVER mutates any line on or inside a draft fence
-        for ln in 3..=12 {
+        // Opening draft fence (line 3) stamps creation `[date YYYY-MM-DD]` once (idempotently),
+        // while Enter / date-stamping NEVER mutates any body or closing line (4..=12).
+        let stamped_open = stamp_statement_line_date(wild, 3, "2026-12-20");
+        assert!(
+            stamped_open.contains("\n:::: [date 2026-12-20]\n"),
+            "opening draft fence should stamp creation date:\n{stamped_open}"
+        );
+        assert_eq!(
+            stamp_statement_line_date(&stamped_open, 3, "2026-12-29"),
+            stamped_open,
+            "existing draft creation date must never be overwritten"
+        );
+        for ln in 4..=12 {
             assert_eq!(
                 stamp_statement_line_date(wild, ln, "2026-12-20"),
                 wild,
-                "stamp_statement_line_date mutated draft fence line {ln}"
+                "stamp_statement_line_date mutated draft body/close line {ln}"
             );
         }
+
+        // Draft creation `[date ...]` on opening `:::` propagates into DraftDef.blame.date AND
+        // converted artifacts, while ConvertDraftOptions.date_override supersedes it.
+        let dated_draft = "by human:dylan\n\n::: John15 Pastor Jared Stamey #abide [date 2026-12-20]\n- Dwell in Him.\n:::\n";
+        let parsed_dated = parse_document(dated_draft);
+        assert_eq!(parsed_dated.drafts.len(), 1);
+        assert_eq!(parsed_dated.drafts[0].blame.date.as_deref(), Some("2026-12-20"));
+        let conv_inherited = convert_draft_blocks_with_request(
+            dated_draft,
+            None,
+            None,
+            "BSB",
+            "2026-12-29",
+            &ConvertDraftOptions::default(),
+        );
+        assert!(conv_inherited.preview.contains("date 2026-12-20"), "expected inherited draft date:\n{}", conv_inherited.preview);
+        assert!(!conv_inherited.preview.contains("date 2026-12-29"), "must not use today when draft carries creation date:\n{}", conv_inherited.preview);
+        assert_eq!(conv_inherited.effective_date.as_deref(), Some("2026-12-20"));
+        let conv_override = convert_draft_blocks_with_request(
+            dated_draft,
+            None,
+            None,
+            "BSB",
+            "2026-12-29",
+            &ConvertDraftOptions {
+                date_override: Some("2026-12-18"),
+                ..ConvertDraftOptions::default()
+            },
+        );
+        assert!(conv_override.preview.contains("date 2026-12-18"), "expected modal date override:\n{}", conv_override.preview);
+        assert_eq!(conv_override.effective_date.as_deref(), Some("2026-12-18"));
 
         // Empty auto-closed fence emits zero diagnostics (Convert button stays calm until text is added)
         let empty_fence = "by human:dylan\n\n:::\n\n:::\n";
