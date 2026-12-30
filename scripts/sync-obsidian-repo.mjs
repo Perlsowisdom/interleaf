@@ -58,6 +58,12 @@ wasmGz[7] = 0;
 wasmGz[9] = 0xff;
 const wasmGzB64 = wasmGz.toString("base64");
 
+const bsbUsfmPath = path.join(DIR, "bsb-usfm.dat.gz");
+if (!fs.existsSync(bsbUsfmPath)) {
+  throw new Error("Missing bsb-usfm.dat.gz in standalone Obsidian plugin repo.");
+}
+const bsbUsfmGzB64 = fs.readFileSync(bsbUsfmPath).toString("base64");
+
 const outFile = path.join(DIR, "main.js");
 await esbuild.build({
   entryPoints: [path.join(DIR, "src/main.ts")],
@@ -83,10 +89,10 @@ const rawBundle = fs.readFileSync(outFile, "utf8").replace(/\\bimport\\.meta\\?\
 if (/\\bimport\\.meta\\b/.test(rawBundle)) {
   throw new Error(\`Unexpected import.meta remaining in CJS bundle \${outFile}\`);
 }
-const finalBundle = \`const __INTERLEAF_WASM_GZ_B64__=\${JSON.stringify(wasmGzB64)};\\n\${rawBundle}\`;
+const finalBundle = \`const __INTERLEAF_WASM_GZ_B64__=\${JSON.stringify(wasmGzB64)};\\nconst __INTERLEAF_BSB_USFM_GZ_B64__=\${JSON.stringify(bsbUsfmGzB64)};\\n\${rawBundle}\`;
 fs.writeFileSync(outFile, finalBundle, "utf8");
 console.log(
-  \`Built Interleaf for Obsidian -> main.js (\${(Buffer.byteLength(finalBundle) / 1024).toFixed(0)} KB incl. embedded WASM)\`,
+  \`Built Interleaf for Obsidian -> main.js (\${(Buffer.byteLength(finalBundle) / 1024).toFixed(0)} KB incl. embedded WASM + BSB USFM)\`,
 );
 `;
 }
@@ -181,6 +187,7 @@ export function stageStandaloneObsidianRepo(targetDir) {
     [path.join(OBS_DIR, "manifest.json"), "manifest.json"],
     [path.join(OBS_DIR, "versions.json"), "versions.json"],
     [path.join(OBS_DIR, "styles.css"), "styles.css"],
+    [path.join(OBS_DIR, "bsb-usfm.dat.gz"), "bsb-usfm.dat.gz"],
     [path.join(OBS_DIR, "README.md"), "README.md"],
     [path.join(OBS_DIR, "tsconfig.json"), "tsconfig.json"],
     [path.join(ROOT, "LICENSE"), "LICENSE"],

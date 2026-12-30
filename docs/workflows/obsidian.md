@@ -44,8 +44,8 @@ See [Where Interleaf Fits](/docs/what-is-interleaf#where-interleaf-fits) for the
 
 Install **[Interleaf for Obsidian](https://github.com/dpshde/obsidian-interleaf)** (Community Plugins / BRAT, MIT, offline WASM, zero telemetry):
 
-- **Canon Reading View:** Book -> Chapter -> Verse margin ledger with clickable `#tags` wired into Obsidian search, Strong's links, and 1-click `Verify` on `ai:*` proposals.
-- **CodeMirror 6 Source Mode:** Syntax-highlighted raw `.leaf` editing with inline diagnostics, color washes, and Rust IntelliSense.
+- **Dual View (Offline BSB USFM Scripture | Raw `.leaf`):** Read all 66 books / 1,189 chapters of the public-domain Berean Standard Bible (true USFM headings, paragraphs, and poetry bundled offline) beside chapter-scoped or full-file CodeMirror 6 `.leaf` source across a draggable crease divider, with click-to-highlight, inline margin notes, cross-references, and offline `.leaf` queries/rules.
+- **Canon Annotation Ledger:** Book -> Chapter -> Verse margin ledger with clickable `#tags` wired into Obsidian search, Strong's links, and 1-click `Verify` on `ai:*` proposals.
 - **Inline Fenced Blocks:** Embed ```` ```leaf ```` or ```` ```interleaf ```` blocks inside regular `.md` sermon or research notes.
 - **Open Commentaries in Vault:** Drop any `.leaf` file from [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library) directly into your vault to browse it offline.
 - **Optional Live Sync:** Connect your vault's `study.leaf` to `route.bible` / Interleaf via **route.bible OAuth** (`obsidian://interleaf-auth`) or a scoped **User API Key** (`sv2.*`, `Write` for two-way Rust 3-way merge or `Read` for pull-only mirror, which stays read-only with read-only raw `.leaf` viewing plus one-click Copy and Duplicate to an editable local copy).

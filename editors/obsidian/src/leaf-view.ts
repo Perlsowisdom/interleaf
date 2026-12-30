@@ -1,16 +1,35 @@
 import { Component, Menu, Notice, TextFileView, WorkspaceLeaf, setIcon } from "obsidian";
-import type { InterleafEngine, OrderMode } from "../../../packages/interleaf/index.js";
-import { displayActor, normalizeActorSetting, todayIso } from "./engine.js";
+import type { InterleafEngine, MarkStyle, OrderMode } from "../../../packages/interleaf/index.js";
+import type { BsbCorpus } from "./bsb-usfm.js";
 import { createInitialNavState, renderCanonPreview, type CanonNavState } from "./canon-preview.js";
+import { displayActor, normalizeActorSetting, todayIso } from "./engine.js";
 import { RawLeafEditor } from "./raw-editor.js";
-import { isReadOnlySyncedFile, nextDuplicateLeafPath, type RemoteSyncStateSnapshot } from "./remote-sync-core.js";
+import {
+  isReadOnlySyncedFile,
+  nextDuplicateLeafPath,
+  type RemoteSyncStateSnapshot,
+} from "./remote-sync-core.js";
+import {
+  createInitialScriptureState,
+  renderScriptureReader,
+  type ScriptureNavState,
+} from "./scripture-reader.js";
 import type { InterleafSettings, LeafViewMode } from "./settings.js";
 
 export const LEAF_VIEW_TYPE = "interleaf-leaf-view";
 
+const MIN_SPLIT_WIDTH = 600;
+const MIN_SPLIT_RATIO = 0.28;
+const MAX_SPLIT_RATIO = 0.72;
+const DEFAULT_SPLIT_RATIO = 0.5;
+const LIVE_PREVIEW_DEBOUNCE_MS = 140;
+
+export type RawPaneScope = "chapter" | "all";
+
 export interface LeafViewHost {
   readonly settings: InterleafSettings;
   ensureEngine(): Promise<InterleafEngine>;
+  ensureBsbCorpus(): Promise<BsbCorpus>;
   getRemoteSyncState(): RemoteSyncStateSnapshot;
   subscribeRemoteSync(fn: (snap: RemoteSyncStateSnapshot) => void): () => void;
   pullRemoteLeaf(): Promise<void>;
@@ -20,23 +39,39 @@ export interface LeafViewHost {
 export class LeafFileView extends TextFileView {
   private readonly host: LeafViewHost;
   private engine: InterleafEngine | null = null;
+  private bsbCorpus: BsbCorpus | null = null;
   private mode: LeafViewMode;
+  private rawScope: RawPaneScope = "chapter";
+  private splitRatio = DEFAULT_SPLIT_RATIO;
 
+  private splitActionEl: HTMLElement | null = null;
   private modeActionEl: HTMLElement | null = null;
   private copyActionEl: HTMLElement | null = null;
   private duplicateActionEl: HTMLElement | null = null;
   private actionsAdded = false;
+
+  private workspaceEl!: HTMLDivElement;
+  private readerPaneEl!: HTMLDivElement;
   private readingWrapEl!: HTMLDivElement;
   private previewViewEl!: HTMLDivElement;
   private sizerEl!: HTMLDivElement;
+  private dividerEl!: HTMLDivElement;
+  private sourcePaneEl!: HTMLDivElement;
+  private rawScopeBarEl!: HTMLDivElement;
   private sourceWrapEl!: HTMLDivElement;
+
   private rawEditor: RawLeafEditor | null = null;
   private renderComponent: Component | null = null;
   private unsubRemoteSync: (() => void) | null = null;
-  private navState: CanonNavState = createInitialNavState();
+  private resizeObserver: ResizeObserver | null = null;
+  private liveRenderTimer: number | null = null;
+
+  private ledgerState: CanonNavState = createInitialNavState();
+  private scriptureState: ScriptureNavState = createInitialScriptureState();
 
   private lastKnownData = "";
   private lastReadOnly = false;
+  private isNarrow = false;
   private renderSeq = 0;
 
   constructor(leaf: WorkspaceLeaf, host: LeafViewHost) {
@@ -61,6 +96,10 @@ export class LeafFileView extends TextFileView {
     return isReadOnlySyncedFile(this.file?.path, this.host.getRemoteSyncState());
   }
 
+  getViewMode(): LeafViewMode {
+    return this.mode;
+  }
+
   onPaneMenu(menu: Menu, source: string): void {
     super.onPaneMenu(menu, source);
 
@@ -68,16 +107,29 @@ export class LeafFileView extends TextFileView {
     menu.addSeparator();
     menu.addItem((item) =>
       item
-        .setTitle(
-          this.mode === "reading"
-            ? readOnly
-              ? "View .leaf source (read-only)"
-              : "Edit .leaf source"
-            : "Reading view",
-        )
-        .setIcon(this.mode === "reading" ? (readOnly ? "code" : "pencil") : "book-open")
-        .onClick(() => this.toggleViewMode()),
+        .setTitle(this.mode === "split" ? "Close dual view" : "Dual view (Scripture + .leaf)")
+        .setIcon("columns")
+        .onClick(() => this.toggleSplitView()),
     );
+    menu.addItem((item) =>
+      item
+        .setTitle("Scripture reader")
+        .setIcon("book-open")
+        .onClick(() => this.setViewMode("reading")),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Annotation ledger")
+        .setIcon("list")
+        .onClick(() => this.setViewMode("ledger")),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle(readOnly ? "View .leaf source (read-only)" : "Edit .leaf source")
+        .setIcon(readOnly ? "code" : "pencil")
+        .onClick(() => this.setViewMode("source")),
+    );
+    menu.addSeparator();
     menu.addItem((item) =>
       item
         .setTitle("Duplicate to editable local copy")
@@ -92,13 +144,13 @@ export class LeafFileView extends TextFileView {
     );
 
     if (!readOnly) {
+      menu.addSeparator();
       menu.addItem((item) =>
         item
           .setTitle("Format .leaf")
           .setIcon("wand-2")
           .onClick(() => void this.formatDocument()),
       );
-      menu.addSeparator();
       for (const [label, icon, orderMode] of [
         ["Order: Canonical (Gen–Rev)", "arrow-up-down", "canonical"],
         ["Order: Chronological", "calendar", "chronological"],
@@ -147,9 +199,14 @@ export class LeafFileView extends TextFileView {
         "Copy .leaf source",
         () => void this.copySourceToClipboard(),
       );
+      this.splitActionEl = this.addAction(
+        "columns",
+        "Dual view (Scripture + .leaf)",
+        () => this.toggleSplitView(),
+      );
       this.modeActionEl = this.addAction(
-        this.mode === "reading" ? "pencil" : "book-open",
-        this.mode === "reading" ? "Edit .leaf source" : "Reading view",
+        "pencil",
+        "Edit .leaf source",
         () => this.toggleViewMode(),
       );
     }
@@ -157,7 +214,10 @@ export class LeafFileView extends TextFileView {
     this.contentEl.empty();
     this.contentEl.addClass("interleaf-view");
 
-    this.readingWrapEl = this.contentEl.createDiv({ cls: "markdown-reading-view" });
+    this.workspaceEl = this.contentEl.createDiv({ cls: "interleaf-workspace" });
+    this.readerPaneEl = this.workspaceEl.createDiv({ cls: "interleaf-reader-pane" });
+
+    this.readingWrapEl = this.readerPaneEl.createDiv({ cls: "markdown-reading-view" });
     const readable = this.app.vault.getConfig?.("readableLineLength") !== false;
     this.previewViewEl = this.readingWrapEl.createDiv({
       cls: `markdown-preview-view markdown-rendered node-insert-event${readable ? " is-readable-line-width" : ""}`,
@@ -166,7 +226,29 @@ export class LeafFileView extends TextFileView {
       cls: "markdown-preview-sizer markdown-preview-section",
     });
 
-    this.sourceWrapEl = this.contentEl.createDiv({ cls: "interleaf-source-host" });
+    this.dividerEl = this.workspaceEl.createDiv({
+      cls: "interleaf-split-divider",
+      attr: { role: "separator", "aria-orientation": "vertical", title: "Drag to resize · Double-click to reset" },
+    });
+    this.bindSplitDividerDrag();
+
+    this.sourcePaneEl = this.workspaceEl.createDiv({ cls: "interleaf-source-pane" });
+    this.rawScopeBarEl = this.sourcePaneEl.createDiv({ cls: "interleaf-raw-scope-bar" });
+    this.sourceWrapEl = this.sourcePaneEl.createDiv({ cls: "interleaf-source-host" });
+
+    if (typeof ResizeObserver === "function") {
+      this.resizeObserver = new ResizeObserver((entries) => {
+        const w = entries[0]?.contentRect.width ?? 0;
+        if (w <= 0) return;
+        const nextNarrow = w < MIN_SPLIT_WIDTH;
+        if (nextNarrow !== this.isNarrow) {
+          this.isNarrow = nextNarrow;
+          this.syncModeChrome();
+        }
+      });
+      this.resizeObserver.observe(this.contentEl);
+    }
+
     this.unsubRemoteSync?.();
     this.unsubRemoteSync = this.host.subscribeRemoteSync(() => this.syncReadOnlyState(true));
     if (typeof this.app.vault.on === "function") {
@@ -180,6 +262,9 @@ export class LeafFileView extends TextFileView {
 
     try {
       this.engine = await this.host.ensureEngine();
+      if (this.mode === "split" || this.mode === "reading") {
+        this.bsbCorpus = await this.host.ensureBsbCorpus();
+      }
       this.syncReadOnlyState(false);
       this.renderActiveMode();
     } catch (err) {
@@ -189,12 +274,14 @@ export class LeafFileView extends TextFileView {
   }
 
   async onClose(): Promise<void> {
+    if (this.liveRenderTimer !== null) {
+      window.clearTimeout(this.liveRenderTimer);
+      this.liveRenderTimer = null;
+    }
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.unsubRemoteSync?.();
     this.unsubRemoteSync = null;
-    if (this.rawEditor && !this.isReadOnly()) {
-      this.data = this.rawEditor.getValue();
-      this.lastKnownData = this.data;
-    }
     this.unloadRenderComponent();
     this.rawEditor?.destroy();
     this.rawEditor = null;
@@ -203,7 +290,7 @@ export class LeafFileView extends TextFileView {
   }
 
   getViewData(): string {
-    return this.rawEditor && !this.isReadOnly() ? this.rawEditor.getValue() : this.data;
+    return this.data;
   }
 
   setViewData(data: string, clear: boolean): void {
@@ -214,7 +301,8 @@ export class LeafFileView extends TextFileView {
 
     if (clear) {
       this.mode = this.host.settings.defaultViewMode;
-      this.navState = createInitialNavState();
+      this.ledgerState = createInitialNavState();
+      this.scriptureState = createInitialScriptureState();
       this.unloadRenderComponent();
       this.rawEditor?.destroy();
       this.rawEditor = null;
@@ -222,7 +310,7 @@ export class LeafFileView extends TextFileView {
 
     const readOnlyChanged = this.syncReadOnlyState(false);
     if (isEcho && !readOnlyChanged) return;
-    if (this.rawEditor) this.rawEditor.setValue(normalized);
+    if (this.rawEditor) this.rawEditor.setValue(this.getRawEditorDisplayText());
     this.renderActiveMode();
   }
 
@@ -236,16 +324,20 @@ export class LeafFileView extends TextFileView {
     this.sourceWrapEl?.empty();
   }
 
+  toggleSplitView(): void {
+    this.setViewMode(this.mode === "split" ? "reading" : "split");
+  }
+
   toggleViewMode(): void {
-    this.setViewMode(this.mode === "reading" ? "source" : "reading");
+    if (this.mode === "source" || this.mode === "split") {
+      this.setViewMode("reading");
+    } else {
+      this.setViewMode("source");
+    }
   }
 
   setViewMode(next: LeafViewMode): void {
     if (this.mode === next) return;
-    if (this.rawEditor && !this.isReadOnly()) {
-      this.data = this.rawEditor.getValue();
-      this.lastKnownData = this.data;
-    }
     this.mode = next;
     this.syncModeChrome();
     this.renderActiveMode();
@@ -319,6 +411,69 @@ export class LeafFileView extends TextFileView {
     }
   }
 
+  private isSplitActive(): boolean {
+    return this.mode === "split" && !this.isNarrow;
+  }
+
+  private isChapterScopedRaw(): boolean {
+    return this.isSplitActive() && this.rawScope === "chapter";
+  }
+
+  private activeChapterRef(): string {
+    return `${this.scriptureState.book}.${this.scriptureState.chapter}`;
+  }
+
+  private getRawEditorDisplayText(): string {
+    if (!this.isChapterScopedRaw() || !this.engine) return this.data;
+    try {
+      return this.engine.applyMutation({
+        op: "extractScopedScript",
+        source: this.data,
+        scopeKind: "chapter",
+        scopeRef: this.activeChapterRef(),
+        activeTranslation: "BSB",
+        includeHeader: false,
+      });
+    } catch {
+      return this.data;
+    }
+  }
+
+  private bindSplitDividerDrag(): void {
+    this.dividerEl.addEventListener("dblclick", () => {
+      this.splitRatio = DEFAULT_SPLIT_RATIO;
+      this.applySplitRatioStyle();
+    });
+    this.dividerEl.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault();
+      const rect = this.workspaceEl.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      this.dividerEl.addClass("is-dragging");
+      const onMove = (moveEv: PointerEvent) => {
+        const raw = (moveEv.clientX - rect.left) / rect.width;
+        const clamped = Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, raw));
+        this.splitRatio = Math.abs(clamped - DEFAULT_SPLIT_RATIO) < 0.015 ? DEFAULT_SPLIT_RATIO : clamped;
+        this.applySplitRatioStyle();
+      };
+      const onUp = () => {
+        this.dividerEl.removeClass("is-dragging");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+  }
+
+  private applySplitRatioStyle(): void {
+    if (!this.readerPaneEl) return;
+    if (this.isSplitActive()) {
+      this.readerPaneEl.style.flexBasis = `${(this.splitRatio * 100).toFixed(2)}%`;
+    } else {
+      this.readerPaneEl.style.flexBasis = "";
+    }
+  }
+
   private syncReadOnlyState(rerender: boolean): boolean {
     const readOnly = this.isReadOnly();
     const changed = readOnly !== this.lastReadOnly;
@@ -336,18 +491,36 @@ export class LeafFileView extends TextFileView {
 
   private syncModeChrome(): void {
     const readOnly = this.isReadOnly();
-    if (this.readingWrapEl) this.readingWrapEl.hidden = this.mode !== "reading";
-    if (this.sourceWrapEl) this.sourceWrapEl.hidden = this.mode !== "source";
+    const split = this.isSplitActive();
+    const showReader = this.mode === "reading" || this.mode === "ledger" || this.mode === "split";
+    const showSource = this.mode === "source" || split;
+
+    if (this.workspaceEl) {
+      this.workspaceEl.toggleClass("is-split", split);
+    }
+    if (this.readerPaneEl) this.readerPaneEl.hidden = !showReader;
+    if (this.dividerEl) this.dividerEl.hidden = !split;
+    if (this.sourcePaneEl) this.sourcePaneEl.hidden = !showSource;
+    if (this.rawScopeBarEl) this.rawScopeBarEl.hidden = !split;
+    this.applySplitRatioStyle();
+
+    if (this.splitActionEl) {
+      this.splitActionEl.toggleClass("is-active", this.mode === "split");
+      this.splitActionEl.setAttribute(
+        "aria-label",
+        this.mode === "split" ? "Close dual view" : "Dual view (Scripture + .leaf)",
+      );
+    }
     if (this.modeActionEl) {
-      const isReading = this.mode === "reading";
-      setIcon(this.modeActionEl, isReading ? (readOnly ? "code" : "pencil") : "book-open");
+      const toSource = this.mode === "reading" || this.mode === "ledger";
+      setIcon(this.modeActionEl, toSource ? (readOnly ? "code" : "pencil") : "book-open");
       this.modeActionEl.setAttribute(
         "aria-label",
-        isReading
+        toSource
           ? readOnly
             ? "View .leaf source (read-only)"
             : "Edit .leaf source"
-          : "Reading view",
+          : "Scripture reader",
       );
     }
     for (const el of [this.copyActionEl, this.duplicateActionEl]) {
@@ -356,54 +529,138 @@ export class LeafFileView extends TextFileView {
       el.style.display = readOnly ? "" : "none";
       el.setAttribute("aria-hidden", String(!readOnly));
     }
+    if (split) this.renderRawScopeBar();
+  }
+
+  private renderRawScopeBar(): void {
+    if (!this.rawScopeBarEl) return;
+    this.rawScopeBarEl.empty();
+
+    const segGroup = this.rawScopeBarEl.createDiv({ cls: "il-raw-scope-group" });
+    const chLabel = this.engine ? this.engine.humanRefLabel(this.activeChapterRef()) : this.activeChapterRef();
+
+    for (const [scope, label] of [
+      ["chapter", chLabel],
+      ["all", "All"],
+    ] as const) {
+      const btn = segGroup.createEl("button", {
+        cls: `il-raw-scope-btn${this.rawScope === scope ? " is-active" : ""}`,
+        type: "button",
+        text: label,
+      });
+      btn.addEventListener("click", () => {
+        if (this.rawScope === scope) return;
+        this.rawScope = scope;
+        this.renderRawScopeBar();
+        if (this.rawEditor) {
+          this.rawEditor.setValue(this.getRawEditorDisplayText());
+        }
+      });
+    }
+
+    if (this.isReadOnly()) {
+      this.rawScopeBarEl.createSpan({ cls: "il-raw-ro-tag", text: "Read-only" });
+    }
   }
 
   private commitDocumentMutation(nextSource: string): void {
     if (this.isReadOnly()) return;
     this.data = nextSource;
     this.lastKnownData = nextSource;
-    if (this.rawEditor && !this.rawEditor.isReadOnly) this.rawEditor.setValue(nextSource);
+    if (this.rawEditor && !this.rawEditor.isReadOnly) {
+      this.rawEditor.setValue(this.getRawEditorDisplayText());
+    }
     this.requestSave();
-    this.renderActiveMode();
+    if (this.mode === "reading" || this.mode === "split") {
+      void this.renderScripturePane();
+    } else if (this.mode === "ledger") {
+      void this.renderLedgerPane();
+    }
   }
 
   private renderActiveMode(): void {
     if (!this.engine || !this.readingWrapEl) return;
+    this.syncModeChrome();
+
     if (this.mode === "source") {
       this.ensureRawEditor();
       return;
     }
+
+    if (this.mode === "ledger") {
+      this.destroyRawEditor();
+      void this.renderLedgerPane();
+      return;
+    }
+
+    if (this.isSplitActive()) {
+      void this.renderScripturePane().then(() => {
+        if (this.isSplitActive()) {
+          this.renderRawScopeBar();
+          this.ensureRawEditor();
+        }
+      });
+      return;
+    }
+
+    // Single-pane Scripture reader (or narrow fallback for split)
+    this.destroyRawEditor();
+    void this.renderScripturePane();
+  }
+
+  private destroyRawEditor(): void {
     if (this.rawEditor) {
       this.rawEditor.destroy();
       this.rawEditor = null;
     }
-    void this.renderReadingView();
   }
 
   private ensureRawEditor(): void {
     const readOnly = this.isReadOnly();
+    const displayText = this.getRawEditorDisplayText();
     if (this.rawEditor && this.rawEditor.isReadOnly === readOnly) {
-      this.rawEditor.setValue(this.data);
+      this.rawEditor.setValue(displayText);
       return;
     }
-    if (this.rawEditor) {
-      this.rawEditor.destroy();
-      this.rawEditor = null;
-    }
+    this.destroyRawEditor();
     this.sourceWrapEl.empty();
     this.rawEditor = new RawLeafEditor({
       container: this.sourceWrapEl,
-      initialValue: this.data,
-      readableLineLength: this.app.vault.getConfig?.("readableLineLength") !== false,
+      initialValue: displayText,
+      readableLineLength: !this.isSplitActive() && this.app.vault.getConfig?.("readableLineLength") !== false,
       showLineNumbers: Boolean(this.app.vault.getConfig?.("showLineNumber")),
       readOnly,
       getEngine: () => this.engine,
       getActor: () => this.host.settings.actor,
-      onChange: (next) => {
+      onChange: (editedText) => {
         if (this.isReadOnly()) return;
-        this.data = next;
-        this.lastKnownData = next;
+        let nextFull = editedText;
+        if (this.isChapterScopedRaw() && this.engine) {
+          try {
+            nextFull = this.engine.applyMutation({
+              op: "spliceScopedScript",
+              source: this.data,
+              scopeKind: "chapter",
+              scopeRef: this.activeChapterRef(),
+              editedText,
+              activeTranslation: "BSB",
+            });
+          } catch {
+            // Mid-edit invalid syntax in slice: wait for next valid edit before splicing
+            return;
+          }
+        }
+        this.data = nextFull;
+        this.lastKnownData = nextFull;
         this.requestSave();
+
+        if (this.isSplitActive()) {
+          if (this.liveRenderTimer !== null) window.clearTimeout(this.liveRenderTimer);
+          this.liveRenderTimer = window.setTimeout(() => {
+            this.liveRenderTimer = null;
+            if (this.isSplitActive()) void this.renderScripturePane();
+          }, LIVE_PREVIEW_DEBOUNCE_MS);
+        }
       },
     });
   }
@@ -415,7 +672,70 @@ export class LeafFileView extends TextFileView {
     }
   }
 
-  private async renderReadingView(): Promise<void> {
+  private async renderScripturePane(): Promise<void> {
+    const engine = this.engine;
+    if (!engine) return;
+    if (!this.bsbCorpus) {
+      try {
+        this.bsbCorpus = await this.host.ensureBsbCorpus();
+      } catch (err) {
+        this.sizerEl.empty();
+        this.sizerEl.createEl("pre", { text: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+    }
+    const seq = ++this.renderSeq;
+    const prevScroll = this.previewViewEl.scrollTop;
+
+    this.unloadRenderComponent();
+    const comp = new Component();
+    comp.load();
+    this.renderComponent = comp;
+
+    const readOnly = this.isReadOnly();
+    await renderScriptureReader({
+      app: this.app,
+      engine,
+      corpus: this.bsbCorpus,
+      source: this.data,
+      doc: engine.parse(this.data),
+      container: this.sizerEl,
+      sourcePath: this.file?.path ?? "",
+      component: comp,
+      state: this.scriptureState,
+      readOnly,
+      isStale: () => seq !== this.renderSeq,
+      onNavigate: (book, chapter, focusVerse) => {
+        const chapterChanged =
+          this.scriptureState.book !== book || this.scriptureState.chapter !== chapter;
+        this.scriptureState.book = book;
+        this.scriptureState.chapter = chapter;
+        this.scriptureState.focusVerse = focusVerse ?? null;
+        if (chapterChanged) this.previewViewEl.scrollTop = 0;
+        if (this.isSplitActive()) {
+          this.renderRawScopeBar();
+          if (this.rawEditor && this.rawScope === "chapter") {
+            this.rawEditor.setValue(this.getRawEditorDisplayText());
+          }
+        }
+        void this.renderScripturePane();
+      },
+      onStateChange: () => void this.renderScripturePane(),
+      onOpenLedger: () => this.setViewMode("ledger"),
+      onApplyMark: readOnly ? undefined : (ref, style, quote) => this.applyMark(ref, style, quote),
+      onAddNote: readOnly ? undefined : (ref, text) => this.addNote(ref, text),
+      onAddXref: readOnly ? undefined : (fromRef, toRef) => this.addXref(fromRef, toRef),
+      onToggleRead: readOnly ? undefined : (chRef) => this.toggleRead(chRef),
+      onVerifyLine: readOnly ? undefined : (line) => this.verifyLine(line),
+      onDeleteLines: readOnly ? undefined : (start, end) => this.deleteLines(start, end),
+    });
+
+    if (seq === this.renderSeq && this.scriptureState.focusVerse === null) {
+      this.previewViewEl.scrollTop = prevScroll;
+    }
+  }
+
+  private async renderLedgerPane(): Promise<void> {
     const engine = this.engine;
     if (!engine) return;
     const seq = ++this.renderSeq;
@@ -435,9 +755,9 @@ export class LeafFileView extends TextFileView {
       sourcePath: this.file?.path ?? "",
       fallbackTitle: this.getDisplayText(),
       component: comp,
-      navState: this.navState,
+      navState: this.ledgerState,
       isStale: () => seq !== this.renderSeq,
-      onStateChange: () => void this.renderReadingView(),
+      onStateChange: () => void this.renderLedgerPane(),
       onVerifyLine: readOnly ? undefined : (line) => this.verifyLine(line),
       onSwitchToSource: readOnly ? undefined : () => this.setViewMode("source"),
     });
@@ -445,6 +765,76 @@ export class LeafFileView extends TextFileView {
     if (seq === this.renderSeq) {
       this.previewViewEl.scrollTop = prevScroll;
     }
+  }
+
+  private applyMark(ref: string, style: MarkStyle, quote: string | null): void {
+    if (!this.engine || this.isReadOnly()) return;
+    const actor = normalizeActorSetting(this.engine, this.host.settings.actor);
+    const next = quote
+      ? this.engine.applyMutation({
+          op: "applyGuiPhraseMark",
+          source: this.getViewData(),
+          ref,
+          style,
+          phrase: quote,
+          actor,
+          tr: "BSB",
+          date: todayIso(),
+        })
+      : this.engine.applyMutation({
+          op: "applyGuiMark",
+          source: this.getViewData(),
+          ref,
+          style,
+          actor,
+          date: todayIso(),
+        });
+    if (next !== this.getViewData()) this.commitDocumentMutation(next);
+  }
+
+  private addNote(ref: string, text: string): void {
+    if (!this.engine || this.isReadOnly()) return;
+    const lines = text.split(/\r?\n/);
+    const stmt =
+      lines.length === 1 && !lines[0].includes('"')
+        ? `note "${lines[0]}" [date ${todayIso()}]`
+        : `note: [date ${todayIso()}]\n${lines.map((l) => `  ${l}`).join("\n")}`;
+    const next = this.engine.applyMutation({
+      op: "insertIntoRefBlock",
+      source: this.getViewData(),
+      ref,
+      stmt,
+    });
+    if (next !== this.getViewData()) this.commitDocumentMutation(next);
+  }
+
+  private addXref(fromRef: string, toRef: string): void {
+    if (!this.engine || this.isReadOnly()) return;
+    const actor = normalizeActorSetting(this.engine, this.host.settings.actor);
+    const next = this.engine.applyMutation({
+      op: "applyGuiXref",
+      source: this.getViewData(),
+      anchorRef: fromRef,
+      targetRef: toRef,
+      actor,
+      bidirectional: true,
+      rel: "see",
+      date: todayIso(),
+    });
+    if (next !== this.getViewData()) this.commitDocumentMutation(next);
+  }
+
+  private toggleRead(chapterRef: string): void {
+    if (!this.engine || this.isReadOnly()) return;
+    const actor = normalizeActorSetting(this.engine, this.host.settings.actor);
+    const next = this.engine.applyMutation({
+      op: "applyGuiRead",
+      source: this.getViewData(),
+      ref: chapterRef,
+      date: todayIso(),
+      actor,
+    });
+    if (next !== this.getViewData()) this.commitDocumentMutation(next);
   }
 
   private verifyLine(lineNum: number): void {
@@ -461,5 +851,16 @@ export class LeafFileView extends TextFileView {
       this.commitDocumentMutation(next);
       new Notice(`Verified as ${displayActor(verifier)}.`);
     }
+  }
+
+  private deleteLines(startLine: number, endLine: number): void {
+    if (!this.engine || this.isReadOnly()) return;
+    const next = this.engine.applyMutation({
+      op: "deleteLines",
+      source: this.getViewData(),
+      startLine,
+      endLine,
+    });
+    if (next !== this.getViewData()) this.commitDocumentMutation(next);
   }
 }

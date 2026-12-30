@@ -21,6 +21,12 @@ wasmGz[7] = 0;
 wasmGz[9] = 0xff;
 const wasmGzB64 = wasmGz.toString("base64");
 
+const bsbUsfmPath = path.join(PLUGIN_DIR, "bsb-usfm.dat.gz");
+if (!fs.existsSync(bsbUsfmPath)) {
+  throw new Error(`Missing ${bsbUsfmPath} — run node scripts/sync-bsb-usfm.mjs first.`);
+}
+const bsbUsfmGzB64 = fs.readFileSync(bsbUsfmPath).toString("base64");
+
 for (const [src, dest] of [
   [path.join(PLUGIN_DIR, "manifest.json"), path.join(DIST_DIR, "manifest.json")],
   [path.join(PLUGIN_DIR, "styles.css"), path.join(DIST_DIR, "styles.css")],
@@ -56,10 +62,10 @@ const rawBundle = fs.readFileSync(outFile, "utf8").replace(/\bimport\.meta\?\.\s
 if (/\bimport\.meta\b/.test(rawBundle)) {
   throw new Error(`Unexpected import.meta remaining in CJS bundle ${outFile}`);
 }
-const finalBundle = `const __INTERLEAF_WASM_GZ_B64__=${JSON.stringify(wasmGzB64)};\n${rawBundle}`;
+const finalBundle = `const __INTERLEAF_WASM_GZ_B64__=${JSON.stringify(wasmGzB64)};\nconst __INTERLEAF_BSB_USFM_GZ_B64__=${JSON.stringify(bsbUsfmGzB64)};\n${rawBundle}`;
 fs.writeFileSync(outFile, finalBundle, "utf8");
 fs.chmodSync(outFile, 0o644);
 
 console.log(
-  `Built Obsidian plugin -> ${DIST_DIR}/{main.js,manifest.json,styles.css} (main.js ${(Buffer.byteLength(finalBundle) / 1024).toFixed(0)} KB incl. embedded WASM)`,
+  `Built Obsidian plugin -> ${DIST_DIR}/{main.js,manifest.json,styles.css} (main.js ${(Buffer.byteLength(finalBundle) / 1024).toFixed(0)} KB incl. embedded WASM + BSB USFM)`,
 );

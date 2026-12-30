@@ -9,6 +9,7 @@ import {
   type WorkspaceLeaf,
 } from "obsidian";
 import type { InterleafEngine } from "../../../packages/interleaf/index.js";
+import { loadBsbCorpus, type BsbCorpus } from "./bsb-usfm.js";
 import { createNewLeafSource, loadSharedEngine } from "./engine.js";
 import { createInitialNavState, renderCanonPreview } from "./canon-preview.js";
 import { LEAF_VIEW_TYPE, LeafFileView, type LeafViewHost } from "./leaf-view.js";
@@ -30,6 +31,8 @@ import {
 export default class InterleafPlugin extends Plugin implements LeafViewHost {
   settings: InterleafSettings = { ...DEFAULT_SETTINGS };
   private enginePromise: Promise<InterleafEngine> | null = null;
+  private bsbPromise: Promise<BsbCorpus> | null = null;
+  private bsbCorpusLoadedIntoWasm = false;
   private remoteSync!: RemoteSyncManager;
   private statusBarEl: HTMLElement | null = null;
 
@@ -41,6 +44,29 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
       });
     }
     return this.enginePromise;
+  }
+
+  ensureBsbCorpus(): Promise<BsbCorpus> {
+    if (!this.bsbPromise) {
+      this.bsbPromise = loadBsbCorpus()
+        .then(async (corpus) => {
+          if (!this.bsbCorpusLoadedIntoWasm) {
+            try {
+              const engine = await this.ensureEngine();
+              engine.loadCorpus(corpus.toWasmCorpusTsv());
+              this.bsbCorpusLoadedIntoWasm = true;
+            } catch {
+              // Non-fatal: Scripture rendering works even if corpus index load fails
+            }
+          }
+          return corpus;
+        })
+        .catch((err) => {
+          this.bsbPromise = null;
+          throw err;
+        });
+    }
+    return this.bsbPromise;
   }
 
   async saveSettings(): Promise<void> {
@@ -153,6 +179,18 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
         const active = this.app.workspace.getActiveFile();
         const folder = active?.parent && !active.parent.isRoot() ? active.parent.path : "";
         void this.createNewLeafFile(folder);
+      },
+    });
+
+    this.addCommand({
+      id: "toggle-split-view",
+      name: "Toggle .leaf Dual view (Scripture + Source)",
+      icon: "columns",
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(LeafFileView);
+        if (!view) return false;
+        if (!checking) view.toggleSplitView();
+        return true;
       },
     });
 

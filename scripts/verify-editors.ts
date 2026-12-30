@@ -15,6 +15,12 @@ import {
   tryDiagnosticFix,
 } from "../editors/obsidian/src/engine.js";
 import {
+  buildChapterAnnotationIndex,
+  computePhraseHighlightRuns,
+  parseBsbUsfmText,
+  stepChapter,
+} from "../editors/obsidian/src/bsb-usfm.js";
+import {
   DEFAULT_REMOTE_ORIGIN,
   OBSIDIAN_OAUTH_CLIENT_ID,
   OBSIDIAN_OAUTH_REDIRECT_URI,
@@ -146,6 +152,37 @@ assert(
   "Obsidian embedded WASM payload drifted from src/core/interleaf_wasm.wasm",
 );
 
+const bsbUsfmGzPath = path.join(ROOT, "editors/obsidian/bsb-usfm.dat.gz");
+assert(fs.existsSync(bsbUsfmGzPath), "editors/obsidian/bsb-usfm.dat.gz must exist");
+const canonicalBsbUsfmHash = sha256(bsbUsfmGzPath);
+const embeddedBsbMatch = /^const __INTERLEAF_BSB_USFM_GZ_B64__="([^"]+)";/m.exec(obsBundle);
+assert(embeddedBsbMatch !== null, "Obsidian bundle must embed gzipped BSB USFM Scripture payload");
+const embeddedBsbGz = Buffer.from(embeddedBsbMatch![1], "base64");
+assert(
+  crypto.createHash("sha256").update(embeddedBsbGz).digest("hex") === canonicalBsbUsfmHash,
+  "Obsidian embedded BSB USFM payload drifted from editors/obsidian/bsb-usfm.dat.gz",
+);
+
+// Verify full 66-book / 1,189-chapter BSB USFM parser & Scripture reader helpers
+const bsbCorpus = parseBsbUsfmText(zlib.gunzipSync(embeddedBsbGz).toString("utf8"));
+assert(bsbCorpus.chapterCount === 1189, `Expected 1,189 BSB USFM chapters, got ${bsbCorpus.chapterCount}`);
+const rom8 = bsbCorpus.getChapter("ROM", 8);
+assert(
+  rom8 !== null &&
+    rom8.blocks.some((b) => b.kind === "heading" && b.text === "Walking by the Spirit") &&
+    (rom8.verseTexts.get(1) ?? "").includes("no condemnation"),
+  "BSB USFM ROM 8 must preserve headings and verse text",
+);
+const psa23 = bsbCorpus.getChapter("PSA", 23);
+assert(
+  psa23 !== null &&
+    psa23.blocks.some((b) => b.kind === "superscription" && (b.text ?? "").includes("Psalm of David")) &&
+    psa23.blocks.some((b) => b.kind === "q1") &&
+    psa23.blocks.some((b) => b.kind === "q2") &&
+    psa23.blocks.some((b) => b.kind === "blank"),
+  "BSB USFM PSA 23 must preserve superscription, q1/q2 poetry, and stanza blank line",
+);
+
 // 6. Verify Obsidian engine helpers end-to-end against single-source WASM
 const engine = createInterleafSync(fs.readFileSync(path.join(ROOT, "packages/interleaf/interleaf_wasm.wasm")));
 
@@ -187,6 +224,36 @@ assert(
   `sample .leaf must parse cleanly, got ${JSON.stringify(parsedWritten.diagnostics)}`,
 );
 assert(parsedWritten.artifacts.length === 4, `expected 4 sample artifacts, got ${parsedWritten.artifacts.length}`);
+
+// Verify Scripture reader chapter stepping, annotation indexing, and Rust phrase highlight runs
+const catalog = engine.booksCatalog();
+assert(
+  stepChapter(catalog, "GEN", 1, -1) === null &&
+    stepChapter(catalog, "GEN", 50, 1)?.book === "EXO" &&
+    stepChapter(catalog, "GEN", 50, 1)?.chapter === 1 &&
+    stepChapter(catalog, "REV", 22, 1) === null &&
+    stepChapter(catalog, "EXO", 1, -1)?.book === "GEN" &&
+    stepChapter(catalog, "EXO", 1, -1)?.chapter === 50,
+  "stepChapter must navigate across 66 Protestant book boundaries cleanly",
+);
+const rom8Idx = buildChapterAnnotationIndex(engine, parsedWritten, "ROM", 8);
+assert(
+  rom8Idx.chapterReads.length === 1 &&
+    rom8Idx.byVerse.get(1)?.phraseMarks.length === 1 &&
+    rom8Idx.byVerse.get(1)?.notes.length === 1 &&
+    rom8Idx.byVerse.get(1)?.xrefs.length === 1 &&
+    rom8Idx.byVerse.get(2)?.phraseMarks.length === 1,
+  "buildChapterAnnotationIndex must expand @ROM.8.1-2 marks across verses 1-2 and index chapter read/notes/xrefs",
+);
+const rom8v1Runs = computePhraseHighlightRuns(
+  rom8!.verseTexts.get(1)!,
+  rom8Idx.byVerse.get(1)!.phraseMarks,
+  engine,
+);
+assert(
+  rom8v1Runs.some((r) => r.style === "blue" && r.text.toLowerCase() === "no condemnation"),
+  `computePhraseHighlightRuns must highlight exact phrase via Rust findPhraseSpans, got ${JSON.stringify(rom8v1Runs)}`,
+);
 
 // Diagnostic quick-fix helper
 const missingV11n = 'title "Test"\nby human:dylan\n@ROM.8.1\n  mark gold\n';
@@ -487,6 +554,8 @@ function makeEl(tag, opts) {
     closest() { return null; },
     contains() { return false; },
     addClass() {},
+    removeClass() {},
+    toggleClass() {},
     setText(t) { this.text = t; },
     setAttribute(k, v) { this.attrs[k] = v; },
     getAttribute(k) { return this.attrs[k] ?? null; },
@@ -681,6 +750,7 @@ const sampleDoc = process.argv[2];
   }
   const expectedCommands = [
     "new-leaf-file",
+    "toggle-split-view",
     "toggle-view-mode",
     "duplicate-leaf-copy",
     "copy-leaf-source",
@@ -692,11 +762,15 @@ const sampleDoc = process.argv[2];
     registered.commands.length !== expectedCommands.length ||
     !expectedCommands.every((id) => registered.commands.includes(id))
   ) {
-    throw new Error("Expected exact 7 commands, got " + JSON.stringify(registered.commands));
+    throw new Error("Expected exact 8 commands, got " + JSON.stringify(registered.commands));
+  }
+  const bsb = await p.ensureBsbCorpus();
+  if (bsb.chapterCount !== 1189 || !(bsb.getVerseText("ROM", 8, 1) || "").includes("no condemnation")) {
+    throw new Error("Embedded BSB USFM corpus boot failed inside bundled Obsidian plugin");
   }
 
-  // Verify read-only synced mirror allows read-only raw source + copy + duplicate, while blocking all edits
-  p.settings.defaultViewMode = "reading";
+  // Verify Dual Split View (BSB USFM Scripture | Read-only Raw .leaf) + copy + duplicate + zero mutations
+  p.settings.defaultViewMode = "split";
   p.settings.remoteSync = {
     ...p.settings.remoteSync,
     mode: "pull",
@@ -709,30 +783,42 @@ const sampleDoc = process.argv[2];
   activeView = view;
   view.file = { path: "study.leaf", basename: "study" };
   await view.onOpen();
-  const aiDoc = sampleDoc + "\\n@JHN.3.16\\n  note \\"AI draft\\" [by ai:claude-sonnet-4]\\n";
+  const aiDoc = sampleDoc + "\\n@ROM.8.28\\n  note \\"AI draft\\" [by ai:claude-sonnet-4]\\n";
   createdEls.length = 0;
   view.setViewData(aiDoc, true);
-  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 20));
   if (!view.isReadOnly()) throw new Error("Synced pull-only study.leaf must report isReadOnly() === true");
+  if (view.getViewMode() !== "split") throw new Error("Default mode must open in Dual split view");
+  if (cmInstances < 1 || !cmReadOnlyValues.includes(true)) {
+    throw new Error("Read-only Dual view must mount CodeMirror with EditorState.readOnly.of(true)");
+  }
+  if (!createdEls.some((el) => el.cls === "il-scripture-title" && el.text === "Romans 8")) {
+    throw new Error("Dual view must auto-open BSB Scripture pane to Romans 8");
+  }
+  if (!createdEls.some((el) => el.cls && el.cls.includes("il-hl-wash") && el.text === "no condemnation")) {
+    throw new Error("BSB Scripture pane must render inline phrase mark wash for 'no condemnation'");
+  }
   if (createdEls.some((el) => el.cls === "il-verify-btn" || el.text === "Edit source")) {
-    throw new Error("Read-only Reading view must not render Verify buttons or Edit source links");
+    throw new Error("Read-only Scripture view must not render Verify buttons or Edit source links");
   }
   const dupBtn = view.actions.find((a) => a.icon === "files");
   const copyBtn = view.actions.find((a) => a.icon === "copy");
+  const splitBtn = view.actions.find((a) => a.icon === "columns");
   const modeBtn = view.actions.find((a) => a.icon === "pencil" || a.icon === "book-open");
+  if (!splitBtn) throw new Error("Plugin must register Dual view (columns) header icon");
   if (!dupBtn || dupBtn.hidden || dupBtn.style.display === "none") {
     throw new Error("Read-only synced file must show Duplicate to local copy header icon");
   }
   if (!copyBtn || copyBtn.hidden || copyBtn.style.display === "none") {
     throw new Error("Read-only synced file must show Copy .leaf source header icon");
   }
+  view.setViewMode("reading");
   if (!modeBtn || modeBtn.attrs["aria-label"] !== "View .leaf source (read-only)") {
-    throw new Error("Read-only synced file header toggle must be labeled View .leaf source (read-only)");
+    throw new Error("Read-only Reading view header toggle must be labeled View .leaf source (read-only)");
   }
-  // Toggle into read-only raw Source mode — must mount CM6 with EditorState.readOnly(true) and never save
   view.toggleViewMode();
-  if (cmInstances !== 1 || !cmReadOnlyValues.includes(true)) {
-    throw new Error("Read-only Source mode must mount CodeMirror with EditorState.readOnly.of(true)");
+  if (view.getViewMode() !== "source") {
+    throw new Error("toggleViewMode from reading must switch to source");
   }
   await view.formatDocument();
   await view.orderDocument("recent");
@@ -761,12 +847,14 @@ const sampleDoc = process.argv[2];
     throw new Error("Read-only pane menu must omit mutating Format/Order entries, got " + JSON.stringify(roMenu.titles));
   }
   if (
+    !roMenu.titles.includes("Dual view (Scripture + .leaf)") ||
     !roMenu.titles.includes("Duplicate to editable local copy") ||
     !roMenu.titles.includes("Copy .leaf source")
   ) {
-    throw new Error("Read-only pane menu must include Duplicate and Copy entries, got " + JSON.stringify(roMenu.titles));
+    throw new Error("Read-only pane menu must include Dual view, Duplicate, and Copy entries, got " + JSON.stringify(roMenu.titles));
   }
   if (
+    registered.commandMap["toggle-split-view"].checkCallback(true) !== true ||
     registered.commandMap["toggle-view-mode"].checkCallback(true) !== true ||
     registered.commandMap["duplicate-leaf-copy"].checkCallback(true) !== true ||
     registered.commandMap["copy-leaf-source"].checkCallback(true) !== true ||
@@ -774,11 +862,12 @@ const sampleDoc = process.argv[2];
   ) {
     throw new Error("Command palette gating mismatch for read-only synced .leaf file");
   }
-  // Unrelated local .leaf file in the same vault must stay editable (and hide read-only copy/dup header buttons)
+  // Unrelated local .leaf file in the same vault must stay editable (and render Verify buttons in Scripture view)
+  p.settings.defaultViewMode = "reading";
   view.file = { path: "local.leaf", basename: "local" };
   createdEls.length = 0;
   view.setViewData(aiDoc, true);
-  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 20));
   if (view.isReadOnly()) throw new Error("Unrelated local .leaf file must not be locked read-only");
   if (!dupBtn.hidden || dupBtn.style.display !== "none" || !copyBtn.hidden || copyBtn.style.display !== "none") {
     throw new Error("Editable local .leaf file should keep header chrome clean (copy/duplicate in pane menu & palette)");
@@ -787,7 +876,7 @@ const sampleDoc = process.argv[2];
     throw new Error("Editable local .leaf file must label mode toggle as Edit .leaf source");
   }
   if (!createdEls.some((el) => el.cls === "il-verify-btn")) {
-    throw new Error("Editable local .leaf file must render Verify buttons on AI-proposed entries");
+    throw new Error("Editable local .leaf file must render Verify buttons on AI-proposed entries in Scripture view");
   }
   if (registered.commandMap["format-leaf"].checkCallback(true) !== true) {
     throw new Error("Format command must stay enabled for unrelated local .leaf files");
@@ -853,6 +942,7 @@ try {
     "manifest.json",
     "versions.json",
     "styles.css",
+    "bsb-usfm.dat.gz",
     "README.md",
     "LICENSE",
     "package.json",

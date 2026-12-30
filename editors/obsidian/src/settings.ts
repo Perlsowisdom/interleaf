@@ -21,7 +21,7 @@ import {
   type RemoteSyncStateSnapshot,
 } from "./remote-sync-core.js";
 
-export type LeafViewMode = "reading" | "source";
+export type LeafViewMode = "split" | "reading" | "ledger" | "source";
 
 export interface InterleafSettings {
   actor: string;
@@ -31,7 +31,7 @@ export interface InterleafSettings {
 
 export const DEFAULT_SETTINGS: InterleafSettings = {
   actor: "human:reader",
-  defaultViewMode: "reading",
+  defaultViewMode: "split",
   remoteSync: { ...DEFAULT_REMOTE_SYNC_CONFIG },
 };
 
@@ -40,9 +40,11 @@ const COPY = {
   authorDesc: "Name stamped on new .leaf files and verified AI notes.",
   authorPlaceholder: "Dylan Shade",
   defaultViewName: "Default view",
-  defaultViewDesc: "Open .leaf files in Reading view or Source mode.",
+  defaultViewDesc: "How .leaf files open (Dual view falls back to Scripture reader on narrow panes).",
   defaultViewOptions: {
-    reading: "Reading view",
+    split: "Dual view (Scripture + .leaf)",
+    reading: "Scripture reader",
+    ledger: "Annotation ledger",
     source: "Source mode",
   },
   syncHeading: "Remote sync",
@@ -89,9 +91,17 @@ export function mergeSettings(raw: unknown): InterleafSettings {
   }
   const rec = raw as Record<string, unknown>;
   const mode = rec.defaultViewMode;
+  const defaultViewMode: LeafViewMode =
+    mode === "source" || mode === "raw"
+      ? "source"
+      : mode === "reading"
+        ? "reading"
+        : mode === "ledger"
+          ? "ledger"
+          : "split";
   return {
     actor: typeof rec.actor === "string" && rec.actor.trim() ? rec.actor.trim() : DEFAULT_SETTINGS.actor,
-    defaultViewMode: mode === "source" || mode === "raw" ? "source" : "reading",
+    defaultViewMode,
     remoteSync: normalizeRemoteSyncConfig(rec.remoteSync),
   };
 }
@@ -252,7 +262,10 @@ export class InterleafSettingTab extends PluginSettingTab {
         await this.updateActor(str);
         return;
       case "defaultViewMode":
-        this.host.settings.defaultViewMode = str === "source" ? "source" : "reading";
+        this.host.settings.defaultViewMode =
+          str === "source" || str === "reading" || str === "ledger" || str === "split"
+            ? str
+            : "split";
         await this.host.saveSettings();
         return;
       case "remoteSync.origin": {
@@ -493,7 +506,9 @@ export class InterleafSettingTab extends PluginSettingTab {
       .setDesc(COPY.defaultViewDesc)
       .addDropdown((dd) =>
         dd
+          .addOption("split", COPY.defaultViewOptions.split)
           .addOption("reading", COPY.defaultViewOptions.reading)
+          .addOption("ledger", COPY.defaultViewOptions.ledger)
           .addOption("source", COPY.defaultViewOptions.source)
           .setValue(this.host.settings.defaultViewMode)
           .onChange(async (value) => this.setControlValue("defaultViewMode", value)),
