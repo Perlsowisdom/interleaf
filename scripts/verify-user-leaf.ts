@@ -5765,6 +5765,32 @@ async function run() {
         "verses query must bypass Blood container and run in WASM",
       );
 
+      // Dual-engine fast path: unscoped typed `xrefs` routes to edge-local WASM (38 KB static shard),
+      // while chapter-scoped `xrefs where ref in ROM.8` routes to Blood
+      const xrefsHitsBefore = bloodHits;
+      const globalXrefsRes = await workerDefault.fetch(
+        new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent("xrefs where NT -> OT and rel = quotes limit 25")}`),
+        bloodEnv,
+      );
+      const globalXrefsBody = (await globalXrefsRes.json()) as { meta?: { engine?: string } };
+      assert(
+        globalXrefsRes.status === 200 &&
+          bloodHits === xrefsHitsBefore &&
+          globalXrefsBody.meta?.engine === "interleaf-core-wasm",
+        "unscoped global typed xrefs must bypass Blood and use edge-local WASM shard",
+      );
+      const scopedXrefsRes = await workerDefault.fetch(
+        new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent("xrefs where ref in ROM.8 limit 25")}`),
+        bloodEnv,
+      );
+      const scopedXrefsBody = (await scopedXrefsRes.json()) as { meta?: { engine?: string } };
+      assert(
+        scopedXrefsRes.status === 200 &&
+          bloodHits === xrefsHitsBefore + 1 &&
+          scopedXrefsBody.meta?.engine === "blood-0.0.28",
+        "chapter-scoped xrefs must still route to Blood container",
+      );
+
       // When Blood container returns 503 (e.g. rolling deploy), Worker seamlessly falls back to WASM
       bloodFail = true;
       const fallbackRes = await workerDefault.fetch(

@@ -1888,6 +1888,17 @@ function isBloodQlEligible(
   }
   const withoutStrings = trimmed.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
   if (BLOOD_UNSUPPORTED_QUERY_RE.test(withoutStrings)) return false;
+  // Whole-Bible unscoped typed `xrefs` (e.g. `xrefs where NT -> OT and rel = quotes`) run ~4x faster
+  // on the Worker's edge-local 38 KB `global/xrefs-typed.leaf.gz` static asset than scanning 408k TSK
+  // xrefs on the 0.25 vCPU container. Keep chapter-scoped `ref in ...` and `rel = parallel` on Blood.
+  if (
+    firstToken === "xrefs" &&
+    (!packs || packs.length === 0) &&
+    !/\bref\s+in\b/i.test(withoutStrings) &&
+    !/\brel\s*=\s*parallel\b/i.test(withoutStrings)
+  ) {
+    return false;
+  }
   return true;
 }
 
