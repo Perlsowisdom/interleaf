@@ -148,7 +148,7 @@ import {
   type ScriptImportExportMsgTag,
 } from "./script-import-export";
 
-export { lineStartOffset, resolveRawRefPreview, type RawRefPreview };
+export { lineStartOffset, renderRawRefHoverPopover, resolveRawRefPreview, type RawRefPreview };
 
 type SortGroupKey = "canonical" | "date";
 
@@ -4170,7 +4170,7 @@ export function renderRawWorkspace(
     .children(
       embeddedTopPill,
       h.div.class("raw-editor-host").children(renderRawEditorBody(h, model, tools, state)),
-      renderRawRefHoverPopover(h, model),
+      layout.isSplitActive ? null : renderRawRefHoverPopover(h, model),
     );
 }
 

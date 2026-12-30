@@ -86,6 +86,7 @@ import {
   computeScriptDrawerState,
   isFullScreenScriptPanel,
   renderConvertPreviewModal,
+  renderRawRefHoverPopover,
   renderRawTopPill,
   renderRawWorkspace,
   renderScriptDrawer,
@@ -2531,7 +2532,6 @@ export const App = AppDef.make({
                     ? `flex-basis: ${layout.dividerWidthPx}px; width: ${layout.dividerWidthPx}px`
                     : undefined,
                 )
-                .attr("title", "Drag to resize — double-click to reset 50/50")
                 .on("dblclick", Msg.ResetSplitRatio())
                 .on("keydown", ({ key }) => {
                   const dir = model.splitRawSide === "trailing" ? 1 : -1;
@@ -2557,6 +2557,7 @@ export const App = AppDef.make({
           : "",
       ),
         ),
+      layout.isSplitActive ? renderRawRefHoverPopover(h, model) : null,
 
       // =====================================================================
       // LAYER 1 — UNIFIED FOCUSED PASSAGE MODAL (Study + Side-by-Side Compare)

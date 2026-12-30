@@ -6,7 +6,7 @@ import type { LineCursorOverlay } from "../core/multi-cursor";
 import { formatShortcutCombo } from "../core/shortcuts";
 import { VERSE_BY_REF } from "../demo-provider";
 import type { HighlightToken } from "../study-tools-types";
-import { type Model, type Msg, resolveLoadedChapterForRef, splitTextWithUrls } from "./def";
+import { type Model, type Msg, resolveLoadedChapterForRef, resolveModelSplitLayout, splitTextWithUrls } from "./def";
 
 const { toNode } = View;
 
@@ -312,7 +312,7 @@ export function refAtTextOffset(text: string, offset: number): string | null {
 
 export function renderRawRefHoverPopover(h: Html.H<Msg>, model: Model) {
   const hover = model.rawRefHover;
-  if (!hover || model.viewMode !== "raw" || model.editorCursors.length > 1) return null;
+  if (!hover || !resolveModelSplitLayout(model).showsRaw || model.editorCursors.length > 1) return null;
   const preview = resolveRawRefPreview(hover.ref, model.translation);
   if (!preview) return null;
 
