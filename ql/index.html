@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <link rel="preload" href="/fonts/Puritan-Bold.woff2" as="font" type="font/woff2" crossorigin fetchpriority="high" />
+    <link rel="preload" href="/fonts/SourceSans3-Variable.woff2" as="font" type="font/woff2" crossorigin fetchpriority="high" />
+    <link rel="preload" href="/fonts/Literata-Variable.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/HelixMono-Regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/HelixMono-Medium.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/HelixMono-SemiBold.woff2" as="font" type="font/woff2" crossorigin />
+    <title>Interleaf QL — Live Scripture & 1,800-Year Study Workbench</title>
+    <meta
+      name="description"
+      content="Run live Interleaf Query Language (QL) across 31,086 BSB/KJV+Strong's verses, 13,282 Greek & Hebrew lexicon entries, and 49 open-licensed historical commentary, patristic, creed, and TSK packs — with zero login."
+    />
+    <meta property="og:site_name" content="Interleaf" />
+    <meta property="og:title" content="Interleaf QL — SQL for Scripture & 1,800 Years of Study" />
+    <meta
+      property="og:description"
+      content="Interactive query workbench for the Open .leaf Library: join Greek/Hebrew Strong's numbers with 49 historical commentary packs, overlay your own .leaf notes, and copy live curl, MCP, JS, or Python snippets."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://interleaf.bible/ql" />
+    <meta property="og:image" content="https://interleaf.bible/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Interleaf QL — SQL for Scripture & 1,800 Years of Study" />
+    <meta
+      name="twitter:description"
+      content="Query 31,086 BSB/KJV+Strong's verses and 49 commentary, Church Father, creed, and TSK packs in one shareable URL."
+    />
+    <meta name="twitter:image" content="https://interleaf.bible/og.png" />
+    <meta name="theme-color" content="#f7f4ea" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1b1a18" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=9i" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=9i" />
+    <link rel="shortcut icon" href="/favicon.ico?v=9i" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=9i" />
+    <link rel="canonical" href="https://interleaf.bible/ql" />
+    <link rel="alternate" type="text/markdown" href="/docs/automate/library-api.md" title="API Markdown reference" />
+  </head>
+  <body class="ql-theme-paper">
+    <div id="ql-app" class="ql-shell">
+      <header class="ql-topbar">
+        <div class="ql-topbar-left">
+          <a class="ql-brand" href="/landing" aria-label="Interleaf home">
+            <span class="ql-mark" aria-hidden="true">
+              <svg viewBox="0 0 100 100" width="22" height="22" fill="none">
+                <rect width="100" height="100" rx="22" fill="#F8F6E7" />
+                <g transform="translate(-0.34 0.15) rotate(14 50 50)">
+                  <path d="M 36 15 A 3 3 0 0 1 39 12 L 61 12 A 3 3 0 0 1 64 15 L 64 18.7 A 1.8 1.8 0 0 1 62.2 20.5 L 37.8 20.5 A 1.8 1.8 0 0 1 36 18.7 Z" fill="#1B1A18" />
+                  <defs>
+                    <clipPath id="il-ql-nib">
+                      <path d="M 35.947 25.383 A 2.2 2.2 0 0 1 37.989 24 L 62.011 24 A 2.2 2.2 0 0 1 64.053 25.383 L 72.84 47.35 A 3.6 3.6 0 0 1 72.591 50.527 L 51.891 85.322 A 2.2 2.2 0 0 1 48.109 85.322 L 27.409 50.527 A 3.6 3.6 0 0 1 27.16 47.35 Z" />
+                    </clipPath>
+                  </defs>
+                  <g clip-path="url(#il-ql-nib)">
+                    <polygon points="15,20 50,20 50,69 15,63.5" fill="#C33D29" />
+                    <polygon points="50,20 85,20 85,63.5 50,69" fill="#942818" />
+                    <polygon points="15,63.5 50,69 85,63.5 50,92" fill="#C9A24E" />
+                    <polyline points="20,63.5 50,69 80,63.5" fill="none" stroke="#F8F6E7" stroke-width="3" />
+                    <g transform="translate(50 46.5) scale(0.75) translate(-50 -46.5)">
+                      <path d="M 51.5 30.5 C 56.2 37.5 59 43 58.8 49 C 58.6 54.8 54.6 58.4 50 59.4 C 44.8 58.4 40.8 54.4 41.2 48.5 C 41.4 45.5 42.4 43 43.8 41.2 C 43.8 44 45 45.2 45.6 45.4 C 45.2 41.2 47.6 35.5 51.5 30.5 Z" fill="#F8F6E7" />
+                    </g>
+                    <polygon points="48.40,53.63 51.60,53.63 51.00,90 49.00,90" fill="#F8F6E7" />
+                  </g>
+                </g>
+                <rect x="0.75" y="0.75" width="98.5" height="98.5" rx="21.25" fill="none" stroke="rgba(26,26,26,0.12)" stroke-width="1.5" />
+              </svg>
+            </span>
+            <span class="ql-wordmark">Interleaf</span>
+          </a>
+          <span class="ql-slash" aria-hidden="true">/</span>
+          <span class="ql-page-title">QL Workbench</span>
+        </div>
+
+        <nav class="ql-topnav" aria-label="Primary links">
+          <a href="/">Reader</a>
+          <a href="/docs/automate/library-api">API Docs</a>
+          <a href="/docs/query/queries">QL Spec</a>
+          <a href="/openapi.json">OpenAPI</a>
+          <button type="button" id="ql-share-btn" class="ql-icon-btn" aria-label="Copy shareable link" title="Copy shareable link">
+            <svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+              <path d="M137.54,186.36a8,8,0,0,1,0,11.31l-9.94,10A56,56,0,0,1,48.38,128.4L72.5,104.28A56,56,0,0,1,149.31,102a8,8,0,1,1-10.64,12,40,40,0,0,0-54.85,1.63L59.7,139.72a40,40,0,0,0,56.58,56.58l9.94-9.94A8,8,0,0,1,137.54,186.36Zm70.08-138a56.08,56.08,0,0,0-79.22,0l-9.94,9.95a8,8,0,0,0,11.32,11.31l9.94-9.94a40,40,0,0,1,56.58,56.58L172.18,140.4A40,40,0,0,1,117.33,142,8,8,0,1,0,106.69,154a56,56,0,0,0,76.81-2.26l24.12-24.12A56.08,56.08,0,0,0,207.62,48.38Z"/>
+            </svg>
+          </button>
+          <button type="button" id="ql-theme-btn" class="ql-icon-btn" aria-label="Toggle Paper / Ink theme" title="Toggle Paper / Ink theme">
+            <svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+              <path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,0,1,0-176Z"/>
+            </svg>
+          </button>
+        </nav>
+      </header>
+
+      <div class="ql-mode-strip" role="tablist" aria-label="API endpoint mode">
+        <button type="button" role="tab" class="ql-mode-tab" data-mode="query" aria-selected="true">Query</button>
+        <button type="button" role="tab" class="ql-mode-tab" data-mode="passage" aria-selected="false">Passage</button>
+        <button type="button" role="tab" class="ql-mode-tab" data-mode="lexicon" aria-selected="false">Lexicon</button>
+        <button type="button" role="tab" class="ql-mode-tab" data-mode="interlinear" aria-selected="false">Interlinear</button>
+        <button type="button" role="tab" class="ql-mode-tab" data-mode="catalog" aria-selected="false">Catalog</button>
+      </div>
+
+      <section class="ql-composer" aria-label="Query composer">
+        <div class="ql-input-row">
+          <label class="ql-sr-only" for="ql-main-input">Query or reference input</label>
+          <input
+            id="ql-main-input"
+            class="ql-input"
+            type="text"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            placeholder="notes where ref in (ACT.4, ROM.8, 1CO.2, EPH.1) and strongs = G4309 group by by"
+          />
+          <div class="ql-input-controls">
+            <input
+              id="ql-packs-input"
+              class="ql-sub-input"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="packs (all)"
+              aria-label="Optional comma-separated pack IDs"
+              title="Optional comma-separated pack IDs (leave blank for all packs)"
+            />
+            <select id="ql-lang-select" class="ql-sub-select" hidden aria-label="Lexicon language filter">
+              <option value="">All langs</option>
+              <option value="greek">Greek (G*)</option>
+              <option value="hebrew">Hebrew (H*)</option>
+            </select>
+            <input
+              id="ql-limit-input"
+              class="ql-limit-input"
+              type="number"
+              min="1"
+              max="500"
+              value="250"
+              aria-label="Result limit"
+              title="Result limit (1–500)"
+            />
+            <button
+              type="button"
+              id="ql-overlay-toggle"
+              class="ql-btn-outline"
+              aria-expanded="false"
+              aria-controls="ql-overlay-drawer"
+              title="Attach inline .leaf notes (switches request to POST /v1/library/query)"
+            >
+              + Overlay .leaf
+            </button>
+            <button type="button" id="ql-run-btn" class="ql-btn-solid" title="Run query (⌘↵)">
+              Run
+            </button>
+          </div>
+        </div>
+
+        <div id="ql-validation-bar" class="ql-validation-bar" aria-live="polite"></div>
+
+        <div id="ql-overlay-drawer" class="ql-overlay-drawer" hidden>
+          <div class="ql-overlay-meta">
+            <span id="ql-overlay-status" class="ql-overlay-status">POST /v1/library/query · inline .leaf</span>
+            <div class="ql-overlay-actions">
+              <button type="button" id="ql-overlay-clear" class="ql-btn-ghost">Clear</button>
+              <button type="button" id="ql-overlay-sample" class="ql-btn-ghost">Reset sample</button>
+            </div>
+          </div>
+          <label class="ql-sr-only" for="ql-overlay-textarea">Inline .leaf overlay document</label>
+          <textarea
+            id="ql-overlay-textarea"
+            class="ql-overlay-textarea"
+            rows="6"
+            spellcheck="false"
+            placeholder="v11n eng&#10;by human:you&#10;&#10;@ROM.8.29&#10;  note: #predestination&#10;    Your own study note..."
+          ></textarea>
+        </div>
+
+        <div id="ql-presets" class="ql-presets" aria-label="Curated presets"></div>
+      </section>
+
+      <div class="ql-output-bar">
+        <div class="ql-view-tabs" role="tablist" aria-label="Output format">
+          <button type="button" role="tab" class="ql-view-tab" data-tab="study" aria-selected="true">Study</button>
+          <button type="button" role="tab" class="ql-view-tab" data-tab="leaf" aria-selected="false">.leaf</button>
+          <button type="button" role="tab" class="ql-view-tab" data-tab="json" aria-selected="false">JSON</button>
+          <button type="button" role="tab" class="ql-view-tab" data-tab="copy" aria-selected="false">Copy</button>
+        </div>
+        <div id="ql-telemetry" class="ql-telemetry" aria-live="polite">Ready</div>
+      </div>
+
+      <main id="ql-stage" class="ql-stage">
+        <div id="ql-panel-study" class="ql-panel ql-panel-study"></div>
+        <div id="ql-panel-leaf" class="ql-panel ql-panel-code" hidden></div>
+        <div id="ql-panel-json" class="ql-panel ql-panel-code" hidden></div>
+        <div id="ql-panel-copy" class="ql-panel ql-panel-code" hidden></div>
+      </main>
+    </div>
+
+    <script type="module" src="/src/ql/main.ts"></script>
+  </body>
+</html>

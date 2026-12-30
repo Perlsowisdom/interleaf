@@ -8,7 +8,7 @@ order: 6
 
 # Open Library & QL API
 
-Keyless, edge-cached HTTP and MCP access to the 49-pack [Open `.leaf` Library](https://github.com/dpshde/interleaf-library) (325k margin notes, 406k cross-references, 8.5k chains), 31,086 BSB/KJV verses with Strong's alignment, and 13,282 Greek/Hebrew OpenScriptures lexicon entries — evaluated by the same single-source Rust WASM engine as the CLI and SDKs. Full schema: [`/openapi.json`](/openapi.json).
+Keyless, edge-cached HTTP and MCP access to the 49-pack [Open `.leaf` Library](https://github.com/dpshde/interleaf-library) (325k margin notes, 406k cross-references, 8.5k chains), 31,086 BSB/KJV verses with Strong's alignment, and 13,282 Greek/Hebrew OpenScriptures lexicon entries — evaluated by the same single-source Rust WASM engine as the CLI and SDKs. Try queries live with shareable links in the **[Interleaf QL Workbench](/ql)** (alias [`/query`](/query)); full schema at [`/openapi.json`](/openapi.json).
 
 ## Endpoints
 

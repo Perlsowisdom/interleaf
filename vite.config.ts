@@ -130,6 +130,8 @@ function markdownNegotiation(): Plugin {
       let mdRel: string | null = null;
       if (clean === "/" || clean === "/index.html") {
         mdRel = "public/index.md";
+      } else if (clean === "/ql" || clean === "/query") {
+        mdRel = "public/docs/automate/library-api.md";
       } else if (clean === "/docs") {
         mdRel = "public/docs/index.md";
       } else if (clean === "/about" || clean === "/contact" || clean === "/privacy") {
@@ -206,10 +208,13 @@ function wasmPreloadHtml(): Plugin {
       if (ctx.bundle) {
         // 1. Preload the Reader App chunk so JS downloads in parallel with WASM on RTT #1
         //    (modulepreload fetches + compiles without executing until import("./App") runs).
-        for (const fileName of Object.keys(ctx.bundle)) {
-          if (/^assets\/App-[^/]+\.js$/.test(fileName)) {
-            headTags.push(`<link rel="modulepreload" href="/${fileName}" />`);
-            break;
+        //    Skip for `/ql` which is a standalone lightweight workbench without `App.tsx`.
+        if (!ctx.path.includes("ql")) {
+          for (const fileName of Object.keys(ctx.bundle)) {
+            if (/^assets\/App-[^/]+\.js$/.test(fileName)) {
+              headTags.push(`<link rel="modulepreload" href="/${fileName}" />`);
+              break;
+            }
           }
         }
 
@@ -252,6 +257,10 @@ function landingSsrPlugin(): Plugin {
       server.middlewares.use((req, _res, next) => {
         if (req.url === "/landing" || req.url?.startsWith("/landing?")) {
           req.url = req.url.replace(/^\/landing/, "/landing/index.html");
+        } else if (req.url === "/ql" || req.url?.startsWith("/ql?") || req.url === "/ql/") {
+          req.url = req.url.replace(/^\/ql\/?/, "/ql/index.html");
+        } else if (req.url === "/query" || req.url?.startsWith("/query?") || req.url === "/query/") {
+          req.url = req.url.replace(/^\/query\/?/, "/ql/index.html");
         }
         next();
       });
@@ -260,6 +269,10 @@ function landingSsrPlugin(): Plugin {
       server.middlewares.use((req, _res, next) => {
         if (req.url === "/landing" || req.url?.startsWith("/landing?")) {
           req.url = req.url.replace(/^\/landing/, "/landing/index.html");
+        } else if (req.url === "/ql" || req.url?.startsWith("/ql?") || req.url === "/ql/") {
+          req.url = req.url.replace(/^\/ql\/?/, "/ql/index.html");
+        } else if (req.url === "/query" || req.url?.startsWith("/query?") || req.url === "/query/") {
+          req.url = req.url.replace(/^\/query\/?/, "/ql/index.html");
         }
         next();
       });
@@ -330,6 +343,7 @@ export default defineConfig({
           input: {
             main: path.resolve(process.cwd(), "index.html"),
             landing: path.resolve(process.cwd(), "landing/index.html"),
+            ql: path.resolve(process.cwd(), "ql/index.html"),
           },
         },
       },

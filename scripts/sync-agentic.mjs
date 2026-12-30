@@ -131,6 +131,7 @@ fs.writeFileSync(
 const pages = [
   "/",
   "/landing",
+  "/ql",
   "/graph",
   ...builtDocs.slugs.map((s) => `/docs/${s}`),
   "/about",
@@ -165,6 +166,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 - [Interleaf Docs](/docs): Complete language, SDK, import/export, live sync preview, rules, query, CLI, and workflow documentation (append \`.md\` to any page or send \`Accept: text/markdown\`)
 - [Add .leaf to Your App (/docs/automate/build-a-client)](/docs/automate/build-a-client): Primary Bible-app integration guide covering Part I (\`v1.0-rc1\`) \`.leaf\` import & export across SwiftPM \`InterleafCore\`, Android \`interleaf-android\`, npm \`interleaf\` WASM, Rust \`interleaf-core\`, Python \`interleaf-core\`, Go \`cli/leaf\`, pure-Blood \`dpshde/leaf-blood\`, and Git repos
 - [Live Sync Preview (/docs/automate/live-sync)](/docs/automate/live-sync): Upcoming public cross-app live \`.leaf\` sync over \`/v1/leaf\` using OAuth 2.1 + PKCE or scoped user API keys (\`ETag\`/\`If-Match\`, \`interleaf-poke-v1\` WebSocket pokes)
+- [Interactive QL & Library Workbench (/ql)](/ql): Live zero-auth web playground for Interleaf QL, Passage lookup, Greek/Hebrew Strong's Lexicon, Interlinear, inline \`.leaf\` overlays, and shareable query URLs
 - [Open Library & QL API (/docs/automate/library-api)](/docs/automate/library-api): Keyless HTTP & zero-auth \`/mcp/public\` guide for querying 49 commentary/patristic/creed/TSK packs, 31,086 BSB/KJV+Strong's verses, and 13,282 Greek/Hebrew lexicon entries
 - [Interactive Tour (/docs/learn-in-y-minutes)](/docs/learn-in-y-minutes): Interactive tour of \`.leaf\` with a live editable \`<interleaf-passage>\`, Part I summary, and optional Part II query runner
 - [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt): Every documentation page concatenated into one plain-text Markdown file
@@ -327,6 +329,7 @@ interleaf bench
 ## Canonical Resources
 
 * [Interleaf Overview (/landing)](/landing)
+* [Interactive QL & Library Workbench (/ql)](/ql)
 * [Add \`.leaf\` to Your App (SDKs)](/docs/automate/build-a-client)
 * [Live Sync Preview (OAuth & API Keys)](/docs/automate/live-sync)
 * [The \`.leaf\` File Format](/docs/what-is-interleaf)

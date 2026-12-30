@@ -1482,6 +1482,33 @@ export default {
       return withPageSecurityHeaders(request, new Response(landingRes.body, { status: landingRes.status, headers }));
     }
 
+    // Dedicated interactive Interleaf QL & Public Library API Workbench (`/ql`, `/query`)
+    if (
+      url.pathname === "/ql" ||
+      url.pathname === "/ql/" ||
+      url.pathname === "/query" ||
+      url.pathname === "/query/"
+    ) {
+      if (accept.includes("text/markdown")) {
+        const mdRes = await env.ASSETS.fetch(
+          new Request(new URL("/docs/automate/library-api.md", url.origin), request),
+        );
+        if (mdRes.ok) {
+          const headers = new Headers(mdRes.headers);
+          headers.set("Content-Type", "text/markdown; charset=utf-8");
+          headers.set("Vary", "Accept");
+          headers.set("Access-Control-Allow-Origin", "*");
+          headers.set("Cache-Control", "public, max-age=300, stale-while-revalidate=86400");
+          return new Response(mdRes.body, { status: mdRes.status, headers });
+        }
+      }
+      const qlRes = await env.ASSETS.fetch(new Request(new URL("/ql/", url.origin), request));
+      const headers = new Headers(qlRes.headers);
+      headers.set("Vary", "Accept");
+      headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+      return withPageSecurityHeaders(request, new Response(qlRes.body, { status: qlRes.status, headers }));
+    }
+
     // Optional extra UI views (`/graph`, `/s`) — serves the SPA shell cleanly
     if (EXTRA_VIEW_SPA_ROUTES.has(url.pathname)) {
       const isShareRoute =

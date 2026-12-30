@@ -5068,6 +5068,44 @@ async function run() {
       strongsNoteJson.ok && strongsNoteJson.meta.mode === "chapters" && strongsNoteJson.meta.corpusLoaded === true && strongsNoteJson.total === 2,
       "notes where ref in ROM.8 and strongs = G4151 must filter 49-pack chapter notes by Strong's G4151",
     );
+
+    // 22k. Interactive QL Workbench routes (`/ql`, `/query`, and `Accept: text/markdown` negotiation)
+    const qlAssetsEnv = {
+      ...mockEnv,
+      ASSETS: {
+        async fetch(req: Request | string) {
+          const u = new URL(typeof req === "string" ? req : req.url);
+          if (u.pathname === "/ql/") {
+            return new Response("<!doctype html><title>Interleaf QL</title>", {
+              status: 200,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            });
+          }
+          if (u.pathname === "/docs/automate/library-api.md") {
+            return new Response("# Open Library & QL API\n", {
+              status: 200,
+              headers: { "Content-Type": "text/markdown; charset=utf-8" },
+            });
+          }
+          return new Response("not found", { status: 404 });
+        },
+      },
+    };
+    const qlHtmlRes = await workerDefault.fetch(new Request("https://interleaf.bible/ql?q=notes"), qlAssetsEnv);
+    assert(qlHtmlRes.status === 200 && (qlHtmlRes.headers.get("content-type") ?? "").includes("text/html"), "GET /ql must serve static HTML");
+    assert(qlHtmlRes.headers.get("vary") === "Accept", "GET /ql must set Vary: Accept");
+    const queryAliasRes = await workerDefault.fetch(new Request("https://interleaf.bible/query"), qlAssetsEnv);
+    assert(queryAliasRes.status === 200 && (queryAliasRes.headers.get("content-type") ?? "").includes("text/html"), "GET /query alias must serve /ql HTML");
+    const qlMdRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/ql", { headers: { Accept: "text/markdown" } }),
+      qlAssetsEnv,
+    );
+    assert(
+      qlMdRes.status === 200 &&
+        (qlMdRes.headers.get("content-type") ?? "").includes("text/markdown") &&
+        (await qlMdRes.text()).includes("# Open Library & QL API"),
+      "GET /ql with Accept: text/markdown must serve library-api.md",
+    );
   }
 
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);
