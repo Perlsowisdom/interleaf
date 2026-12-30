@@ -89,7 +89,8 @@ struct StudyControlsSheet: View {
     @State private var documentScannerPresented = false
     @State private var apiKeyNameDraft: String = ""
     @State private var apiKeyScopeDraft: RouteBibleApiKeyScope = .propose
-    @State private var apiKeysExpanded: Bool = false
+    @State private var connectExpanded: Bool = false
+    @State private var connectTab: String = "keys"
     @FocusState private var pasteFocused: Bool
     @FocusState private var apiKeyNameFocused: Bool
 
@@ -212,7 +213,6 @@ struct StudyControlsSheet: View {
         .preferredColorScheme(store.theme.colorScheme)
         .task {
             await refreshYouVersionConfig()
-            store.loadEmailIngest()
         }
         .sheet(isPresented: Binding(
             get: { mergeSheetConfig != nil },
@@ -400,8 +400,7 @@ struct StudyControlsSheet: View {
                         }
                     }
 
-                    emailIngestRow(palette: p)
-                    apiKeysRow(palette: p)
+                    connectDisclosureRow(palette: p)
 
                     if !store.isAccountWorkspace {
                         Button {
@@ -490,36 +489,101 @@ struct StudyControlsSheet: View {
     }
 
     @ViewBuilder
-    private func emailIngestRow(palette p: ThemePalette) -> some View {
+    private func connectDisclosureRow(palette p: ThemePalette) -> some View {
         Rectangle()
             .fill(p.border.opacity(0.65))
             .frame(height: 0.5)
 
-        VStack(alignment: .leading, spacing: 6) {
-            if let email = store.emailIngestStatus, email.enabled {
-                HStack(spacing: 8) {
-                    Image(systemName: "envelope")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(p.inkSoft)
-                    Text("Email-to-.leaf")
-                        .font(InterleafFonts.ui(12.5, weight: .semibold))
-                        .foregroundStyle(p.ink)
-                    Spacer(minLength: 4)
-                    Text(email.configured && email.address != nil ? "Active" : "Setup")
-                        .font(InterleafFonts.mono(11, weight: .medium))
-                        .foregroundStyle(email.configured && email.address != nil ? p.ok : p.accentInk)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    InterleafHaptics.soft()
+                    connectExpanded.toggle()
+                    if connectExpanded {
+                        if connectTab == "email" {
+                            store.loadEmailIngest()
+                        } else {
+                            store.loadApiKeys()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "link")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
+                        Text("Connect")
+                            .font(InterleafFonts.ui(12.5, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(p.inkFaint)
+                            .rotationEffect(.degrees(connectExpanded ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if connectExpanded {
                     Button {
-                        store.loadEmailIngest(force: true)
+                        if connectTab == "email" {
+                            store.loadEmailIngest(force: true)
+                        } else {
+                            store.loadApiKeys(force: true)
+                        }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(p.inkFaint)
                     }
                     .buttonStyle(.plain)
-                    .disabled(store.emailIngestLoading)
-                    .accessibilityLabel("Refresh email activity")
+                    .disabled(connectTab == "email" ? store.emailIngestLoading : store.apiKeysLoading)
+                    .accessibilityLabel(connectTab == "email" ? "Refresh email activity" : "Refresh integrations")
+                }
+            }
+
+            if connectExpanded {
+                HStack(spacing: 4) {
+                    connectTabButton(id: "keys", label: "Apps & Keys", palette: p)
+                    connectTabButton(id: "email", label: "Email", palette: p)
+                    Spacer(minLength: 0)
                 }
 
+                if connectTab == "email" {
+                    emailIngestBody(palette: p)
+                } else {
+                    apiKeysBody(palette: p)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func connectTabButton(id: String, label: String, palette p: ThemePalette) -> some View {
+        let active = connectTab == id
+        Button {
+            InterleafHaptics.soft()
+            connectTab = id
+            if id == "email" {
+                store.loadEmailIngest()
+            } else {
+                store.loadApiKeys()
+            }
+        } label: {
+            Text(label)
+                .font(InterleafFonts.ui(11.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? p.ink : p.inkFaint)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(active ? p.subtle : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func emailIngestBody(palette p: ThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let email = store.emailIngestStatus, email.enabled {
                 if let addr = email.address, !addr.isEmpty {
                     HStack(spacing: 4) {
                         Button {
@@ -596,27 +660,6 @@ struct StudyControlsSheet: View {
                     .padding(.trailing, 4)
                     .padding(.vertical, 3)
                     .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("Send")
-                                .font(InterleafFonts.mono(10.5, weight: .semibold))
-                                .foregroundStyle(p.inkFaint)
-                                .frame(width: 30, alignment: .leading)
-                            Text("Text, Photos, Voice, Text PDF, .leaf, .rmdoc, .note")
-                                .font(InterleafFonts.ui(11.5))
-                                .foregroundStyle(p.inkSoft)
-                        }
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("Tag")
-                                .font(InterleafFonts.mono(10.5, weight: .semibold))
-                                .foregroundStyle(p.inkFaint)
-                                .frame(width: 30, alignment: .leading)
-                            Text("+tag before @ or #tag in Subject (arrives proposed)")
-                                .font(InterleafFonts.ui(11.5))
-                                .foregroundStyle(p.inkSoft)
-                        }
-                    }
                 } else {
                     HStack(spacing: 8) {
                         Text("Inbound Email Routing not configured")
@@ -662,12 +705,9 @@ struct StudyControlsSheet: View {
                 }
             } else {
                 HStack(spacing: 8) {
-                    Image(systemName: "envelope")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(p.inkSoft)
                     Text("Email-to-.leaf")
-                        .font(InterleafFonts.ui(12.5, weight: .semibold))
-                        .foregroundStyle(p.ink)
+                        .font(InterleafFonts.ui(12, weight: .medium))
+                        .foregroundStyle(p.inkSoft)
                     Spacer(minLength: 4)
                     if store.emailIngestLoading {
                         Text("Loading…")
@@ -692,10 +732,6 @@ struct StudyControlsSheet: View {
                             .foregroundStyle(p.inkFaint)
                     }
                 }
-                Text("Email notes, scans, voice memos, text PDFs, or .leaf files straight to your study.")
-                    .font(InterleafFonts.ui(11.5))
-                    .foregroundStyle(p.inkSoft)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if let err = store.emailIngestError {
@@ -707,56 +743,8 @@ struct StudyControlsSheet: View {
     }
 
     @ViewBuilder
-    private func apiKeysRow(palette p: ThemePalette) -> some View {
-        Rectangle()
-            .fill(p.border.opacity(0.65))
-            .frame(height: 0.5)
-
+    private func apiKeysBody(palette p: ThemePalette) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Button {
-                    InterleafHaptics.soft()
-                    apiKeysExpanded.toggle()
-                    if apiKeysExpanded { store.loadApiKeys() }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "key")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(p.inkSoft)
-                        Text("Integrations")
-                            .font(InterleafFonts.ui(12.5, weight: .semibold))
-                            .foregroundStyle(p.ink)
-                        if !store.apiKeys.isEmpty {
-                            Text("\(store.apiKeys.count)")
-                                .font(InterleafFonts.mono(11))
-                                .monospacedDigit()
-                                .foregroundStyle(p.inkFaint)
-                        }
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(p.inkFaint)
-                            .rotationEffect(.degrees(apiKeysExpanded ? 90 : 0))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if apiKeysExpanded {
-                    Button {
-                        store.loadApiKeys(force: true)
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(p.inkFaint)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(store.apiKeysLoading)
-                    .accessibilityLabel("Refresh API keys")
-                }
-            }
-
-            if apiKeysExpanded {
             HStack(spacing: 6) {
                 TextField("App name", text: $apiKeyNameDraft)
                     .textFieldStyle(.plain)
@@ -938,7 +926,6 @@ struct StudyControlsSheet: View {
                 Text(err)
                     .font(InterleafFonts.ui(11.5))
                     .foregroundStyle(p.accentInk)
-            }
             }
         }
     }

@@ -9,8 +9,6 @@ import {
   LoadSearchPack,
   LoadSkillMd,
   LoadStudyTools,
-  ManageConnectHandoff,
-  ManageEmailIngest,
   OrderWithWasm,
   PreserveRawPosition,
   ScrollActiveIntelliSenseItem,
@@ -1396,18 +1394,12 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   SetScriptTab: ($, { tab }) => {
     const shouldFetchHistory =
       tab === "history" && $.model.coldBackupConnected && !$.model.coldBackupHistoryLoading;
-    const shouldFetchEmail =
-      tab === "history" &&
-      Boolean($.model.accountUserId) &&
-      !$.model.emailIngestLoaded &&
-      !$.model.emailIngestLoading;
     const step = $.evolve({
       openPanel: "script",
       scriptTab: tab,
       copiedItem: null,
       recordingShortcutId: null,
       ...(shouldFetchHistory ? { coldBackupHistoryLoading: true } : {}),
-      ...(shouldFetchEmail ? { emailIngestLoading: true } : {}),
     });
     const cmds: AppCmd[] = [];
     if (!getStudyTools()) {
@@ -1415,42 +1407,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
     if (tab === "spec" && $.model.skillMd === null) {
       cmds.push(LoadSkillMd.make().pipe(Command.map((content) => Msg.SkillMdLoaded({ content }))));
-    }
-    const shouldFetchSshKeys =
-      tab === "history" && Boolean($.model.accountUserId) && !$.model.sshKeysLoaded && !$.model.connectHandoffBusy;
-    if (shouldFetchEmail) {
-      cmds.push(
-        ManageEmailIngest.make({ action: "get" }).pipe(
-          Command.map((res) =>
-            Msg.EmailIngestUpdated({
-              ok: res.ok,
-              enabled: res.enabled,
-              configured: res.configured,
-              address: res.address,
-              recent: [...res.recent],
-              error: res.error,
-            }),
-          ),
-        ),
-      );
-    }
-    if (shouldFetchSshKeys) {
-      cmds.push(
-        ManageConnectHandoff.make({ action: "list" }).pipe(
-          Command.map((res) =>
-            Msg.ConnectHandoffUpdated({
-              action: res.action,
-              ok: res.ok,
-              signInUrl: res.signInUrl,
-              terminalCommand: res.terminalCommand,
-              sshHost: res.sshHost,
-              sshCommand: res.sshCommand,
-              keys: res.keys ? [...res.keys] : null,
-              error: res.error,
-            }),
-          ),
-        ),
-      );
     }
     if (shouldFetchHistory) {
       cmds.push(

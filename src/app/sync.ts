@@ -318,7 +318,8 @@ export type SyncMsgTag =
   | "ConnectHandoffAction"
   | "ConnectHandoffUpdated"
   | "CopyConnectHandoff"
-  | "ToggleApiKeysSection"
+  | "ToggleConnectSection"
+  | "SetConnectTab"
   | "ApiKeysLoad"
   | "ApiKeyNameInput"
   | "ApiKeyScopeChange"
@@ -550,7 +551,8 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       sshHost: null,
       sshKeysLoaded: false,
       sshKeys: [],
-      apiKeysOpen: false,
+      connectSectionOpen: false,
+      connectTab: "keys",
       apiKeysLoaded: false,
       apiKeysLoading: false,
       apiKeysBusy: false,
@@ -722,50 +724,11 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
     const shouldFetchHistory = $.model.coldBackupConnected && !$.model.coldBackupHistoryLoading;
     if (shouldFetchHistory) cmds.push(fetchHistoryCmd());
-    const shouldFetchEmail =
-      Boolean($.model.accountUserId) && !$.model.emailIngestLoaded && !$.model.emailIngestLoading;
-    const shouldFetchSshKeys =
-      Boolean($.model.accountUserId) && !$.model.sshKeysLoaded && !$.model.connectHandoffBusy;
-    if (shouldFetchEmail) {
-      cmds.push(
-        ManageEmailIngest.make({ action: "get" }).pipe(
-          Command.map((res) =>
-            Msg.EmailIngestUpdated({
-              ok: res.ok,
-              enabled: res.enabled,
-              configured: res.configured,
-              address: res.address,
-              recent: [...res.recent],
-              error: res.error,
-            }),
-          ),
-        ),
-      );
-    }
-    if (shouldFetchSshKeys) {
-      cmds.push(
-        ManageConnectHandoff.make({ action: "list" }).pipe(
-          Command.map((res) =>
-            Msg.ConnectHandoffUpdated({
-              action: res.action,
-              ok: res.ok,
-              signInUrl: res.signInUrl,
-              terminalCommand: res.terminalCommand,
-              sshHost: res.sshHost,
-              sshCommand: res.sshCommand,
-              keys: res.keys ? [...res.keys] : null,
-              error: res.error,
-            }),
-          ),
-        ),
-      );
-    }
     const step = $.evolve({
       openPanel: "script",
       scriptTab: "history",
       ghError: null,
       ...(shouldFetchHistory ? { coldBackupHistoryLoading: true } : {}),
-      ...(shouldFetchEmail ? { emailIngestLoading: true } : {}),
     });
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
@@ -876,10 +839,14 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     if (!text) return $.model;
     return $.evolve({ connectHandoffCopied: target }).run(CopyToClipboard.make({ text }));
   },
-  ToggleApiKeysSection: ($) => {
-    const nextOpen = !$.model.apiKeysOpen;
-    if (nextOpen && $.model.accountUserId && !$.model.apiKeysLoaded && !$.model.apiKeysLoading) {
-      return $.evolve({ apiKeysOpen: true, apiKeysLoading: true, apiKeysError: null }).run(
+  ToggleConnectSection: ($) => {
+    const nextOpen = !$.model.connectSectionOpen;
+    if (!nextOpen || !$.model.accountUserId) {
+      return $.evolve({ connectSectionOpen: nextOpen });
+    }
+    const tab = $.model.connectTab;
+    if (tab === "keys" && !$.model.apiKeysLoaded && !$.model.apiKeysLoading) {
+      return $.evolve({ connectSectionOpen: true, apiKeysLoading: true, apiKeysError: null }).run(
         ManageApiKeys.make({ action: "list" }).pipe(
           Command.map((res) =>
             Msg.ApiKeysUpdated({
@@ -895,7 +862,96 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
         ),
       );
     }
-    return $.evolve({ apiKeysOpen: nextOpen });
+    if (tab === "email" && !$.model.emailIngestLoaded && !$.model.emailIngestLoading) {
+      return $.evolve({ connectSectionOpen: true, emailIngestLoading: true, emailIngestError: null }).run(
+        ManageEmailIngest.make({ action: "get" }).pipe(
+          Command.map((res) =>
+            Msg.EmailIngestUpdated({
+              ok: res.ok,
+              enabled: res.enabled,
+              configured: res.configured,
+              address: res.address,
+              recent: [...res.recent],
+              error: res.error,
+            }),
+          ),
+        ),
+      );
+    }
+    if (tab === "terminal" && !$.model.sshKeysLoaded && !$.model.connectHandoffBusy) {
+      return $.evolve({ connectSectionOpen: true, connectHandoffBusy: true, connectHandoffError: null }).run(
+        ManageConnectHandoff.make({ action: "list" }).pipe(
+          Command.map((res) =>
+            Msg.ConnectHandoffUpdated({
+              action: res.action,
+              ok: res.ok,
+              signInUrl: res.signInUrl,
+              terminalCommand: res.terminalCommand,
+              sshHost: res.sshHost,
+              sshCommand: res.sshCommand,
+              keys: res.keys ? [...res.keys] : null,
+              error: res.error,
+            }),
+          ),
+        ),
+      );
+    }
+    return $.evolve({ connectSectionOpen: true });
+  },
+  SetConnectTab: ($, { tab }) => {
+    if (!$.model.accountUserId) return $.evolve({ connectTab: tab });
+    if (tab === "keys" && !$.model.apiKeysLoaded && !$.model.apiKeysLoading) {
+      return $.evolve({ connectTab: tab, apiKeysLoading: true, apiKeysError: null }).run(
+        ManageApiKeys.make({ action: "list" }).pipe(
+          Command.map((res) =>
+            Msg.ApiKeysUpdated({
+              ok: res.ok,
+              action: res.action,
+              keys: [...res.keys],
+              createdKey: res.createdKey,
+              createdToken: res.createdToken,
+              revokedId: res.revokedId,
+              error: res.error,
+            }),
+          ),
+        ),
+      );
+    }
+    if (tab === "email" && !$.model.emailIngestLoaded && !$.model.emailIngestLoading) {
+      return $.evolve({ connectTab: tab, emailIngestLoading: true, emailIngestError: null }).run(
+        ManageEmailIngest.make({ action: "get" }).pipe(
+          Command.map((res) =>
+            Msg.EmailIngestUpdated({
+              ok: res.ok,
+              enabled: res.enabled,
+              configured: res.configured,
+              address: res.address,
+              recent: [...res.recent],
+              error: res.error,
+            }),
+          ),
+        ),
+      );
+    }
+    if (tab === "terminal" && !$.model.sshKeysLoaded && !$.model.connectHandoffBusy) {
+      return $.evolve({ connectTab: tab, connectHandoffBusy: true, connectHandoffError: null }).run(
+        ManageConnectHandoff.make({ action: "list" }).pipe(
+          Command.map((res) =>
+            Msg.ConnectHandoffUpdated({
+              action: res.action,
+              ok: res.ok,
+              signInUrl: res.signInUrl,
+              terminalCommand: res.terminalCommand,
+              sshHost: res.sshHost,
+              sshCommand: res.sshCommand,
+              keys: res.keys ? [...res.keys] : null,
+              error: res.error,
+            }),
+          ),
+        ),
+      );
+    }
+    return $.evolve({ connectTab: tab });
   },
   ApiKeysLoad: ($) => {
     if (!$.model.accountUserId || $.model.apiKeysLoading) return $.model;
@@ -1531,424 +1587,6 @@ export function renderSyncHistoryTab(
                     )
                   : null,
               ),
-              // Email-to-.leaf capability ingest address
-              h.div.class("cold-backup-row email-ingest-row").children(
-                model.emailIngestEnabled
-                  ? h.div.class("room-active-col").children(
-                      h.div.class("sync-bar-head").children(
-                        h.span.class("obs-meta email-ingest-label").children(
-                          icon(h, I.mail, 13),
-                          "Email-to-.leaf",
-                        ),
-                        h.span.class("email-ingest-head-right").children(
-                          h.span
-                            .class(
-                              "sync-pill",
-                              model.emailIngestConfigured && model.emailIngestAddress ? "is-ok" : "is-warn",
-                            )
-                            .children(
-                              model.emailIngestConfigured && model.emailIngestAddress ? "Active" : "Setup",
-                            ),
-                          h.button
-                            .class("space-row-export")
-                            .attr("type", "button")
-                            .attr("disabled", model.emailIngestLoading ? "true" : undefined)
-                            .attr("aria-label", "Refresh email activity")
-                            .attr("title", "Refresh activity")
-                            .on("click", Msg.EmailIngestAction({ action: "get" }))
-                            .children(icon(h, I.refresh, 11)),
-                        ),
-                      ),
-                      model.emailIngestAddress
-                        ? h.div.class("email-ingest-addr-row").children(
-                            h.code
-                              .class("email-ingest-addr")
-                              .attr(
-                                "title",
-                                `${model.emailIngestAddress} (add +tag before @ or #tag in Subject)`,
-                              )
-                              .children(model.emailIngestAddress),
-                            h.div.class("email-ingest-actions").children(
-                              h.button
-                                .class("space-row-export")
-                                .attr("type", "button")
-                                .attr("aria-label", "Copy Email-to-.leaf address")
-                                .attr("title", model.emailIngestCopied ? "Copied" : "Copy address")
-                                .on("click", Msg.CopyEmailIngestAddress())
-                                .children(icon(h, model.emailIngestCopied ? I.check : I.copy, 12)),
-                              h.a
-                                .class("space-row-export")
-                                .attr(
-                                  "href",
-                                  `mailto:${encodeURIComponent(model.emailIngestAddress)}?subject=${encodeURIComponent("Study Notes")}`,
-                                )
-                                .attr("aria-label", "Open in Mail")
-                                .attr("title", "Open in Mail")
-                                .children(icon(h, I.paperPlane, 12)),
-                              h.a
-                                .class("space-row-export")
-                                .attr("href", buildEmailVcardDataUri(model.emailIngestAddress))
-                                .attr("download", "Interleaf.vcf")
-                                .attr("aria-label", "Save Contact")
-                                .attr("title", "Save Contact (.vcf)")
-                                .children(icon(h, I.userPlus, 12)),
-                              h.button
-                                .class("space-row-export")
-                                .attr("type", "button")
-                                .attr("disabled", model.emailIngestBusy ? "true" : undefined)
-                                .attr("aria-label", "Rotate Email-to-.leaf address")
-                                .attr("title", "Rotate address")
-                                .on("click", Msg.EmailIngestAction({ action: "enable" }))
-                                .children(icon(h, I.refresh, 12)),
-                              h.button
-                                .class("space-row-remove")
-                                .attr("type", "button")
-                                .attr("disabled", model.emailIngestBusy ? "true" : undefined)
-                                .attr("aria-label", "Disable Email-to-.leaf")
-                                .attr("title", "Disable")
-                                .on("click", Msg.EmailIngestAction({ action: "disable" }))
-                                .children(icon(h, I.trash, 12)),
-                            ),
-                          )
-                        : h.div.class("sync-micro-row").children(
-                            h.span.class("sync-micro-hint").children("Inbound Email Routing not configured"),
-                            h.button
-                              .class("sync-link-btn")
-                              .attr("type", "button")
-                              .on("click", Msg.EmailIngestAction({ action: "disable" }))
-                              .children("Disable"),
-                          ),
-                      model.emailIngestAddress
-                        ? h.div.class("email-ingest-guide").children(
-                            h.div.class("email-ingest-guide-row").children(
-                              h.span.class("email-ingest-guide-k").children("Send"),
-                              h.span
-                                .class("email-ingest-guide-v")
-                                .children("Text, Photos, Voice, Text PDF, .leaf, .rmdoc, .note"),
-                            ),
-                            h.div.class("email-ingest-guide-row").children(
-                              h.span.class("email-ingest-guide-k").children("Tag"),
-                              h.span
-                                .class("email-ingest-guide-v")
-                                .children("+tag before @ or #tag in Subject (arrives proposed)"),
-                            ),
-                          )
-                        : null,
-                      model.emailIngestRecent.length > 0
-                        ? (() => {
-                            const ev = model.emailIngestRecent[0]!;
-                            const badgeText =
-                              ev.status === "ingested"
-                                ? ev.added > 0
-                                  ? `+${ev.added}`
-                                  : "saved"
-                                : ev.status === "duplicate"
-                                  ? "dup"
-                                  : ev.detail || ev.status;
-                            return h.div.class("email-ingest-recent").children(
-                              h.span.class("email-ingest-recent-age").children(formatSyncTimeAgo(ev.at)),
-                              h.span.class("email-ingest-recent-subj").children(ev.subject || "Email"),
-                              h.span
-                                .class(
-                                  "email-ingest-recent-status",
-                                  ev.status === "ingested"
-                                    ? "is-ok"
-                                    : ev.status === "duplicate"
-                                      ? ""
-                                      : "is-err",
-                                )
-                                .attr("title", ev.detail ?? "")
-                                .children(badgeText),
-                            );
-                          })()
-                        : null,
-                    )
-                  : h.div.class("room-active-col").children(
-                      h.div.class("sync-bar-head").children(
-                        h.span.class("obs-meta email-ingest-label").children(
-                          icon(h, I.mail, 13),
-                          "Email-to-.leaf",
-                        ),
-                        model.emailIngestLoading
-                          ? h.span.class("sync-micro-hint").children("Loading…")
-                          : !model.emailIngestLoaded || model.emailIngestConfigured
-                            ? h.button
-                                .class("drop-pill")
-                                .attr("type", "button")
-                                .attr("disabled", model.emailIngestBusy ? "true" : undefined)
-                                .on("click", Msg.EmailIngestAction({ action: "enable" }))
-                                .children(model.emailIngestBusy ? "Enabling…" : "Enable")
-                            : h.span.class("sync-micro-hint").children("Unavailable"),
-                      ),
-                      h.span
-                        .class("email-ingest-lead")
-                        .children("Email notes, scans, voice memos, text PDFs, or .leaf files straight to your study."),
-                    ),
-                model.emailIngestError
-                  ? h.div.class("sync-error").children(h.span.children(model.emailIngestError))
-                  : null,
-              ),
-              // Quick Connect: single-use 10-min sign-in link & one-command SSH pairing
-              h.div.class("cold-backup-row email-ingest-row").children(
-                h.div.class("room-active-col").children(
-                  h.div.class("sync-bar-head").children(
-                    h.span.class("obs-meta email-ingest-label").children(
-                      icon(h, I.link, 13),
-                      "Quick Connect",
-                    ),
-                    h.button
-                      .class("drop-pill")
-                      .attr("type", "button")
-                      .attr("disabled", model.connectHandoffBusy ? "true" : undefined)
-                      .on("click", Msg.ConnectHandoffAction({ action: "create" }))
-                      .children(
-                        model.connectHandoffBusy
-                          ? "Creating…"
-                          : model.connectHandoffSignInUrl
-                            ? "New link"
-                            : "Create link",
-                      ),
-                  ),
-                  model.connectHandoffTerminalCommand
-                    ? h.div.class("email-ingest-addr-row").children(
-                        h.span.class("email-ingest-guide-k").children("Terminal"),
-                        h.code
-                          .class("email-ingest-addr")
-                          .attr("title", "Paste in any Mac/Linux terminal (10-min single-use)")
-                          .children(model.connectHandoffTerminalCommand),
-                        h.div.class("email-ingest-actions").children(
-                          h.button
-                            .class("space-row-export")
-                            .attr("type", "button")
-                            .attr("aria-label", "Copy terminal command")
-                            .attr("title", model.connectHandoffCopied === "terminal" ? "Copied" : "Copy terminal command")
-                            .on("click", Msg.CopyConnectHandoff({ target: "terminal" }))
-                            .children(icon(h, model.connectHandoffCopied === "terminal" ? I.check : I.copy, 12)),
-                        ),
-                      )
-                    : null,
-                  model.connectHandoffSignInUrl
-                    ? h.div.class("email-ingest-addr-row").children(
-                        h.span.class("email-ingest-guide-k").children("Browser"),
-                        h.code
-                          .class("email-ingest-addr")
-                          .attr("title", "Single-use browser sign-in link (10 min)")
-                          .children(model.connectHandoffSignInUrl),
-                        h.div.class("email-ingest-actions").children(
-                          h.button
-                            .class("space-row-export")
-                            .attr("type", "button")
-                            .attr("aria-label", "Copy sign-in link")
-                            .attr("title", model.connectHandoffCopied === "link" ? "Copied" : "Copy sign-in link")
-                            .on("click", Msg.CopyConnectHandoff({ target: "link" }))
-                            .children(icon(h, model.connectHandoffCopied === "link" ? I.check : I.copy, 12)),
-                        ),
-                      )
-                    : null,
-                  model.connectHandoffSshCommand || (model.sshHost && model.sshKeys.length > 0)
-                    ? h.div.class("email-ingest-addr-row").children(
-                        h.span.class("email-ingest-guide-k").children("SSH"),
-                        h.code
-                          .class("email-ingest-addr")
-                          .attr(
-                            "title",
-                            model.connectHandoffSshCommand
-                              ? "One-command SSH (pairs your SSH key on connect)"
-                              : "SSH into your live .leaf & Spaces",
-                          )
-                          .children(model.connectHandoffSshCommand ?? `ssh ${model.sshHost}`),
-                        h.div.class("email-ingest-actions").children(
-                          h.button
-                            .class("space-row-export")
-                            .attr("type", "button")
-                            .attr("aria-label", "Copy SSH command")
-                            .attr("title", model.connectHandoffCopied === "ssh" ? "Copied" : "Copy SSH command")
-                            .on("click", Msg.CopyConnectHandoff({ target: "ssh" }))
-                            .children(icon(h, model.connectHandoffCopied === "ssh" ? I.check : I.copy, 12)),
-                        ),
-                      )
-                    : null,
-                  !model.connectHandoffTerminalCommand && !model.connectHandoffSignInUrl && model.sshKeys.length === 0
-                    ? h.span
-                        .class("email-ingest-lead")
-                        .children("One-command terminal editor or instant browser sign-in (10-min single-use).")
-                    : null,
-                  ...model.sshKeys.map((k) =>
-                    h.div.key(`ssh:${k.fp}`).class("email-ingest-recent").children(
-                      h.span.class("email-ingest-recent-subj").attr("title", k.fp).children(k.label || "SSH key"),
-                      h.span.class("email-ingest-recent-age").children(k.fp.slice(0, 18)),
-                      h.button
-                        .class("space-row-remove")
-                        .attr("type", "button")
-                        .attr("disabled", model.connectHandoffBusy ? "true" : undefined)
-                        .attr("aria-label", `Revoke SSH key ${k.label}`)
-                        .attr("title", "Revoke SSH key")
-                        .on("click", Msg.ConnectHandoffAction({ action: "revoke", fp: k.fp }))
-                        .children(icon(h, I.close, 11)),
-                    ),
-                  ),
-                ),
-                model.connectHandoffError
-                  ? h.div.class("sync-error").children(h.span.children(model.connectHandoffError))
-                  : null,
-              ),
-              // Scoped Personal Access Tokens (`sv2.*`) collapsed at rest behind a 1-line disclosure row
-              h.div.class("cold-backup-row api-keys-row").children(
-                h.div.class("sync-bar-head").children(
-                  h.button
-                    .class("api-keys-toggle")
-                    .attr("type", "button")
-                    .attr("aria-expanded", model.apiKeysOpen ? "true" : "false")
-                    .on("click", Msg.ToggleApiKeysSection())
-                    .children(
-                      icon(h, I.key, 13),
-                      h.span.children("Integrations"),
-                      model.apiKeys.length > 0
-                        ? h.span.class("sync-micro-hint").children(`${model.apiKeys.length}`)
-                        : null,
-                      h.span
-                        .class("api-keys-chevron", model.apiKeysOpen ? "is-open" : "")
-                        .children(icon(h, I.caret, 11)),
-                    ),
-                  model.apiKeysOpen
-                    ? h.button
-                        .class("space-row-export")
-                        .attr("type", "button")
-                        .attr("disabled", model.apiKeysLoading ? "true" : undefined)
-                        .attr("aria-label", "Refresh integrations")
-                        .attr("title", "Refresh integrations")
-                        .on("click", Msg.ApiKeysLoad())
-                        .children(icon(h, I.refresh, 11))
-                    : null,
-                ),
-                model.apiKeysOpen
-                  ? h.div.class("api-keys-body").children(
-                      h.div.class("api-keys-form").children(
-                        h.input
-                          .class("api-keys-input")
-                          .attr("type", "text")
-                          .attr("placeholder", "App name")
-                          .attr("maxlength", "60")
-                          .attr("aria-label", "API key name")
-                          .prop("value", model.apiKeyNameDraft)
-                          .on("input", (e) => Msg.ApiKeyNameInput({ value: e.value }))
-                          .on("keydown", (e) => {
-                            if (e.key === "Enter" && model.apiKeyNameDraft.trim()) {
-                              return Msg.ApiKeyCreate();
-                            }
-                            return undefined;
-                          }),
-                        h.select
-                          .class("api-keys-select")
-                          .attr("aria-label", "API key scope")
-                          .prop("value", model.apiKeyScopeDraft)
-                          .on("change", (e) => {
-                            const v = e.value;
-                            if (v === "propose" || v === "read" || v === "write") {
-                              return Msg.ApiKeyScopeChange({ scope: v });
-                            }
-                            return undefined;
-                          })
-                          .children(
-                            h.option.attr("value", "propose").children("Propose"),
-                            h.option.attr("value", "read").children("Read"),
-                            h.option.attr("value", "write").children("Write"),
-                          ),
-                        h.button
-                          .class("drop-pill", model.apiKeyNameDraft.trim() ? "is-active" : "")
-                          .attr("type", "button")
-                          .attr(
-                            "disabled",
-                            !model.apiKeyNameDraft.trim() || model.apiKeysBusy ? "true" : undefined,
-                          )
-                          .on("click", Msg.ApiKeyCreate())
-                          .children(model.apiKeysBusy ? "…" : "Create"),
-                      ),
-                      model.apiKeyCreatedToken
-                        ? h.div.class("api-keys-created").children(
-                            h.code
-                              .class("email-ingest-addr")
-                              .attr("title", "Shown once — copy now")
-                              .children(model.apiKeyCreatedToken),
-                            h.div.class("email-ingest-actions").children(
-                              h.button
-                                .class("space-row-export")
-                                .attr("type", "button")
-                                .attr("aria-label", "Copy API key")
-                                .attr("title", model.apiKeyCopied ? "Copied" : "Copy API key")
-                                .on("click", Msg.ApiKeyCopyToken())
-                                .children(icon(h, model.apiKeyCopied ? I.check : I.copy, 12)),
-                              h.button
-                                .class("space-row-export")
-                                .attr("type", "button")
-                                .attr("aria-label", "Dismiss key")
-                                .attr("title", "Dismiss")
-                                .on("click", Msg.ApiKeyDismissToken())
-                                .children(icon(h, I.close, 12)),
-                            ),
-                          )
-                        : null,
-                      model.apiKeys.length > 0
-                        ? h.div.class("api-keys-list").children(
-                            ...model.apiKeys.map((k) => {
-                              const scopeVal: "propose" | "read" | "write" = k.scopes.includes("leaf:write")
-                                ? "write"
-                                : k.scopes.includes("leaf:propose")
-                                  ? "propose"
-                                  : "read";
-                              return h.div.class("api-keys-item").children(
-                                h.span
-                                  .class("api-keys-name")
-                                  .attr("title", `${k.clientId} (${k.kind === "api_key" ? "API key" : "OAuth"})`)
-                                  .children(k.name),
-                                h.span
-                                  .class("api-keys-scope", k.kind === "oauth" ? "is-ai" : "")
-                                  .children(k.kind === "oauth" ? "OAuth" : "Key"),
-                                h.select
-                                  .class("api-keys-row-select")
-                                  .attr("aria-label", `Scope for ${k.name}`)
-                                  .attr("disabled", model.apiKeysBusy ? "true" : undefined)
-                                  .prop("value", scopeVal)
-                                  .on("change", (e) => {
-                                    const v = e.value;
-                                    if (v === "propose" || v === "read" || v === "write") {
-                                      return Msg.ApiKeyUpdate({ id: k.id, scope: v });
-                                    }
-                                    return undefined;
-                                  })
-                                  .children(
-                                    h.option.attr("value", "propose").children("Propose"),
-                                    h.option.attr("value", "read").children("Read"),
-                                    h.option.attr("value", "write").children("Write"),
-                                  ),
-                                k.kind === "api_key"
-                                  ? h.button
-                                      .class("space-row-export")
-                                      .attr("type", "button")
-                                      .attr("disabled", model.apiKeysBusy ? "true" : undefined)
-                                      .attr("aria-label", `Rotate ${k.name}`)
-                                      .attr("title", "Rotate key")
-                                      .on("click", Msg.ApiKeyUpdate({ id: k.id, rotate: true }))
-                                      .children(icon(h, I.refresh, 11))
-                                  : null,
-                                h.button
-                                  .class("space-row-remove")
-                                  .attr("type", "button")
-                                  .attr("disabled", model.apiKeysBusy ? "true" : undefined)
-                                  .attr("aria-label", `Revoke ${k.name}`)
-                                  .attr("title", "Revoke")
-                                  .on("click", Msg.ApiKeyRevoke({ id: k.id }))
-                                  .children(icon(h, I.trash, 12)),
-                              );
-                            }),
-                          )
-                        : null,
-                      model.apiKeysError
-                        ? h.div.class("sync-error").children(h.span.children(model.apiKeysError))
-                        : null,
-                    )
-                  : null,
-              ),
             )
           : h.div.class("sync-bar-head").children(
               h.span.class("sync-local-label").children(
@@ -1964,6 +1602,397 @@ export function renderSyncHistoryTab(
           ? h.div.class("sync-error").children(h.span.children(model.accountError))
           : null,
       ),
+
+      // 2. Single quiet collapsed Connect card (Apps & Keys | Email | Terminal) when signed in
+      model.accountUserId
+        ? h.div.class("exports-disclosure-card", model.connectSectionOpen && "is-open").children(
+            h.button
+              .class("exports-disclosure-btn")
+              .attr("type", "button")
+              .attr("aria-expanded", model.connectSectionOpen ? "true" : "false")
+              .on("click", Msg.ToggleConnectSection())
+              .children(
+                h.span.class("exports-disclosure-lbl").children("Connect"),
+                h.span.class("gh-disclosure-caret").children(model.connectSectionOpen ? "▾" : "▸"),
+              ),
+            model.connectSectionOpen
+              ? h.div.class("exports-disclosure-body connect-disclosure-body").children(
+                  h.div.class("connect-tabs").attr("role", "tablist").children(
+                    h.button
+                      .class("connect-tab", model.connectTab === "keys" ? "is-active" : "")
+                      .attr("type", "button")
+                      .attr("role", "tab")
+                      .attr("aria-selected", model.connectTab === "keys" ? "true" : "false")
+                      .on("click", Msg.SetConnectTab({ tab: "keys" }))
+                      .children(icon(h, I.key, 12), "Apps & Keys"),
+                    h.button
+                      .class("connect-tab", model.connectTab === "email" ? "is-active" : "")
+                      .attr("type", "button")
+                      .attr("role", "tab")
+                      .attr("aria-selected", model.connectTab === "email" ? "true" : "false")
+                      .on("click", Msg.SetConnectTab({ tab: "email" }))
+                      .children(icon(h, I.mail, 12), "Email"),
+                    h.button
+                      .class("connect-tab", model.connectTab === "terminal" ? "is-active" : "")
+                      .attr("type", "button")
+                      .attr("role", "tab")
+                      .attr("aria-selected", model.connectTab === "terminal" ? "true" : "false")
+                      .on("click", Msg.SetConnectTab({ tab: "terminal" }))
+                      .children(icon(h, I.link, 12), "Terminal"),
+                  ),
+                  model.connectTab === "keys"
+                    ? h.div.class("connect-pane").children(
+                        h.div.class("api-keys-form").children(
+                          h.input
+                            .class("api-keys-input")
+                            .attr("type", "text")
+                            .attr("placeholder", "App name")
+                            .attr("maxlength", "60")
+                            .attr("aria-label", "API key name")
+                            .prop("value", model.apiKeyNameDraft)
+                            .on("input", (e) => Msg.ApiKeyNameInput({ value: e.value }))
+                            .on("keydown", (e) => {
+                              if (e.key === "Enter" && model.apiKeyNameDraft.trim()) {
+                                return Msg.ApiKeyCreate();
+                              }
+                              return undefined;
+                            }),
+                          h.select
+                            .class("api-keys-select")
+                            .attr("aria-label", "API key scope")
+                            .prop("value", model.apiKeyScopeDraft)
+                            .on("change", (e) => {
+                              const v = e.value;
+                              if (v === "propose" || v === "read" || v === "write") {
+                                return Msg.ApiKeyScopeChange({ scope: v });
+                              }
+                              return undefined;
+                            })
+                            .children(
+                              h.option.attr("value", "propose").children("Propose"),
+                              h.option.attr("value", "read").children("Read"),
+                              h.option.attr("value", "write").children("Write"),
+                            ),
+                          h.button
+                            .class("drop-pill", model.apiKeyNameDraft.trim() ? "is-active" : "")
+                            .attr("type", "button")
+                            .attr(
+                              "disabled",
+                              !model.apiKeyNameDraft.trim() || model.apiKeysBusy ? "true" : undefined,
+                            )
+                            .on("click", Msg.ApiKeyCreate())
+                            .children(model.apiKeysBusy ? "…" : "Create"),
+                          h.button
+                            .class("space-row-export")
+                            .attr("type", "button")
+                            .attr("disabled", model.apiKeysLoading ? "true" : undefined)
+                            .attr("aria-label", "Refresh integrations")
+                            .attr("title", "Refresh")
+                            .on("click", Msg.ApiKeysLoad())
+                            .children(icon(h, I.refresh, 11)),
+                        ),
+                        model.apiKeyCreatedToken
+                          ? h.div.class("api-keys-created").children(
+                              h.code
+                                .class("email-ingest-addr")
+                                .attr("title", "Shown once — copy now")
+                                .children(model.apiKeyCreatedToken),
+                              h.div.class("email-ingest-actions").children(
+                                h.button
+                                  .class("space-row-export")
+                                  .attr("type", "button")
+                                  .attr("aria-label", "Copy API key")
+                                  .attr("title", model.apiKeyCopied ? "Copied" : "Copy API key")
+                                  .on("click", Msg.ApiKeyCopyToken())
+                                  .children(icon(h, model.apiKeyCopied ? I.check : I.copy, 12)),
+                                h.button
+                                  .class("space-row-export")
+                                  .attr("type", "button")
+                                  .attr("aria-label", "Dismiss key")
+                                  .attr("title", "Dismiss")
+                                  .on("click", Msg.ApiKeyDismissToken())
+                                  .children(icon(h, I.close, 12)),
+                              ),
+                            )
+                          : null,
+                        model.apiKeys.length > 0
+                          ? h.div.class("api-keys-list").children(
+                              ...model.apiKeys.map((k) => {
+                                const scopeVal: "propose" | "read" | "write" = k.scopes.includes("leaf:write")
+                                  ? "write"
+                                  : k.scopes.includes("leaf:propose")
+                                    ? "propose"
+                                    : "read";
+                                return h.div.class("api-keys-item").children(
+                                  h.span
+                                    .class("api-keys-name")
+                                    .attr("title", `${k.clientId} (${k.kind === "api_key" ? "API key" : "OAuth"})`)
+                                    .children(k.name),
+                                  h.span
+                                    .class("api-keys-scope", k.kind === "oauth" ? "is-ai" : "")
+                                    .children(k.kind === "oauth" ? "OAuth" : "Key"),
+                                  h.select
+                                    .class("api-keys-row-select")
+                                    .attr("aria-label", `Scope for ${k.name}`)
+                                    .attr("disabled", model.apiKeysBusy ? "true" : undefined)
+                                    .prop("value", scopeVal)
+                                    .on("change", (e) => {
+                                      const v = e.value;
+                                      if (v === "propose" || v === "read" || v === "write") {
+                                        return Msg.ApiKeyUpdate({ id: k.id, scope: v });
+                                      }
+                                      return undefined;
+                                    })
+                                    .children(
+                                      h.option.attr("value", "propose").children("Propose"),
+                                      h.option.attr("value", "read").children("Read"),
+                                      h.option.attr("value", "write").children("Write"),
+                                    ),
+                                  k.kind === "api_key"
+                                    ? h.button
+                                        .class("space-row-export")
+                                        .attr("type", "button")
+                                        .attr("disabled", model.apiKeysBusy ? "true" : undefined)
+                                        .attr("aria-label", `Rotate ${k.name}`)
+                                        .attr("title", "Rotate key")
+                                        .on("click", Msg.ApiKeyUpdate({ id: k.id, rotate: true }))
+                                        .children(icon(h, I.refresh, 11))
+                                    : null,
+                                  h.button
+                                    .class("space-row-remove")
+                                    .attr("type", "button")
+                                    .attr("disabled", model.apiKeysBusy ? "true" : undefined)
+                                    .attr("aria-label", `Revoke ${k.name}`)
+                                    .attr("title", "Revoke")
+                                    .on("click", Msg.ApiKeyRevoke({ id: k.id }))
+                                    .children(icon(h, I.trash, 12)),
+                                );
+                              }),
+                            )
+                          : null,
+                        model.apiKeysError
+                          ? h.div.class("sync-error").children(h.span.children(model.apiKeysError))
+                          : null,
+                      )
+                    : model.connectTab === "email"
+                      ? h.div.class("connect-pane").children(
+                          model.emailIngestEnabled
+                            ? h.div.class("room-active-col").children(
+                                h.div.class("sync-bar-head").children(
+                                  h.span.class("obs-meta email-ingest-label").children("Email-to-.leaf"),
+                                  h.span.class("email-ingest-head-right").children(
+                                    h.span
+                                      .class(
+                                        "sync-pill",
+                                        model.emailIngestConfigured && model.emailIngestAddress ? "is-ok" : "is-warn",
+                                      )
+                                      .children(
+                                        model.emailIngestConfigured && model.emailIngestAddress ? "Active" : "Setup",
+                                      ),
+                                    h.button
+                                      .class("space-row-export")
+                                      .attr("type", "button")
+                                      .attr("disabled", model.emailIngestLoading ? "true" : undefined)
+                                      .attr("aria-label", "Refresh email activity")
+                                      .attr("title", "Refresh")
+                                      .on("click", Msg.EmailIngestAction({ action: "get" }))
+                                      .children(icon(h, I.refresh, 11)),
+                                  ),
+                                ),
+                                model.emailIngestAddress
+                                  ? h.div.class("email-ingest-addr-row").children(
+                                      h.code
+                                        .class("email-ingest-addr")
+                                        .attr("title", `${model.emailIngestAddress} (+tag before @ or #tag in Subject)`)
+                                        .children(model.emailIngestAddress),
+                                      h.div.class("email-ingest-actions").children(
+                                        h.button
+                                          .class("space-row-export")
+                                          .attr("type", "button")
+                                          .attr("aria-label", "Copy Email-to-.leaf address")
+                                          .attr("title", model.emailIngestCopied ? "Copied" : "Copy address")
+                                          .on("click", Msg.CopyEmailIngestAddress())
+                                          .children(icon(h, model.emailIngestCopied ? I.check : I.copy, 12)),
+                                        h.a
+                                          .class("space-row-export")
+                                          .attr(
+                                            "href",
+                                            `mailto:${encodeURIComponent(model.emailIngestAddress)}?subject=${encodeURIComponent("Study Notes")}`,
+                                          )
+                                          .attr("aria-label", "Open in Mail")
+                                          .attr("title", "Open in Mail")
+                                          .children(icon(h, I.paperPlane, 12)),
+                                        h.a
+                                          .class("space-row-export")
+                                          .attr("href", buildEmailVcardDataUri(model.emailIngestAddress))
+                                          .attr("download", "Interleaf.vcf")
+                                          .attr("aria-label", "Save Contact")
+                                          .attr("title", "Save Contact (.vcf)")
+                                          .children(icon(h, I.userPlus, 12)),
+                                        h.button
+                                          .class("space-row-export")
+                                          .attr("type", "button")
+                                          .attr("disabled", model.emailIngestBusy ? "true" : undefined)
+                                          .attr("aria-label", "Rotate Email-to-.leaf address")
+                                          .attr("title", "Rotate address")
+                                          .on("click", Msg.EmailIngestAction({ action: "enable" }))
+                                          .children(icon(h, I.refresh, 12)),
+                                        h.button
+                                          .class("space-row-remove")
+                                          .attr("type", "button")
+                                          .attr("disabled", model.emailIngestBusy ? "true" : undefined)
+                                          .attr("aria-label", "Disable Email-to-.leaf")
+                                          .attr("title", "Disable")
+                                          .on("click", Msg.EmailIngestAction({ action: "disable" }))
+                                          .children(icon(h, I.trash, 12)),
+                                      ),
+                                    )
+                                  : h.div.class("sync-micro-row").children(
+                                      h.span.class("sync-micro-hint").children("Inbound Email Routing not configured"),
+                                      h.button
+                                        .class("sync-link-btn")
+                                        .attr("type", "button")
+                                        .on("click", Msg.EmailIngestAction({ action: "disable" }))
+                                        .children("Disable"),
+                                    ),
+                                model.emailIngestRecent.length > 0
+                                  ? (() => {
+                                      const ev = model.emailIngestRecent[0]!;
+                                      const badgeText =
+                                        ev.status === "ingested"
+                                          ? ev.added > 0
+                                            ? `+${ev.added}`
+                                            : "saved"
+                                          : ev.status === "duplicate"
+                                            ? "dup"
+                                            : ev.detail || ev.status;
+                                      return h.div.class("email-ingest-recent").children(
+                                        h.span.class("email-ingest-recent-age").children(formatSyncTimeAgo(ev.at)),
+                                        h.span.class("email-ingest-recent-subj").children(ev.subject || "Email"),
+                                        h.span
+                                          .class(
+                                            "email-ingest-recent-status",
+                                            ev.status === "ingested"
+                                              ? "is-ok"
+                                              : ev.status === "duplicate"
+                                                ? ""
+                                                : "is-err",
+                                          )
+                                          .attr("title", ev.detail ?? "")
+                                          .children(badgeText),
+                                      );
+                                    })()
+                                  : null,
+                              )
+                            : h.div.class("sync-bar-head").children(
+                                h.span.class("obs-meta email-ingest-label").children("Email-to-.leaf"),
+                                model.emailIngestLoading
+                                  ? h.span.class("sync-micro-hint").children("Loading…")
+                                  : !model.emailIngestLoaded || model.emailIngestConfigured
+                                    ? h.button
+                                        .class("drop-pill")
+                                        .attr("type", "button")
+                                        .attr("disabled", model.emailIngestBusy ? "true" : undefined)
+                                        .on("click", Msg.EmailIngestAction({ action: "enable" }))
+                                        .children(model.emailIngestBusy ? "Enabling…" : "Enable")
+                                    : h.span.class("sync-micro-hint").children("Unavailable"),
+                              ),
+                          model.emailIngestError
+                            ? h.div.class("sync-error").children(h.span.children(model.emailIngestError))
+                            : null,
+                        )
+                      : h.div.class("connect-pane").children(
+                          h.div.class("sync-bar-head").children(
+                            h.span.class("obs-meta email-ingest-label").children("Quick Connect"),
+                            h.button
+                              .class("drop-pill")
+                              .attr("type", "button")
+                              .attr("disabled", model.connectHandoffBusy ? "true" : undefined)
+                              .on("click", Msg.ConnectHandoffAction({ action: "create" }))
+                              .children(
+                                model.connectHandoffBusy
+                                  ? "Creating…"
+                                  : model.connectHandoffSignInUrl
+                                    ? "New link"
+                                    : "Create link",
+                              ),
+                          ),
+                          model.connectHandoffTerminalCommand
+                            ? h.div.class("email-ingest-addr-row").children(
+                                h.span.class("email-ingest-guide-k").children("Terminal"),
+                                h.code
+                                  .class("email-ingest-addr")
+                                  .attr("title", "10-min single-use terminal command")
+                                  .children(model.connectHandoffTerminalCommand),
+                                h.div.class("email-ingest-actions").children(
+                                  h.button
+                                    .class("space-row-export")
+                                    .attr("type", "button")
+                                    .attr("aria-label", "Copy terminal command")
+                                    .attr("title", model.connectHandoffCopied === "terminal" ? "Copied" : "Copy")
+                                    .on("click", Msg.CopyConnectHandoff({ target: "terminal" }))
+                                    .children(icon(h, model.connectHandoffCopied === "terminal" ? I.check : I.copy, 12)),
+                                ),
+                              )
+                            : null,
+                          model.connectHandoffSignInUrl
+                            ? h.div.class("email-ingest-addr-row").children(
+                                h.span.class("email-ingest-guide-k").children("Browser"),
+                                h.code
+                                  .class("email-ingest-addr")
+                                  .attr("title", "10-min single-use sign-in link")
+                                  .children(model.connectHandoffSignInUrl),
+                                h.div.class("email-ingest-actions").children(
+                                  h.button
+                                    .class("space-row-export")
+                                    .attr("type", "button")
+                                    .attr("aria-label", "Copy sign-in link")
+                                    .attr("title", model.connectHandoffCopied === "link" ? "Copied" : "Copy")
+                                    .on("click", Msg.CopyConnectHandoff({ target: "link" }))
+                                    .children(icon(h, model.connectHandoffCopied === "link" ? I.check : I.copy, 12)),
+                                ),
+                              )
+                            : null,
+                          model.connectHandoffSshCommand || (model.sshHost && model.sshKeys.length > 0)
+                            ? h.div.class("email-ingest-addr-row").children(
+                                h.span.class("email-ingest-guide-k").children("SSH"),
+                                h.code
+                                  .class("email-ingest-addr")
+                                  .attr("title", "SSH into your live .leaf")
+                                  .children(model.connectHandoffSshCommand ?? `ssh ${model.sshHost}`),
+                                h.div.class("email-ingest-actions").children(
+                                  h.button
+                                    .class("space-row-export")
+                                    .attr("type", "button")
+                                    .attr("aria-label", "Copy SSH command")
+                                    .attr("title", model.connectHandoffCopied === "ssh" ? "Copied" : "Copy")
+                                    .on("click", Msg.CopyConnectHandoff({ target: "ssh" }))
+                                    .children(icon(h, model.connectHandoffCopied === "ssh" ? I.check : I.copy, 12)),
+                                ),
+                              )
+                            : null,
+                          ...model.sshKeys.map((k) =>
+                            h.div.key(`ssh:${k.fp}`).class("email-ingest-recent").children(
+                              h.span.class("email-ingest-recent-subj").attr("title", k.fp).children(k.label || "SSH key"),
+                              h.span.class("email-ingest-recent-age").children(k.fp.slice(0, 18)),
+                              h.button
+                                .class("space-row-remove")
+                                .attr("type", "button")
+                                .attr("disabled", model.connectHandoffBusy ? "true" : undefined)
+                                .attr("aria-label", `Revoke SSH key ${k.label}`)
+                                .attr("title", "Revoke SSH key")
+                                .on("click", Msg.ConnectHandoffAction({ action: "revoke", fp: k.fp }))
+                                .children(icon(h, I.close, 11)),
+                            ),
+                          ),
+                          model.connectHandoffError
+                            ? h.div.class("sync-error").children(h.span.children(model.connectHandoffError))
+                            : null,
+                        ),
+                )
+              : null,
+          )
+        : null,
 
       // 2. Quiet collapsed disclosure for Local / Obsidian folder bridge
       h.div.class("exports-disclosure-card", model.exportsSectionOpen && "is-open").children(
