@@ -1,6 +1,6 @@
 import { Component, Menu, Notice, TextFileView, WorkspaceLeaf, setIcon } from "obsidian";
 import type { InterleafEngine, MarkStyle, OrderMode } from "../../../packages/interleaf/index.js";
-import type { BsbCorpus } from "./bsb-usfm.js";
+import { extractChapterLeafSlice, type BsbCorpus } from "./bsb-usfm.js";
 import { createInitialNavState, renderCanonPreview, type CanonNavState } from "./canon-preview.js";
 import { displayActor, normalizeActorSetting, todayIso } from "./engine.js";
 import { RawLeafEditor } from "./raw-editor.js";
@@ -295,6 +295,7 @@ export class LeafFileView extends TextFileView {
 
   setViewData(data: string, clear: boolean): void {
     const normalized = data ?? "";
+    const wasEmpty = !this.data.trim();
     const isEcho = !clear && normalized === this.lastKnownData;
     this.data = normalized;
     this.lastKnownData = normalized;
@@ -306,6 +307,8 @@ export class LeafFileView extends TextFileView {
       this.unloadRenderComponent();
       this.rawEditor?.destroy();
       this.rawEditor = null;
+    } else if (wasEmpty && normalized.trim().length > 0) {
+      this.scriptureState.initialized = false;
     }
 
     const readOnlyChanged = this.syncReadOnlyState(false);
@@ -425,18 +428,7 @@ export class LeafFileView extends TextFileView {
 
   private getRawEditorDisplayText(): string {
     if (!this.isChapterScopedRaw() || !this.engine) return this.data;
-    try {
-      return this.engine.applyMutation({
-        op: "extractScopedScript",
-        source: this.data,
-        scopeKind: "chapter",
-        scopeRef: this.activeChapterRef(),
-        activeTranslation: "BSB",
-        includeHeader: false,
-      });
-    } catch {
-      return this.data;
-    }
+    return extractChapterLeafSlice(this.engine, this.data, this.activeChapterRef()).text;
   }
 
   private bindSplitDividerDrag(): void {
@@ -552,9 +544,7 @@ export class LeafFileView extends TextFileView {
         if (this.rawScope === scope) return;
         this.rawScope = scope;
         this.renderRawScopeBar();
-        if (this.rawEditor) {
-          this.rawEditor.setValue(this.getRawEditorDisplayText());
-        }
+        this.ensureRawEditor();
       });
     }
 
@@ -618,6 +608,26 @@ export class LeafFileView extends TextFileView {
   private ensureRawEditor(): void {
     const readOnly = this.isReadOnly();
     const displayText = this.getRawEditorDisplayText();
+
+    if (readOnly && this.isChapterScopedRaw() && !displayText.trim()) {
+      this.destroyRawEditor();
+      this.sourceWrapEl.empty();
+      const empty = this.sourceWrapEl.createDiv({ cls: "il-raw-empty" });
+      const chLabel = this.engine ? this.engine.humanRefLabel(this.activeChapterRef()) : this.activeChapterRef();
+      empty.createDiv({ cls: "il-raw-empty-msg", text: `No annotations in ${chLabel} yet.` });
+      const allBtn = empty.createEl("button", {
+        cls: "il-dock-btn",
+        type: "button",
+        text: "Show all",
+      });
+      allBtn.addEventListener("click", () => {
+        this.rawScope = "all";
+        this.renderRawScopeBar();
+        this.ensureRawEditor();
+      });
+      return;
+    }
+
     if (this.rawEditor && this.rawEditor.isReadOnly === readOnly) {
       this.rawEditor.setValue(displayText);
       return;
@@ -714,14 +724,15 @@ export class LeafFileView extends TextFileView {
         if (chapterChanged) this.previewViewEl.scrollTop = 0;
         if (this.isSplitActive()) {
           this.renderRawScopeBar();
-          if (this.rawEditor && this.rawScope === "chapter") {
-            this.rawEditor.setValue(this.getRawEditorDisplayText());
+          if (this.rawScope === "chapter") {
+            this.ensureRawEditor();
           }
         }
         void this.renderScripturePane();
       },
       onStateChange: () => void this.renderScripturePane(),
       onOpenLedger: () => this.setViewMode("ledger"),
+      onDuplicateCopy: readOnly ? () => void this.duplicateToLocalCopy() : undefined,
       onApplyMark: readOnly ? undefined : (ref, style, quote) => this.applyMark(ref, style, quote),
       onAddNote: readOnly ? undefined : (ref, text) => this.addNote(ref, text),
       onAddXref: readOnly ? undefined : (fromRef, toRef) => this.addXref(fromRef, toRef),

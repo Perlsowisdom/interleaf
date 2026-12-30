@@ -431,3 +431,36 @@ export function buildChapterAnnotationIndex(
     readChapters,
   };
 }
+
+export interface ExtractedChapterSlice {
+  readonly text: string;
+  readonly blockCount: number;
+}
+
+/**
+ * Unwraps the JSON `{ text, lineMap, blockCount }` payload returned by Rust WASM
+ * `applyMutation({ op: "extractScopedScript", ... })`.
+ */
+export function extractChapterLeafSlice(
+  engine: InterleafEngine,
+  source: string,
+  chapterRef: string,
+): ExtractedChapterSlice {
+  try {
+    const raw = engine.applyMutation({
+      op: "extractScopedScript",
+      source,
+      scopeKind: "chapter",
+      scopeRef: chapterRef,
+      activeTranslation: "BSB",
+      includeHeader: false,
+    });
+    const parsed = JSON.parse(raw) as { text?: unknown; blockCount?: unknown };
+    return {
+      text: typeof parsed.text === "string" ? parsed.text : "",
+      blockCount: typeof parsed.blockCount === "number" ? parsed.blockCount : 0,
+    };
+  } catch {
+    return { text: "", blockCount: 0 };
+  }
+}

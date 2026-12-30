@@ -522,6 +522,9 @@ export class RawLeafEditor {
           EditorState.tabSize.of(2),
           EditorView.lineWrapping,
           EditorState.readOnly.of(true),
+          EditorState.transactionFilter.of((tr) =>
+            tr.docChanged && !tr.annotation(EXTERNAL_SYNC) ? [] : tr,
+          ),
           highlightSelectionMatches(),
           buildSyntaxPlugin(opts.getEngine),
           buildLinter(opts.getEngine, opts.getActor, true),

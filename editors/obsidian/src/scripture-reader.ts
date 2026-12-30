@@ -77,6 +77,7 @@ export interface RenderScriptureReaderOptions {
   readonly onNavigate: (book: string, chapter: number, focusVerse?: number | null) => void;
   readonly onStateChange: () => void;
   readonly onOpenLedger: () => void;
+  readonly onDuplicateCopy?: () => void;
   readonly onApplyMark?: (ref: string, style: MarkStyle, quote: string | null) => void;
   readonly onAddNote?: (ref: string, text: string) => void;
   readonly onAddXref?: (fromRef: string, toRef: string) => void;
@@ -87,9 +88,18 @@ export interface RenderScriptureReaderOptions {
 
 function resolveFirstChapter(
   engine: InterleafEngine,
+  doc: ParsedDocument,
   source: string,
   corpus: BsbCorpus,
 ): { book: string; chapter: number } {
+  for (const a of doc.artifacts) {
+    if (a.kind === "xref" && a.id.startsWith("chain:")) continue;
+    const rawRef = a.kind === "xref" ? a.from : a.ref;
+    const p = engine.parseRef(rawRef);
+    if (p && p.chapter !== null && corpus.hasChapter(p.book, p.chapter)) {
+      return { book: p.book, chapter: p.chapter };
+    }
+  }
   try {
     const first = engine.applyMutation({ op: "firstChapterInSource", source }).trim();
     const p = engine.parseRef(first);
@@ -226,6 +236,7 @@ export async function renderScriptureReader(opts: RenderScriptureReaderOptions):
     onNavigate,
     onStateChange,
     onOpenLedger,
+    onDuplicateCopy,
     onApplyMark,
     onAddNote,
     onAddXref,
@@ -240,7 +251,7 @@ export async function renderScriptureReader(opts: RenderScriptureReaderOptions):
   for (const b of protestantBooks) bookMap.set(b.code, b);
 
   if (!state.initialized) {
-    const first = resolveFirstChapter(engine, source, corpus);
+    const first = resolveFirstChapter(engine, doc, source, corpus);
     state.book = first.book;
     state.chapter = first.chapter;
     state.pickerTestament = bookMap.get(first.book)?.testament === "OT" ? "OT" : "NT";
@@ -823,6 +834,16 @@ export async function renderScriptureReader(opts: RenderScriptureReaderOptions):
       const payload = `${engine.humanRefLabel(targetRef)} (BSB)\n${state.selectedQuote || texts.join(" ")}`;
       void navigator.clipboard?.writeText(payload).then(() => new Notice("Copied passage to clipboard."));
     });
+
+    if (readOnly && onDuplicateCopy) {
+      const dupBtn = row.createEl("button", {
+        cls: "il-dock-btn",
+        type: "button",
+        text: "Duplicate to edit",
+        attr: { title: "Create an editable local copy of this .leaf file" },
+      });
+      dupBtn.addEventListener("click", () => onDuplicateCopy());
+    }
 
     const closeBtn = row.createEl("button", {
       cls: "il-icon-btn",

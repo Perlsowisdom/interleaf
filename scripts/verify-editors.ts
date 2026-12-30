@@ -17,6 +17,7 @@ import {
 import {
   buildChapterAnnotationIndex,
   computePhraseHighlightRuns,
+  extractChapterLeafSlice,
   parseBsbUsfmText,
   stepChapter,
 } from "../editors/obsidian/src/bsb-usfm.js";
@@ -253,6 +254,18 @@ const rom8v1Runs = computePhraseHighlightRuns(
 assert(
   rom8v1Runs.some((r) => r.style === "blue" && r.text.toLowerCase() === "no condemnation"),
   `computePhraseHighlightRuns must highlight exact phrase via Rust findPhraseSpans, got ${JSON.stringify(rom8v1Runs)}`,
+);
+const rom8Slice = extractChapterLeafSlice(engine, docSrc, "ROM.8");
+assert(
+  rom8Slice.blockCount >= 1 &&
+    rom8Slice.text.includes("@ROM.8.1-2") &&
+    !rom8Slice.text.trim().startsWith("{"),
+  `extractChapterLeafSlice must unwrap JSON and return plain .leaf text, got ${JSON.stringify(rom8Slice)}`,
+);
+const emptyChSlice = extractChapterLeafSlice(engine, docSrc, "JHN.15");
+assert(
+  emptyChSlice.blockCount === 0 && emptyChSlice.text === "",
+  `extractChapterLeafSlice for unannotated chapter must return empty text, got ${JSON.stringify(emptyChSlice)}`,
 );
 
 // Diagnostic quick-fix helper
@@ -492,6 +505,8 @@ Module._resolveFilename = function (request, ...rest) {
 };
 let cmInstances = 0;
 let cmReadOnlyValues = [];
+let cmTxFilters = [];
+let cmDocs = [];
 for (const cm of CM_EXTERNALS) {
   require.cache[cm] = {
     id: cm,
@@ -502,7 +517,8 @@ for (const cm of CM_EXTERNALS) {
       EditorState: {
         tabSize: { of: () => ({}) },
         readOnly: { of: (v) => { cmReadOnlyValues.push(v); return { __readOnly: v }; } },
-        create: ({ doc }) => ({ doc: { toString: () => doc || "" } }),
+        transactionFilter: { of: (fn) => { cmTxFilters.push(fn); return { __txFilter: fn }; } },
+        create: ({ doc }) => { cmDocs.push(doc || ""); return { doc: { toString: () => doc || "" } }; },
       },
       RangeSetBuilder: class {},
       Decoration: { none: {}, mark: () => ({}), line: () => ({}) },
@@ -789,8 +805,15 @@ const sampleDoc = process.argv[2];
   await new Promise((r) => setTimeout(r, 20));
   if (!view.isReadOnly()) throw new Error("Synced pull-only study.leaf must report isReadOnly() === true");
   if (view.getViewMode() !== "split") throw new Error("Default mode must open in Dual split view");
-  if (cmInstances < 1 || !cmReadOnlyValues.includes(true)) {
-    throw new Error("Read-only Dual view must mount CodeMirror with EditorState.readOnly.of(true)");
+  if (cmInstances < 1 || !cmReadOnlyValues.includes(true) || cmTxFilters.length < 1) {
+    throw new Error("Read-only Dual view must mount CodeMirror with EditorState.readOnly.of(true) and transactionFilter");
+  }
+  const lastDoc = cmDocs[cmDocs.length - 1] || "";
+  if (!lastDoc.includes("@ROM.8.1-2") || lastDoc.trim().startsWith("{")) {
+    throw new Error("Dual view Raw pane must display unwrapped .leaf chapter text (never JSON), got: " + lastDoc.slice(0, 120));
+  }
+  if (cmTxFilters[cmTxFilters.length - 1]({ docChanged: true, annotation: () => undefined }).length !== 0) {
+    throw new Error("Read-only transactionFilter must reject non-external document changes");
   }
   if (!createdEls.some((el) => el.cls === "il-scripture-title" && el.text === "Romans 8")) {
     throw new Error("Dual view must auto-open BSB Scripture pane to Romans 8");
