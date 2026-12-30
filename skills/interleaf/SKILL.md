@@ -132,10 +132,31 @@ interleaf import export.json --from auto --tag #youversion --into study.leaf
 
 Fix any `E001`–`E019` diagnostics before finishing.
 
-## 7. Open `.leaf` Library & Datasets
+## 7. Open `.leaf` Library, Original Languages & Zero-Auth MCP
 
-Forty-nine validated open-licensed commentaries, Church Fathers, study notes, classic hymns, historic creeds & catechisms, and the complete 66-book Treasury of Scripture Knowledge cross-reference graph (`325,305` notes, `406,610` xrefs, `8,526` chains, `0` errors) are published in native `.leaf` and Parquet:
+Forty-nine validated open-licensed commentaries, Church Fathers, study notes, classic hymns, historic creeds & catechisms, and the complete 66-book Treasury of Scripture Knowledge cross-reference graph (`325,305` notes, `406,610` xrefs, `8,526` chains, `0` errors) plus `13,282` Greek/Hebrew Strong's entries and word-level BSB/KJV interlinear alignments are served live with zero auth:
 
+- **Zero-Auth Public MCP (try in 10s, no login):** `https://interleaf.bible/mcp/public` (`library_catalog`, `library_passage`, `library_query`, `lexicon_lookup`, `interlinear_passage`, `leaf_validate`)
+- **Public REST & Interleaf QL API (edge-cached, rate-limited):**
+  - `GET https://interleaf.bible/v1/library/catalog`
+  - `GET https://interleaf.bible/v1/library/passage/ROM.8.28?format=leaf|json`
+  - `GET / POST https://interleaf.bible/v1/library/query` (chapter shards across all 49 packs, whole-Bible `chains`, whole-Bible typed `xrefs` like `NT -> OT and rel = fulfills`, automatic `by = source:augustine*` resolution, plus inline `.leaf` overlay)
+  - `GET https://interleaf.bible/v1/library/lexicon/G5485` & `GET https://interleaf.bible/v1/library/interlinear/ROM.8.28`
 - **GitHub & Release Tarballs (includes 41-pack Public Domain / CC0 subset):** `https://github.com/dpshde/interleaf-library`
 - **Hugging Face Datasets (`notes`, `xrefs`, `chains` Parquet + raw `.leaf`):** `https://huggingface.co/datasets/dpshade22/open-bible-commentaries`
 - **Live Brotli-11 / Gzip-9 Edge Catalog:** `https://interleaf.bible/library/catalog.json`
+
+### Interoperability Recipe (HelloAO / YouVersion Text + Interleaf QL + `.leaf`)
+
+Keep your preferred Bible text provider (HelloAO, YouVersion, BSB, or ESV) and layer Interleaf's historical commentary QL, Greek/Hebrew interlinear, and portable `.leaf` user notes beside it using matching OSIS coordinates (`ROM.8.28`):
+
+```ts
+// 1. Fetch Scripture text from your chosen Bible API (e.g. HelloAO or route.bible)
+const text = await fetch("https://bible.helloao.org/api/BSB/ROM/8.json").then((r) => r.json());
+// 2. Fetch word-level Greek/Hebrew Strong's interlinear + 49-pack commentary QL in parallel
+const [interlinear, study] = await Promise.all([
+  fetch("https://interleaf.bible/v1/library/interlinear/ROM.8.28").then((r) => r.json()),
+  fetch("https://interleaf.bible/v1/library/query?q=" + encodeURIComponent('notes where ref in ROM.8.28 group by by')).then((r) => r.json()),
+]);
+// 3. Persist the reader's highlights & notes in portable `.leaf` (local file or PATCH /v1/leaf)
+```

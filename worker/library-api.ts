@@ -21,6 +21,11 @@ import {
   type WorkerQueryResult,
   type WorkerQueryResultItem,
 } from "./wasm";
+import {
+  executeInterlinearPassage,
+  executeLexiconLookup,
+  resetLibraryLangCachesForTest,
+} from "./library-lang";
 
 export interface LibraryR2ObjectLike {
   body?: ReadableStream | null;
@@ -131,6 +136,7 @@ export function resetLibraryApiCachesForTest(): void {
   cachedCatalog = null;
   cachedChapterIdx = null;
   fallbackBuckets.clear();
+  resetLibraryLangCachesForTest();
 }
 
 function corsHeaders(extra: Record<string, string> = {}): Headers {
@@ -268,7 +274,7 @@ function parsePacksList(raw: unknown): string[] | null {
   return null;
 }
 
-function clampLimit(raw: unknown, fallback = LIBRARY_API_LIMITS.defaultLimit): number {
+function clampLimit(raw: unknown, fallback: number = LIBRARY_API_LIMITS.defaultLimit): number {
   const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
   if (!Number.isFinite(n) || n <= 0) return fallback;
   return Math.min(LIBRARY_API_LIMITS.maxLimit, Math.max(1, Math.trunc(n)));
@@ -424,6 +430,35 @@ function splitChapterShardByPack(
   return out;
 }
 
+function extractByHints(whereExpr: string): string[] {
+  if (!whereExpr.trim()) return [];
+  const out = new Set<string>();
+  const re = /\bby\s*=\s*("[^"]+"|'[^']+'|[a-zA-Z0-9:_.*-]+)/gi;
+  for (const m of whereExpr.matchAll(re)) {
+    const val = (m[1] ?? "").trim().replace(/^["']|["']$/g, "").toLowerCase();
+    if (val) out.add(val);
+  }
+  return [...out];
+}
+
+function globMatch(pattern: string, value: string): boolean {
+  const p = pattern.toLowerCase();
+  const v = value.toLowerCase();
+  if (!p.includes("*")) return p === v;
+  const escaped = p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`).test(v);
+}
+
+function packMatchesByHint(pack: CatalogPack, hint: string): boolean {
+  const candidates = [
+    pack.by.toLowerCase(),
+    `source:${pack.id.toLowerCase()}`,
+    `source:${pack.id.toLowerCase().replace(/_/g, "-")}`,
+    pack.id.toLowerCase(),
+  ];
+  return candidates.some((c) => globMatch(hint, c));
+}
+
 function queryUsesFileField(query: string, groupBy: string | null, orderByField: string | null): boolean {
   return groupBy === "file" || orderByField === "file" || /\bfile\s*(?:=|!=|~|in)\b/i.test(query);
 }
@@ -517,7 +552,7 @@ export interface LibraryQueryExecution {
   readonly groups?: readonly { readonly key: string; readonly count: number }[];
   readonly meta?: {
     readonly engine: "interleaf-core-wasm";
-    readonly mode: "chapters" | "packs" | "inline";
+    readonly mode: "chapters" | "packs" | "global-chains" | "global-xrefs" | "inline";
     readonly chapters: readonly string[];
     readonly packsScanned: number;
     readonly r2Reads: number;
@@ -661,6 +696,50 @@ export async function executePublicLibraryQuery(
     allowedPackSet !== null ||
     queryUsesFileField(effectiveQuery, parts.groupBy, parts.orderBy?.field ?? null);
 
+  // Mode 1b: Whole-Bible compact global `chains` index (all 8,526 chains across all 49 packs in 1 R2 read, ~256 KB gz)
+  if (parts.target === "chains") {
+    const globalText = await readGzipR2Text(env.LIBRARY_BUCKET, "global/chains.leaf.gz");
+    if (globalText) {
+      const files: { name: string; source: string }[] = [];
+      let packsScanned = 0;
+      if (needsPerPackSplit) {
+        const split = splitChapterShardByPack(globalText, allowedPackSet);
+        packsScanned = split.length;
+        files.push(...split);
+      } else {
+        packsScanned = catalog.packs.length;
+        files.push({ name: "global-chains.leaf", source: globalText });
+      }
+      if (inlineLeaf.trim().length > 0) {
+        packsScanned++;
+        files.push({ name: "inline.leaf", source: inlineLeaf });
+      }
+      const result =
+        files.length > 0
+          ? evaluateQueryFilesWasm(files, effectiveQuery)
+          : evaluateQueryFilesWasm([{ name: "empty.leaf", source: "v11n eng\n" }], effectiveQuery);
+      if (!result.ok) {
+        return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
+      }
+      return {
+        status: 200,
+        query: effectiveQuery,
+        result,
+        groups: summarizeGroups(result.items, result.groupBy),
+        meta: {
+          engine: "interleaf-core-wasm",
+          mode: "global-chains",
+          chapters: [],
+          packsScanned,
+          r2Reads: 1,
+          rawBytesEvaluated: globalText.length + inlineBytes,
+          elapsedMs: Date.now() - t0,
+          limits: LIBRARY_API_LIMITS,
+        },
+      };
+    }
+  }
+
   // Mode 2: Chapter-sharded evaluation (1 R2 read per chapter, covers ALL 49 packs!)
   if (
     chapterIdx &&
@@ -736,7 +815,62 @@ export async function executePublicLibraryQuery(
     };
   }
 
-  // Mode 3: Pack-scoped evaluation (whole-Bible or book-filtered across explicit `packs` / `category`)
+  // Mode 2b: Whole-Bible compact global index for typed `xrefs` (all non-TSK xrefs across all 49 packs in 1 R2 read, ~38 KB gz)
+  if (parts.target === "xrefs" && selectedPacks.length === 0) {
+    const globalText = await readGzipR2Text(env.LIBRARY_BUCKET, "global/xrefs-typed.leaf.gz");
+    if (globalText) {
+      const files: { name: string; source: string }[] = [];
+      let packsScanned = 0;
+      if (needsPerPackSplit) {
+        const split = splitChapterShardByPack(globalText, allowedPackSet);
+        packsScanned = split.length;
+        files.push(...split);
+      } else {
+        packsScanned = catalog.packs.length;
+        files.push({ name: "global-xrefs.leaf", source: globalText });
+      }
+      if (inlineLeaf.trim().length > 0) {
+        packsScanned++;
+        files.push({ name: "inline.leaf", source: inlineLeaf });
+      }
+      const result =
+        files.length > 0
+          ? evaluateQueryFilesWasm(files, effectiveQuery)
+          : evaluateQueryFilesWasm([{ name: "empty.leaf", source: "v11n eng\n" }], effectiveQuery);
+      if (!result.ok) {
+        return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
+      }
+      return {
+        status: 200,
+        query: effectiveQuery,
+        result,
+        groups: summarizeGroups(result.items, result.groupBy),
+        meta: {
+          engine: "interleaf-core-wasm",
+          mode: "global-xrefs",
+          chapters: [],
+          packsScanned,
+          r2Reads: 1,
+          rawBytesEvaluated: globalText.length + inlineBytes,
+          elapsedMs: Date.now() - t0,
+          limits: LIBRARY_API_LIMITS,
+        },
+      };
+    }
+  }
+
+  // Mode 2c: Automatic `by = source:<author>*` -> pack resolution across the whole Bible (no `packs=` param required)
+  if (selectedPacks.length === 0) {
+    const byHints = extractByHints(parts.whereExpr);
+    if (byHints.length > 0) {
+      const autoMatched = catalog.packs.filter((p) => byHints.some((h) => packMatchesByHint(p, h)));
+      if (autoMatched.length > 0) {
+        selectedPacks = autoMatched;
+      }
+    }
+  }
+
+  // Mode 3: Pack-scoped evaluation (whole-Bible or book-filtered across explicit or auto-matched `packs` / `category`)
   if (selectedPacks.length > 0) {
     const targetFiles: { packId: string; r2Key: string; rawBytes: number }[] = [];
     const singleBook = hints.books.length === 1 ? hints.books[0] : null;
@@ -814,10 +948,86 @@ export async function executePublicLibraryQuery(
   // Mode 4: Reject unbounded full-260MB scan cleanly with 0 wasted R2 reads
   return {
     status: 422,
-    error: "Query requires either a chapter/passage scope (up to 12 chapters) or an explicit `packs` / `category` filter.",
-    hint: 'Examples: `notes where ref in ROM.8 and text contains "adoption" group by by` (all 49 packs), or `xrefs where NT -> OT and rel = fulfills limit 50` with `packs=quotingpassages`. For unbounded 260 MB full-Bible scans, query the Parquet mirror with DuckDB.',
+    error: "Query requires a chapter/passage scope (up to 12 chapters), an author `by = source:*` filter, a `chains` / typed `xrefs` target, or an explicit `packs` / `category` filter.",
+    hint: 'Examples: `notes where ref in ROM.8 and text contains "adoption" group by by`, `chains where links in ISA.53`, `xrefs where NT -> OT and rel = fulfills limit 50`, or `notes where by = source:augustine* and text contains "grace"`. For unbounded 260 MB full-Bible scans, query the Parquet mirror with DuckDB.',
     limits: LIBRARY_API_LIMITS,
     parquetUrl: HF_DATASET_URL,
+  };
+}
+
+export async function executePublicLibraryCatalog(
+  env: LibraryApiEnv,
+  params: { readonly origin: string; readonly category?: string | null; readonly q?: string | null },
+): Promise<{ readonly status: number; readonly body: Record<string, unknown> }> {
+  if (!env.LIBRARY_BUCKET) {
+    return { status: 503, body: { ok: false, error: "Open .leaf library is not configured on this server." } };
+  }
+  const [catalog, chapterIdx] = await Promise.all([
+    loadCatalog(env.LIBRARY_BUCKET),
+    loadChaptersIndex(env.LIBRARY_BUCKET),
+  ]);
+  if (!catalog) {
+    return { status: 503, body: { ok: false, error: "Library catalog unavailable." } };
+  }
+  const category = (params.category ?? "").trim().toLowerCase();
+  const q = (params.q ?? "").trim().toLowerCase().slice(0, 120);
+  let packs = [...catalog.packs];
+  if (category) packs = packs.filter((p) => p.category.toLowerCase() === category);
+  if (q) {
+    packs = packs.filter(
+      (p) =>
+        p.id.toLowerCase().includes(q) ||
+        p.title.toLowerCase().includes(q) ||
+        p.author.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q),
+    );
+  }
+  return {
+    status: 200,
+    body: {
+      version: catalog.version,
+      updatedAt: catalog.updatedAt,
+      totals: catalog.totals,
+      chaptersIndexed: chapterIdx?.totals.chapters ?? 0,
+      limits: LIBRARY_API_LIMITS,
+      endpoints: {
+        catalog: `${params.origin}/v1/library/catalog`,
+        passage: `${params.origin}/v1/library/passage/{ref}`,
+        query: `${params.origin}/v1/library/query`,
+        lexicon: `${params.origin}/v1/library/lexicon/{strongs}`,
+        interlinear: `${params.origin}/v1/library/interlinear/{ref}`,
+        publicMcp: `${params.origin}/mcp/public`,
+        rawChapterShard: `${params.origin}/library/chapters/{BOOK}.{CH}.leaf`,
+        parquetMirror: HF_DATASET_URL,
+      },
+      examples: [
+        `${params.origin}/v1/library/passage/ROM.8.28`,
+        `${params.origin}/v1/library/query?q=${encodeURIComponent('notes where ref in ROM.8 and text contains "adoption" group by by')}`,
+        `${params.origin}/v1/library/query?q=${encodeURIComponent("xrefs where NT -> OT and rel = fulfills limit 50")}`,
+        `${params.origin}/v1/library/query?q=${encodeURIComponent('chains where links in ISA.53 limit 25')}`,
+        `${params.origin}/v1/library/query?q=${encodeURIComponent('notes where by = source:augustine* and text contains "grace" limit 25')}`,
+        `${params.origin}/v1/library/lexicon/G5485`,
+        `${params.origin}/v1/library/interlinear/ROM.8.28`,
+      ],
+      packs: packs.map((p) => ({
+        id: p.id,
+        category: p.category,
+        title: p.title,
+        shortTitle: p.shortTitle,
+        author: p.author,
+        by: p.by,
+        description: p.description,
+        license: p.license,
+        licenseUrl: p.licenseUrl,
+        upstreamUrl: p.upstreamUrl,
+        kind: p.kind,
+        notes: p.notes,
+        xrefs: p.xrefs,
+        chains: p.chains,
+        rawBytes: p.rawBytes,
+        rawUrl: p.path ? `${params.origin}/library/${p.path}` : null,
+      })),
+    },
   };
 }
 
@@ -920,72 +1130,129 @@ export async function handlePublicLibraryApiRoute(
       );
     }
 
-    if (!env.LIBRARY_BUCKET) {
-      return jsonResponse({ ok: false, error: "Open .leaf library is not configured on this server." }, 503);
+    const catOut = await executePublicLibraryCatalog(env, { origin: url.origin, category, q });
+    const resp = jsonResponse(
+      catOut.body,
+      catOut.status,
+      catOut.status === 200
+        ? { "Cache-Control": "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400" }
+        : { "Cache-Control": "no-store" },
+    );
+
+    if (cache && resp.status === 200) {
+      const putP = cache.put(cacheKey, resp.clone());
+      if (ctx?.waitUntil) ctx.waitUntil(putP);
     }
-    const [catalog, chapterIdx] = await Promise.all([
-      loadCatalog(env.LIBRARY_BUCKET),
-      loadChaptersIndex(env.LIBRARY_BUCKET),
-    ]);
-    if (!catalog) {
-      return jsonResponse({ ok: false, error: "Library catalog unavailable." }, 503);
+    return request.method === "HEAD" ? new Response(null, { status: resp.status, headers: resp.headers }) : resp;
+  }
+
+  // 1b. GET /v1/library/lexicon & /v1/library/lexicon/:code
+  if (pathname === "/v1/library/lexicon" || pathname.startsWith("/v1/library/lexicon/")) {
+    if (!isGetOrHead) {
+      return jsonResponse({ ok: false, error: "Method Not Allowed" }, 405, { Allow: "GET, HEAD, OPTIONS" });
+    }
+    const code =
+      pathname.length > "/v1/library/lexicon".length
+        ? decodeURIComponent(pathname.slice("/v1/library/lexicon/".length)).trim()
+        : null;
+    const q = (url.searchParams.get("q") ?? "").trim().slice(0, 120);
+    const lang = (url.searchParams.get("lang") ?? "").trim().toLowerCase();
+    const limit = clampLimit(url.searchParams.get("limit"), 25);
+
+    const cache = getEdgeCache();
+    const cacheKey = buildCanonicalCacheKey(
+      url.origin,
+      code ? `/v1/library/lexicon/${encodeURIComponent(code.toUpperCase())}` : "/v1/library/lexicon",
+      [
+        ["q", q.toLowerCase()],
+        ["lang", lang],
+        ["limit", String(limit)],
+      ],
+    );
+    if (cache) {
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        return request.method === "HEAD" ? new Response(null, { status: hit.status, headers: hit.headers }) : hit;
+      }
     }
 
-    let packs = [...catalog.packs];
-    if (category) packs = packs.filter((p) => p.category.toLowerCase() === category);
-    if (q) {
-      packs = packs.filter(
-        (p) =>
-          p.id.toLowerCase().includes(q) ||
-          p.title.toLowerCase().includes(q) ||
-          p.author.toLowerCase().includes(q) ||
-          p.description.toLowerCase().includes(q),
+    const rl = await checkRateLimit(request, env, "get");
+    if (!rl.ok) {
+      return jsonResponse(
+        { ok: false, error: "Rate limit exceeded. Slow down and retry.", retryAfter: rl.retryAfter },
+        429,
+        { "Retry-After": String(rl.retryAfter), "X-RateLimit-Limit": String(rl.limit) },
       );
     }
 
-    const resp = jsonResponse(
-      {
-        version: catalog.version,
-        updatedAt: catalog.updatedAt,
-        totals: catalog.totals,
-        chaptersIndexed: chapterIdx?.totals.chapters ?? 0,
-        limits: LIBRARY_API_LIMITS,
-        endpoints: {
-          catalog: `${url.origin}/v1/library/catalog`,
-          passage: `${url.origin}/v1/library/passage/{ref}`,
-          query: `${url.origin}/v1/library/query`,
-          rawChapterShard: `${url.origin}/library/chapters/{BOOK}.{CH}.leaf`,
-          parquetMirror: HF_DATASET_URL,
-        },
-        examples: [
-          `${url.origin}/v1/library/passage/ROM.8.28`,
-          `${url.origin}/v1/library/query?q=${encodeURIComponent('notes where ref in ROM.8 and text contains "adoption" group by by')}`,
-          `${url.origin}/v1/library/query?q=${encodeURIComponent("xrefs where NT -> OT and rel = fulfills limit 50")}&packs=quotingpassages`,
-        ],
-        packs: packs.map((p) => ({
-          id: p.id,
-          category: p.category,
-          title: p.title,
-          shortTitle: p.shortTitle,
-          author: p.author,
-          by: p.by,
-          description: p.description,
-          license: p.license,
-          licenseUrl: p.licenseUrl,
-          upstreamUrl: p.upstreamUrl,
-          kind: p.kind,
-          notes: p.notes,
-          xrefs: p.xrefs,
-          chains: p.chains,
-          rawBytes: p.rawBytes,
-          rawUrl: p.path ? `${url.origin}/library/${p.path}` : null,
-        })),
-      },
-      200,
-      { "Cache-Control": "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400" },
-    );
+    const out = await executeLexiconLookup(env.LIBRARY_BUCKET, { code, q, lang, limit });
+    const resp = jsonResponse(out.body, out.status, {
+      "Cache-Control":
+        out.status === 200
+          ? "public, max-age=300, s-maxage=86400, stale-while-revalidate=604800"
+          : out.status === 400 || out.status === 404
+            ? "public, max-age=300"
+            : "no-store",
+      "X-RateLimit-Limit": String(rl.limit),
+    });
+    if (cache && (resp.status === 200 || resp.status === 400 || resp.status === 404)) {
+      const putP = cache.put(cacheKey, resp.clone());
+      if (ctx?.waitUntil) ctx.waitUntil(putP);
+    }
+    return request.method === "HEAD" ? new Response(null, { status: resp.status, headers: resp.headers }) : resp;
+  }
 
+  // 1c. GET /v1/library/interlinear?ref=... & /v1/library/interlinear/:ref
+  if (pathname === "/v1/library/interlinear" || pathname.startsWith("/v1/library/interlinear/")) {
+    if (!isGetOrHead) {
+      return jsonResponse({ ok: false, error: "Method Not Allowed" }, 405, { Allow: "GET, HEAD, OPTIONS" });
+    }
+    const rawRef =
+      pathname.length > "/v1/library/interlinear".length
+        ? decodeURIComponent(pathname.slice("/v1/library/interlinear/".length)).trim()
+        : (url.searchParams.get("ref") ?? "").trim();
+    if (!rawRef) {
+      return jsonResponse(
+        { ok: false, error: "Missing Scripture reference. Use /v1/library/interlinear/ROM.8.28 or ?ref=ROM.8.28." },
+        400,
+        { "Cache-Control": "public, max-age=300" },
+      );
+    }
+
+    const parsedRef = parseRefWasm(rawRef);
+    const cache = getEdgeCache();
+    const cacheKey = buildCanonicalCacheKey(
+      url.origin,
+      `/v1/library/interlinear/${encodeURIComponent(parsedRef?.canonical ?? rawRef.slice(0, 80))}`,
+      [],
+    );
     if (cache) {
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        return request.method === "HEAD" ? new Response(null, { status: hit.status, headers: hit.headers }) : hit;
+      }
+    }
+
+    const rl = await checkRateLimit(request, env, "get");
+    if (!rl.ok) {
+      return jsonResponse(
+        { ok: false, error: "Rate limit exceeded. Slow down and retry.", retryAfter: rl.retryAfter },
+        429,
+        { "Retry-After": String(rl.retryAfter), "X-RateLimit-Limit": String(rl.limit) },
+      );
+    }
+
+    const out = await executeInterlinearPassage(env.LIBRARY_BUCKET, rawRef);
+    const resp = jsonResponse(out.body, out.status, {
+      "Cache-Control":
+        out.status === 200
+          ? "public, max-age=300, s-maxage=86400, stale-while-revalidate=604800"
+          : out.status === 400 || out.status === 404 || out.status === 422
+            ? "public, max-age=300"
+            : "no-store",
+      "X-RateLimit-Limit": String(rl.limit),
+    });
+    if (cache && (resp.status === 200 || resp.status === 400 || resp.status === 404 || resp.status === 422)) {
       const putP = cache.put(cacheKey, resp.clone());
       if (ctx?.waitUntil) ctx.waitUntil(putP);
     }

@@ -105,6 +105,69 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           },
         },
       },
+      "/v1/library/lexicon": {
+        get: {
+          tags: ["Library"],
+          operationId: "searchLibraryLexicon",
+          summary: "Search all 13,282 Greek & Hebrew Strong's lexicon entries",
+          description:
+            "Public, zero-auth, edge-cached search over the OpenScriptures Strong's Greek (`G1`–`G5624`) and Hebrew (`H1`–`H8674`) lexicon enriched with BSB occurrence counts and sample verse references.",
+          security: [],
+          parameters: [
+            { name: "q", in: "query", required: false, description: "Keyword, transliteration, lemma, or Strong's code (max 120 chars).", schema: { type: "string", maxLength: 120, example: "grace" } },
+            { name: "lang", in: "query", required: false, schema: { type: "string", enum: ["greek", "hebrew"] } },
+            { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 100, default: 25 } },
+          ],
+          responses: {
+            "200": { description: "Matching Strong's lexicon entries with definitions, derivations, occurrence counts, and ready-to-paste `.leaf` rules." },
+            "429": { description: "Per-IP rate limit exceeded." },
+          },
+        },
+      },
+      "/v1/library/lexicon/{code}": {
+        get: {
+          tags: ["Library"],
+          operationId: "getLibraryLexiconEntry",
+          summary: "Look up a single Greek or Hebrew Strong's lexicon entry by code",
+          security: [],
+          parameters: [{ name: "code", in: "path", required: true, schema: { type: "string", example: "G5485" } }],
+          responses: {
+            "200": { description: "Strong's entry with lemma, transliteration, gloss, definition, derivation, occurrences, sampleRefs, and leafRule." },
+            "400": { description: "Invalid Strong's code format." },
+            "404": { description: "Strong's code not found." },
+          },
+        },
+      },
+      "/v1/library/interlinear/{ref}": {
+        get: {
+          tags: ["Library"],
+          operationId: "getLibraryInterlinear",
+          summary: "Fetch CC0 BSB + KJV text with word-level aligned Greek/Hebrew Strong's tokens",
+          description:
+            "Accepts any OSIS (`ROM.8.28`, `PSA.23`) or human (`Romans 8:28-30`) reference up to 176 verses (1 chapter). Also accepts `GET /v1/library/interlinear?ref=ROM.8.28`. Edge-cached 24h.",
+          security: [],
+          parameters: [{ name: "ref", in: "path", required: true, schema: { type: "string", example: "ROM.8.28" } }],
+          responses: {
+            "200": { description: "Verse-by-verse BSB/KJV text with enriched word-level Greek/Hebrew Strong's tokens." },
+            "400": { description: "Unrecognized Scripture reference." },
+            "422": { description: "Reference exceeds 176-verse single-chapter limit." },
+          },
+        },
+      },
+      "/mcp/public": {
+        post: {
+          tags: ["MCP"],
+          operationId: "mcpPublicRpc",
+          summary: "Zero-auth public read-only Streamable HTTP MCP server (MCP 2025-06-18)",
+          description:
+            "Connect any LLM client with zero login to access 6 read-only tools: `library_catalog`, `library_passage`, `library_query` (full Interleaf QL across 49 packs + global chains/typed xrefs + inline `.leaf`), `lexicon_lookup` (13,282 Strong's entries), `interlinear_passage` (word-level BSB/KJV Strong's alignment), and `leaf_validate`. Rate-limited to 20 req/min/IP.",
+          security: [],
+          responses: {
+            "200": { description: "JSON-RPC 2.0 response or batch array." },
+            "429": { description: "Per-IP rate limit exceeded." },
+          },
+        },
+      },
       "/v1/library/query": {
         get: {
           tags: ["Library"],

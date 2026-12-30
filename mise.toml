@@ -166,6 +166,11 @@ description = "Build, WASM-validate (0 errors), compress (Gzip-9 + Brotli-11), a
 depends = ["wasm"]
 run = "bun run scripts/publish-library-chapters.ts"
 
+[tasks."pipe:publish-global"]
+description = "Build, WASM-validate, and upload global chains, global typed xrefs, 13,282-entry Strong's lexicon, and 66 per-book interlinear shards to Cloudflare R2"
+depends = ["wasm"]
+run = "bun run scripts/publish-library-global.ts"
+
 [tasks."pipe:sync-mirrors"]
 description = "Sync canonical GitHub Open .leaf Library (dpshde/interleaf-library) downstream to Cloudflare R2, GitHub Releases, and Hugging Face (dpshade22/open-bible-commentaries) with 3-way parity verification (supports --check, --dry-run, --r2-only, --hf-only, --tag=vYYYY.MM.N, --source-dir=<path>)"
 depends = ["wasm"]

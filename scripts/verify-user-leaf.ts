@@ -4655,11 +4655,76 @@ async function run() {
       },
     };
 
+    const globalChainsLeaf = [
+      'title "Interleaf Open Library — All Chains"',
+      "v11n eng",
+      "by source:interleaf-library",
+      "",
+      "# === pack:openbible-topics ===",
+      'chain "Suffering Servant" [rel topic, by source:openbible-topics]',
+      "  ISA.53.5 -> 1PE.2.24 -> ROM.8.32",
+      "",
+    ].join("\n");
+
+    const globalXrefsLeaf = [
+      'title "Interleaf Open Library — All Typed Cross-References"',
+      "v11n eng",
+      "by source:interleaf-library",
+      "",
+      "# === pack:quotingpassages ===",
+      "@MAT.1.23",
+      "  xref -> ISA.7.14 [rel fulfills, by source:quotingpassages]",
+      "",
+    ].join("\n");
+
+    const mockLexicon = {
+      version: 1,
+      source: "BSB CC0 + OpenScriptures",
+      count: 2,
+      entries: [
+        ["G5485", "χάρις", "charis", "grace, unmerited favor", "Graciousness or divine favor.", "from G5463", 155, ["ROM.8.28", "EPH.2.8"]],
+        ["H2617", "חֶסֶד", "chesed", "steadfast love, mercy", "Covenant faithfulness and kindness.", "from H2616", 248, ["PSA.23.6"]],
+      ],
+    };
+
+    const mockRomInterlinear = {
+      version: 1,
+      book: "ROM",
+      source: "BSB CC0 + OpenScriptures",
+      verseCount: 1,
+      verses: {
+        "ROM.8.28": {
+          bsb: "And we know that God works all things together for the good of those who love Him.",
+          kjv: "And we know that all things work together for good to them that love God.",
+          tokens: [["grace", "G5485"]],
+        },
+      },
+    };
+
+    const wcfFullLeaf = [
+      'title "Westminster Confession of Faith"',
+      "v11n eng",
+      "by source:westminster_confession_of_faith",
+      "",
+      "@ROM.8.15",
+      "  note: #adoption #creed",
+      "    WCF Ch. 12: Grace of adoption.",
+      "@EPH.2.8",
+      "  note: #grace #creed",
+      "    WCF Ch. 11: Saved by grace through faith.",
+      "",
+    ].join("\n");
+
     const r2Objects = new Map<string, Uint8Array>([
       ["catalog.json.gz", zlib.gzipSync(Buffer.from(JSON.stringify(mockCatalog)))],
       ["chapters/index.json.gz", zlib.gzipSync(Buffer.from(JSON.stringify(mockChaptersIndex)))],
       ["chapters/ROM.8.leaf.gz", zlib.gzipSync(Buffer.from(rom8Shard))],
       ["quotingpassages.leaf.gz", zlib.gzipSync(Buffer.from(qpLeaf))],
+      ["westminster_confession_of_faith.leaf.gz", zlib.gzipSync(Buffer.from(wcfFullLeaf))],
+      ["global/chains.leaf.gz", zlib.gzipSync(Buffer.from(globalChainsLeaf))],
+      ["global/xrefs-typed.leaf.gz", zlib.gzipSync(Buffer.from(globalXrefsLeaf))],
+      ["lexicon/strongs.json.gz", zlib.gzipSync(Buffer.from(JSON.stringify(mockLexicon)))],
+      ["interlinear/ROM.json.gz", zlib.gzipSync(Buffer.from(JSON.stringify(mockRomInterlinear)))],
     ]);
 
     let r2GetCount = 0;
@@ -4841,6 +4906,120 @@ async function run() {
       staticChRes.status === 200 && staticChRes.headers.get("content-encoding") === "gzip",
       "/library/chapters/ROM.8.leaf must gracefully fall back from .br to .gz",
     );
+
+    // 22g. Whole-Bible compact global QL indexes (global chains, global typed xrefs, and auto by= pack resolution)
+    const globalChainRes = await workerDefault.fetch(
+      new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent("chains where links in ISA.53")}`),
+      mockEnv,
+    );
+    assert(globalChainRes.status === 200, "whole-Bible chains query must return 200 without packs param");
+    const globalChainJson = (await globalChainRes.json()) as { ok: boolean; total: number; meta: { mode: string; r2Reads: number } };
+    assert(
+      globalChainJson.ok && globalChainJson.total === 1 && globalChainJson.meta.mode === "global-chains" && globalChainJson.meta.r2Reads === 1,
+      "whole-Bible chains query must hit global-chains in 1 R2 read",
+    );
+
+    const globalXrefRes = await workerDefault.fetch(
+      new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent("xrefs where NT -> OT and rel = fulfills")}`),
+      mockEnv,
+    );
+    assert(globalXrefRes.status === 200, "whole-Bible typed xrefs query must return 200 without packs param");
+    const globalXrefJson = (await globalXrefRes.json()) as { ok: boolean; total: number; meta: { mode: string; r2Reads: number } };
+    assert(
+      globalXrefJson.ok && globalXrefJson.total === 1 && globalXrefJson.meta.mode === "global-xrefs" && globalXrefJson.meta.r2Reads === 1,
+      "whole-Bible typed xrefs query must hit global-xrefs in 1 R2 read",
+    );
+
+    const autoByRes = await workerDefault.fetch(
+      new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where by = source:westminster* and text contains "grace"')}`),
+      mockEnv,
+    );
+    assert(autoByRes.status === 200, "whole-Bible by=source:westminster* query must auto-resolve pack without packs param");
+    const autoByJson = (await autoByRes.json()) as { ok: boolean; total: number; meta: { mode: string } };
+    assert(autoByJson.ok && autoByJson.total === 2 && autoByJson.meta.mode === "packs", "auto by= query must resolve WCF pack");
+
+    // 22h. Original-language Strong's Lexicon & Interlinear endpoints
+    const lexCodeRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/v1/library/lexicon/g05485"),
+      mockEnv,
+    );
+    assert(lexCodeRes.status === 200, "GET /v1/library/lexicon/g05485 must normalize and return 200");
+    const lexCodeJson = (await lexCodeRes.json()) as { ok: boolean; entry: { code: string; lemma: string; occurrences: number } };
+    assert(
+      lexCodeJson.ok && lexCodeJson.entry.code === "G5485" && lexCodeJson.entry.lemma === "χάρις" && lexCodeJson.entry.occurrences === 155,
+      "lexicon lookup must return normalized G5485 entry",
+    );
+
+    const lexSearchRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/v1/library/lexicon?q=steadfast&lang=hebrew"),
+      mockEnv,
+    );
+    assert(lexSearchRes.status === 200, "GET /v1/library/lexicon?q=steadfast&lang=hebrew must return 200");
+    const lexSearchJson = (await lexSearchRes.json()) as { ok: boolean; entries: { code: string }[] };
+    assert(lexSearchJson.ok && lexSearchJson.entries[0]?.code === "H2617", "Hebrew lexicon search must find H2617 chesed");
+
+    const interRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/v1/library/interlinear/Romans%208:28"),
+      mockEnv,
+    );
+    assert(interRes.status === 200, "GET /v1/library/interlinear/Romans%208:28 must return 200");
+    const interJson = (await interRes.json()) as { ok: boolean; ref: string; verses: { ref: string; tokens: { strongs: string; lemma: string }[] }[] };
+    assert(
+      interJson.ok && interJson.ref === "ROM.8.28" && interJson.verses[0]?.tokens[0]?.strongs === "G5485" && interJson.verses[0]?.tokens[0]?.lemma === "χάρις",
+      "interlinear must enrich BSB token with Greek lemma from lexicon",
+    );
+
+    // 22i. Zero-auth Public MCP endpoint (`POST /mcp/public`)
+    const pubMcpListRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/mcp/public", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+      mockEnv,
+    );
+    assert(pubMcpListRes.status === 200, "zero-auth POST /mcp/public tools/list must return 200 without auth header");
+    const pubMcpList = (await pubMcpListRes.json()) as { result: { tools: { name: string }[] } };
+    assert(
+      pubMcpList.result.tools.length === 6 &&
+        pubMcpList.result.tools.some((t) => t.name === "lexicon_lookup") &&
+        pubMcpList.result.tools.some((t) => t.name === "interlinear_passage") &&
+        pubMcpList.result.tools.some((t) => t.name === "library_query"),
+      "/mcp/public must expose all 6 read-only tools",
+    );
+
+    const pubMcpLexRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/mcp/public", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "lexicon_lookup", arguments: { code: "H2617" } },
+        }),
+      }),
+      mockEnv,
+    );
+    assert(pubMcpLexRes.status === 200, "zero-auth /mcp/public lexicon_lookup must return 200");
+    const pubMcpLex = (await pubMcpLexRes.json()) as { result: { structuredContent: { entry: { code: string; transliteration: string } } } };
+    assert(
+      pubMcpLex.result.structuredContent.entry.code === "H2617" &&
+        pubMcpLex.result.structuredContent.entry.transliteration === "chesed",
+      "/mcp/public lexicon_lookup must return H2617 chesed",
+    );
+
+    blockPostRl = true;
+    const pubMcpRlRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/mcp/public", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "ping" }),
+      }),
+      mockEnv,
+    );
+    assert(pubMcpRlRes.status === 429, "/mcp/public must enforce rate limiting");
+    blockPostRl = false;
   }
 
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);

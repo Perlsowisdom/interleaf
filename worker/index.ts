@@ -22,6 +22,7 @@ import type { D1DatabaseLike, DurableObjectNamespaceLike as AuthDONamespace } fr
 import { PRESETS } from "../src/core/presets";
 import { handlePublicLibraryApiRoute, type RateLimitBindingLike } from "./library-api";
 import { handleMcpRequest } from "./mcp";
+import { handlePublicMcpRequest } from "./mcp-public";
 import { buildOpenApiSpec } from "./openapi";
 import { UserLeafDO } from "./user-leaf";
 import { humanRefLabelWasm } from "./wasm";
@@ -1366,7 +1367,12 @@ export default {
       }
     }
 
-    // Streamable HTTP Model Context Protocol server (`/mcp`)
+    // Zero-auth Public Read-Only Streamable HTTP MCP server (`/mcp/public`)
+    if (url.pathname === "/mcp/public" || url.pathname === "/mcp/public/") {
+      return withApiSecurityHeaders(request, await handlePublicMcpRequest(request, url, env));
+    }
+
+    // Streamable HTTP Model Context Protocol server (`/mcp`, authenticated personal `.leaf` vault)
     if (url.pathname === "/mcp") {
       return withApiSecurityHeaders(request, await handleMcpRequest(request, url, asAuthEnv(env), env));
     }
