@@ -69,6 +69,7 @@ const PUBLISHED_PREFIXES = [
   "packages/blood/",
   "Package.swift",
   "cli/",
+  "editors/obsidian/",
 ];
 
 const BUMP_RANK = { none: 0, patch: 1, minor: 2, major: 3 };
@@ -814,6 +815,21 @@ if (!runId) {
 
 console.log(`[release] Watching https://github.com/dpshde/interleaf/actions/runs/${runId} ...`);
 run("gh", ["run", "watch", runId, "-R", "dpshde/interleaf", "--exit-status"]);
+
+if (hasGh && fs.existsSync(path.join(ROOT, "scripts/sync-obsidian-repo.mjs"))) {
+  const obsRepo = process.env.OBSIDIAN_MIRROR_REPO || "dpshde/obsidian-interleaf";
+  let obsRepoExists = false;
+  try {
+    capture("gh", ["repo", "view", obsRepo, "--json", "name"]);
+    obsRepoExists = true;
+  } catch {
+    obsRepoExists = false;
+  }
+  if (obsRepoExists) {
+    console.log(`[release] Syncing standalone Obsidian plugin mirror (${obsRepo}@${nextVersion})...`);
+    run("node", ["scripts/sync-obsidian-repo.mjs", "--publish", "--repo", obsRepo]);
+  }
+}
 
 console.log("\n[release] Verifying live registry parity across GitHub Releases, SwiftPM, npm, PyPI, crates.io, and Maven Central...");
 try {

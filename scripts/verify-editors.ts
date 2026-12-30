@@ -634,12 +634,15 @@ for (const cm of CM_EXTERNALS) {
 }
 const createdEls = [];
 function makeEl(tag, opts) {
+  const initialClasses = ((opts && opts.cls) || "").split(/\\s+/).filter(Boolean);
   const el = {
     tag: tag || "div",
     cls: (opts && opts.cls) || "",
+    classes: new Set(initialClasses),
     text: (opts && opts.text) || "",
     hidden: false,
     style: {},
+    cssProps: {},
     scrollTop: 0,
     attrs: { ...((opts && opts.attr) || {}) },
     listeners: {},
@@ -654,9 +657,11 @@ function makeEl(tag, opts) {
     replaceChild() {},
     closest() { return null; },
     contains() { return false; },
-    addClass() {},
-    removeClass() {},
-    toggleClass() {},
+    addClass(...cs) { for (const c of cs) if (c) this.classes.add(c); },
+    removeClass(...cs) { for (const c of cs) this.classes.delete(c); },
+    toggleClass(c, force) { if (force) this.classes.add(c); else this.classes.delete(c); },
+    setCssProps(props) { Object.assign(this.cssProps, props); },
+    setCssStyles(styles) { Object.assign(this.style, styles); },
     setText(t) { this.text = t; },
     setAttribute(k, v) { this.attrs[k] = v; },
     getAttribute(k) { return this.attrs[k] ?? null; },
@@ -670,6 +675,15 @@ function makeEl(tag, opts) {
   createdEls.push(el);
   return el;
 }
+globalThis.window = {
+  setTimeout: (...args) => setTimeout(...args),
+  clearTimeout: (...args) => clearTimeout(...args),
+  setInterval: (...args) => setInterval(...args),
+  clearInterval: (...args) => clearInterval(...args),
+  addEventListener() {},
+  removeEventListener() {},
+  getSelection: () => null,
+};
 globalThis.activeDocument = {
   createTextNode: (t) => t,
   createTreeWalker: () => ({ nextNode: () => null }),
@@ -996,10 +1010,10 @@ const sampleDoc = process.argv[2];
   const splitBtn = view.actions.find((a) => a.icon === "columns");
   const modeBtn = view.actions.find((a) => a.icon === "pencil" || a.icon === "book-open");
   if (!splitBtn) throw new Error("Plugin must register Dual view (columns) header icon");
-  if (!dupBtn || dupBtn.hidden || dupBtn.style.display === "none") {
+  if (!dupBtn || dupBtn.hidden || dupBtn.classes.has("interleaf-is-hidden")) {
     throw new Error("Read-only synced file must show Duplicate to local copy header icon");
   }
-  if (!copyBtn || copyBtn.hidden || copyBtn.style.display === "none") {
+  if (!copyBtn || copyBtn.hidden || copyBtn.classes.has("interleaf-is-hidden")) {
     throw new Error("Read-only synced file must show Copy .leaf source header icon");
   }
   view.setViewMode("reading");
@@ -1059,7 +1073,12 @@ const sampleDoc = process.argv[2];
   view.setViewData(aiDoc, true);
   await new Promise((r) => setTimeout(r, 20));
   if (view.isReadOnly()) throw new Error("Unrelated local .leaf file must not be locked read-only");
-  if (!dupBtn.hidden || dupBtn.style.display !== "none" || !copyBtn.hidden || copyBtn.style.display !== "none") {
+  if (
+    !dupBtn.hidden ||
+    !dupBtn.classes.has("interleaf-is-hidden") ||
+    !copyBtn.hidden ||
+    !copyBtn.classes.has("interleaf-is-hidden")
+  ) {
     throw new Error("Editable local .leaf file should keep header chrome clean (copy/duplicate in pane menu & palette)");
   }
   if (modeBtn.attrs["aria-label"] !== "Edit .leaf source") {
@@ -1163,9 +1182,20 @@ try {
   assert(!mirrorCss.includes("!important"), "Obsidian styles.css must not contain !important");
   assert(!mirrorCss.includes("box-decoration-break"), "Obsidian styles.css must not use box-decoration-break");
   assert(!/text-decoration-(?:color|thickness|style)/.test(mirrorCss), "Obsidian styles.css must not use unsupported text-decoration-* subproperties");
+  assert(!/\btext-indent\s*:/.test(mirrorCss), "Obsidian styles.css must not use text-indent (flagged by Obsidian 1.4.5 CSS browser-feature lint)");
   for (const f of fs.readdirSync(path.join(mirrorTmp, "src")).filter((x) => x.endsWith(".ts"))) {
     const body = fs.readFileSync(path.join(mirrorTmp, "src", f), "utf8");
     assert(!body.includes("../../../packages/interleaf"), `Standalone mirror src/${f} leaked monorepo relative import`);
+    if (!f.endsWith(".d.ts")) {
+      assert(
+        !/\.style\.[a-zA-Z]+\s*=/.test(body),
+        `Standalone mirror src/${f} must not assign element.style.* directly (use CSS classes, setCssProps, or setCssStyles)`,
+      );
+      assert(
+        !/(?<![.\w])(?:setTimeout|clearTimeout|setInterval|clearInterval)\s*\(/.test(body),
+        `Standalone mirror src/${f} must prefix timer calls with window. for Obsidian popout window compatibility`,
+      );
+    }
   }
 } finally {
   fs.rmSync(mirrorTmp, { recursive: true, force: true });
