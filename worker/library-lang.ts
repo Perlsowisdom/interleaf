@@ -11,7 +11,7 @@
 
 import { LIBRARY_API_LIMITS } from "../scripts/library-contract.mjs";
 import { expandRefWasm, parseRefWasm } from "./wasm";
-import type { LibraryR2BucketLike } from "./library-api";
+import { readCachedGzipR2Text, type LibraryR2BucketLike, type ShardReadOptions } from "./library-api";
 
 type RawLexiconTuple = readonly [
   code: string,
@@ -90,28 +90,23 @@ export function resetLibraryLangCachesForTest(): void {
   cachedBooks.clear();
 }
 
-async function readGzipJson<T>(bucket: LibraryR2BucketLike, key: string): Promise<T | null> {
-  const obj = await bucket.get(key);
-  if (!obj || !obj.body) return null;
-  let text: string;
-  if (typeof DecompressionStream !== "undefined") {
-    text = await new Response(obj.body.pipeThrough(new DecompressionStream("gzip"))).text();
-  } else {
-    const bunRuntime = (globalThis as unknown as { Bun?: { gunzipSync?: (b: Uint8Array) => Uint8Array } }).Bun;
-    if (bunRuntime?.gunzipSync) {
-      const raw = new Uint8Array(await new Response(obj.body).arrayBuffer());
-      text = new TextDecoder().decode(bunRuntime.gunzipSync(raw));
-    } else {
-      text = await new Response(obj.body).text();
-    }
-  }
-  return JSON.parse(text) as T;
+async function readGzipJson<T>(
+  bucket: LibraryR2BucketLike,
+  key: string,
+  opts: ShardReadOptions = {},
+): Promise<T | null> {
+  const res = await readCachedGzipR2Text(bucket, key, { ...opts, skipL1: true });
+  if (!res.text) return null;
+  return JSON.parse(res.text) as T;
 }
 
-async function loadLexicon(bucket: LibraryR2BucketLike): Promise<CachedLexicon | null> {
+async function loadLexicon(
+  bucket: LibraryR2BucketLike,
+  opts: ShardReadOptions = {},
+): Promise<CachedLexicon | null> {
   const now = Date.now();
   if (cachedLexicon && cachedLexicon.expiresAt > now) return cachedLexicon;
-  const payload = await readGzipJson<RawLexiconPayload>(bucket, "lexicon/strongs.json.gz");
+  const payload = await readGzipJson<RawLexiconPayload>(bucket, "lexicon/strongs.json.gz", opts);
   if (!payload || !Array.isArray(payload.entries)) return null;
   const byCode = new Map<string, RawLexiconTuple>();
   for (const row of payload.entries) {
@@ -126,11 +121,15 @@ async function loadLexicon(bucket: LibraryR2BucketLike): Promise<CachedLexicon |
   return cachedLexicon;
 }
 
-async function loadInterlinearBook(bucket: LibraryR2BucketLike, book: string): Promise<RawInterlinearBook | null> {
+async function loadInterlinearBook(
+  bucket: LibraryR2BucketLike,
+  book: string,
+  opts: ShardReadOptions = {},
+): Promise<RawInterlinearBook | null> {
   const now = Date.now();
   const hit = cachedBooks.get(book);
   if (hit && hit.expiresAt > now) return hit.data;
-  const data = await readGzipJson<RawInterlinearBook>(bucket, `interlinear/${book}.json.gz`);
+  const data = await readGzipJson<RawInterlinearBook>(bucket, `interlinear/${book}.json.gz`, opts);
   if (!data) return null;
   if (cachedBooks.size >= 8) {
     const oldestKey = cachedBooks.keys().next().value;
@@ -166,7 +165,14 @@ function tupleToEntry(row: RawLexiconTuple): LexiconEntry {
 
 export async function executeLexiconLookup(
   bucket: LibraryR2BucketLike | undefined,
-  params: { readonly code?: string | null; readonly q?: string | null; readonly lang?: string | null; readonly limit?: number },
+  params: {
+    readonly code?: string | null;
+    readonly q?: string | null;
+    readonly lang?: string | null;
+    readonly limit?: number;
+    readonly cacheOrigin?: string;
+    readonly waitUntil?: (p: Promise<unknown>) => void;
+  },
 ): Promise<{
   readonly status: number;
   readonly body: Record<string, unknown>;
@@ -174,7 +180,7 @@ export async function executeLexiconLookup(
   if (!bucket) {
     return { status: 503, body: { ok: false, error: "Lexicon storage is not configured on this server." } };
   }
-  const lex = await loadLexicon(bucket);
+  const lex = await loadLexicon(bucket, { cacheOrigin: params.cacheOrigin, waitUntil: params.waitUntil });
   if (!lex) {
     return { status: 503, body: { ok: false, error: "Strong's lexicon shard is currently unavailable." } };
   }
@@ -284,6 +290,7 @@ export async function executeLexiconLookup(
 export async function executeInterlinearPassage(
   bucket: LibraryR2BucketLike | undefined,
   rawRef: string,
+  opts: ShardReadOptions = {},
 ): Promise<{
   readonly status: number;
   readonly canonicalRef?: string;
@@ -321,8 +328,8 @@ export async function executeInterlinearPassage(
   }
 
   const [bookData, lex] = await Promise.all([
-    loadInterlinearBook(bucket, parsed.book),
-    loadLexicon(bucket),
+    loadInterlinearBook(bucket, parsed.book, opts),
+    loadLexicon(bucket, opts),
   ]);
   if (!bookData) {
     return {

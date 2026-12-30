@@ -4823,6 +4823,8 @@ async function run() {
     );
 
     // 22c. GET /v1/library/query — chapter-scoped QL with `group by by` and `group by file`
+    // Must reuse the L1 cached ROM.8 shard (0 extra R2 reads) and emit granular Server-Timing!
+    const r2BeforeCachedChapter = r2GetCount;
     const qlRes = await workerDefault.fetch(
       new Request(
         `https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where ref in ROM.8 and text contains "adoption" group by by')}`,
@@ -4830,8 +4832,22 @@ async function run() {
       mockEnv,
     );
     assert(qlRes.status === 200, "GET /v1/library/query adoption must return 200");
-    const qlJson = (await qlRes.json()) as { ok: boolean; total: number; groups: { key: string; count: number }[] };
+    const qlServerTiming = qlRes.headers.get("server-timing") ?? "";
+    assert(
+      qlServerTiming.includes("io;dur=") && qlServerTiming.includes("wasm;dur=") && qlServerTiming.includes("ql;dur="),
+      `Server-Timing must expose io/wasm/ql breakdown, got '${qlServerTiming}'`,
+    );
+    const qlJson = (await qlRes.json()) as {
+      ok: boolean;
+      total: number;
+      groups: { key: string; count: number }[];
+      meta: { r2Reads: number; shardCache?: string };
+    };
     assert(qlJson.ok && qlJson.total === 2 && qlJson.groups.length === 2, "adoption query must return 2 notes across 2 grouped actors");
+    assert(
+      r2GetCount === r2BeforeCachedChapter && qlJson.meta.r2Reads === 0 && qlJson.meta.shardCache === "l1",
+      `repeat chapter query must hit L1 shard cache with 0 R2 reads (r2GetCount delta=${r2GetCount - r2BeforeCachedChapter}, meta.r2Reads=${qlJson.meta.r2Reads}, shardCache=${qlJson.meta.shardCache})`,
+    );
 
     const qlFileRes = await workerDefault.fetch(
       new Request(

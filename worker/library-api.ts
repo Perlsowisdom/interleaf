@@ -136,10 +136,30 @@ const HF_DATASET_URL = "https://huggingface.co/datasets/dpshade22/open-bible-com
 const PACK_MARKER_RE = /^# === pack:([a-z0-9_-]+) ===$/;
 const VALID_PASSAGE_TARGETS = new Set<string>(LIBRARY_PASSAGE_TARGETS);
 
+export interface ShardReadOptions {
+  readonly cacheOrigin?: string;
+  readonly waitUntil?: (p: Promise<unknown>) => void;
+  readonly skipL1?: boolean;
+}
+
+export interface ShardReadResult {
+  readonly text: string | null;
+  readonly r2Read: boolean;
+  readonly cacheLayer: "l1" | "l2" | "r2" | "miss";
+}
+
 // Isolate-scoped metadata cache (5 min TTL) to avoid re-reading catalog.json on every request
 let cachedCatalog: { data: LibraryCatalog; expiresAt: number } | null = null;
 let cachedChapterIdx: { data: ChaptersIndex | null; expiresAt: number } | null = null;
-let corpusLoadPromise: Promise<number> | null = null;
+let corpusLoadPromise: Promise<{ count: number; r2Read: boolean }> | null = null;
+
+// L1 in-isolate bounded byte-budget LRU cache for decompressed chapter/pack/global shards
+const SHARD_L1_TTL_MS = 10 * 60_000;
+const SHARD_L1_MAX_BYTES = 12 * 1024 * 1024;
+const SHARD_L1_MAX_ENTRY_BYTES = 4 * 1024 * 1024;
+const shardLruCache = new Map<string, { text: string; bytes: number; expiresAt: number }>();
+let shardLruBytes = 0;
+const inflightShardReads = new Map<string, Promise<ShardReadResult>>();
 
 // In-isolate fixed-window fallback limiter used when Cloudflare native rateLimit bindings aren't attached
 const fallbackBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -148,25 +168,66 @@ export function resetLibraryApiCachesForTest(): void {
   cachedCatalog = null;
   cachedChapterIdx = null;
   corpusLoadPromise = null;
+  shardLruCache.clear();
+  shardLruBytes = 0;
+  inflightShardReads.clear();
   fallbackBuckets.clear();
   resetLibraryLangCachesForTest();
 }
 
-async function ensureCorpusLoaded(bucket: LibraryR2BucketLike): Promise<{ loaded: boolean; r2Reads: number }> {
+function getShardFromL1(gzKey: string): string | null {
+  const hit = shardLruCache.get(gzKey);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    shardLruCache.delete(gzKey);
+    shardLruBytes = Math.max(0, shardLruBytes - hit.bytes);
+    return null;
+  }
+  // Refresh LRU recency
+  shardLruCache.delete(gzKey);
+  shardLruCache.set(gzKey, hit);
+  return hit.text;
+}
+
+function putShardInL1(gzKey: string, text: string): void {
+  const bytes = text.length;
+  if (bytes > SHARD_L1_MAX_ENTRY_BYTES) return;
+  const existing = shardLruCache.get(gzKey);
+  if (existing) {
+    shardLruCache.delete(gzKey);
+    shardLruBytes = Math.max(0, shardLruBytes - existing.bytes);
+  }
+  while (shardLruBytes + bytes > SHARD_L1_MAX_BYTES && shardLruCache.size > 0) {
+    const oldest = shardLruCache.entries().next().value as [string, { bytes: number }] | undefined;
+    if (!oldest) break;
+    shardLruCache.delete(oldest[0]);
+    shardLruBytes = Math.max(0, shardLruBytes - oldest[1].bytes);
+  }
+  shardLruCache.set(gzKey, { text, bytes, expiresAt: Date.now() + SHARD_L1_TTL_MS });
+  shardLruBytes += bytes;
+}
+
+async function ensureCorpusLoaded(
+  bucket: LibraryR2BucketLike,
+  opts: ShardReadOptions = {},
+): Promise<{ loaded: boolean; r2Reads: number }> {
   if (isCorpusLoadedWasm()) return { loaded: true, r2Reads: 0 };
   if (corpusLoadPromise) {
-    const count = await corpusLoadPromise;
-    return { loaded: count > 0, r2Reads: 0 };
+    const res = await corpusLoadPromise;
+    return { loaded: res.count > 0, r2Reads: 0 };
   }
   corpusLoadPromise = (async () => {
-    const tsv = await readGzipR2Text(bucket, "global/corpus-bsb-strongs.tsv.gz");
-    if (!tsv) return 0;
-    return loadCorpusWasm(tsv);
+    const res = await readCachedGzipR2Text(bucket, "global/corpus-bsb-strongs.tsv.gz", {
+      ...opts,
+      skipL1: true,
+    });
+    if (!res.text) return { count: 0, r2Read: false };
+    return { count: loadCorpusWasm(res.text), r2Read: res.r2Read };
   })();
   try {
-    const count = await corpusLoadPromise;
-    if (count === 0) corpusLoadPromise = null;
-    return { loaded: count > 0, r2Reads: 1 };
+    const res = await corpusLoadPromise;
+    if (res.count === 0) corpusLoadPromise = null;
+    return { loaded: res.count > 0, r2Reads: res.r2Read ? 1 : 0 };
   } catch (err) {
     corpusLoadPromise = null;
     throw err;
@@ -249,7 +310,7 @@ async function checkRateLimit(
   return { ok: true, limit, retryAfter: 60 };
 }
 
-async function readGzipR2Text(bucket: LibraryR2BucketLike, gzKey: string): Promise<string | null> {
+async function readGzipR2TextRaw(bucket: LibraryR2BucketLike, gzKey: string): Promise<string | null> {
   const obj = await bucket.get(gzKey);
   if (!obj || !obj.body) return null;
   if (typeof DecompressionStream !== "undefined") {
@@ -264,21 +325,103 @@ async function readGzipR2Text(bucket: LibraryR2BucketLike, gzKey: string): Promi
   return await new Response(obj.body).text();
 }
 
-async function loadCatalog(bucket: LibraryR2BucketLike): Promise<LibraryCatalog | null> {
+/**
+ * Two-tier cached R2 gzip reader:
+ *   - L1: Bounded 12 MB in-isolate LRU (0 ms hit, zero gunzip, zero R2 read)
+ *   - L2: Cloudflare PoP Edge Cache (`caches.default`) keyed on the zone origin (~2–5 ms hit, zero gunzip, zero R2 read)
+ *   - Miss: R2 `.get()` + gunzip, promoted into both L1 and L2 (deduplicated across concurrent in-flight callers)
+ */
+export async function readCachedGzipR2Text(
+  bucket: LibraryR2BucketLike,
+  gzKey: string,
+  opts: ShardReadOptions = {},
+): Promise<ShardReadResult> {
+  if (!opts.skipL1) {
+    const l1 = getShardFromL1(gzKey);
+    if (l1 !== null) {
+      return { text: l1, r2Read: false, cacheLayer: "l1" };
+    }
+  }
+
+  const inflight = inflightShardReads.get(gzKey);
+  if (inflight) {
+    const res = await inflight;
+    return { text: res.text, r2Read: false, cacheLayer: res.text !== null ? "l1" : "miss" };
+  }
+
+  const task = (async (): Promise<ShardReadResult> => {
+    const cache = opts.cacheOrigin ? getEdgeCache() : null;
+    const cacheKey =
+      cache && opts.cacheOrigin
+        ? new Request(`${opts.cacheOrigin}/__r2_shard_cache/v1/${encodeURIComponent(gzKey)}`, { method: "GET" })
+        : null;
+
+    if (cache && cacheKey) {
+      try {
+        const hit = await cache.match(cacheKey);
+        if (hit && hit.ok) {
+          const text = await hit.text();
+          if (!opts.skipL1) putShardInL1(gzKey, text);
+          return { text, r2Read: false, cacheLayer: "l2" };
+        }
+      } catch {
+        // Fall through to R2 on Cache API errors
+      }
+    }
+
+    const text = await readGzipR2TextRaw(bucket, gzKey);
+    if (text === null) {
+      return { text: null, r2Read: false, cacheLayer: "miss" };
+    }
+    if (!opts.skipL1) putShardInL1(gzKey, text);
+
+    if (cache && cacheKey) {
+      const resp = new Response(text, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "public, max-age=3600",
+        },
+      });
+      const putP = cache.put(cacheKey, resp).catch(() => {});
+      if (opts.waitUntil) opts.waitUntil(putP);
+    }
+    return { text, r2Read: true, cacheLayer: "r2" };
+  })();
+
+  inflightShardReads.set(gzKey, task);
+  try {
+    return await task;
+  } finally {
+    inflightShardReads.delete(gzKey);
+  }
+}
+
+function summarizeShardCacheLayer(results: readonly ShardReadResult[]): "l1" | "l2" | "r2" | "mixed" | "none" {
+  const layers = new Set<string>();
+  for (const r of results) {
+    if (r.cacheLayer !== "miss") layers.add(r.cacheLayer);
+  }
+  if (layers.size === 0) return "none";
+  if (layers.size === 1) return layers.values().next().value as "l1" | "l2" | "r2";
+  return "mixed";
+}
+
+async function loadCatalog(bucket: LibraryR2BucketLike, opts: ShardReadOptions = {}): Promise<LibraryCatalog | null> {
   const now = Date.now();
   if (cachedCatalog && cachedCatalog.expiresAt > now) return cachedCatalog.data;
-  const text = await readGzipR2Text(bucket, "catalog.json.gz");
-  if (!text) return null;
-  const data = JSON.parse(text) as LibraryCatalog;
+  const res = await readCachedGzipR2Text(bucket, "catalog.json.gz", { ...opts, skipL1: true });
+  if (!res.text) return null;
+  const data = JSON.parse(res.text) as LibraryCatalog;
   cachedCatalog = { data, expiresAt: now + 5 * 60_000 };
   return data;
 }
 
-async function loadChaptersIndex(bucket: LibraryR2BucketLike): Promise<ChaptersIndex | null> {
+async function loadChaptersIndex(bucket: LibraryR2BucketLike, opts: ShardReadOptions = {}): Promise<ChaptersIndex | null> {
   const now = Date.now();
   if (cachedChapterIdx && cachedChapterIdx.expiresAt > now) return cachedChapterIdx.data;
-  const text = await readGzipR2Text(bucket, "chapters/index.json.gz");
-  const data = text ? (JSON.parse(text) as ChaptersIndex) : null;
+  const res = await readCachedGzipR2Text(bucket, "chapters/index.json.gz", { ...opts, skipL1: true });
+  const data = res.text ? (JSON.parse(res.text) as ChaptersIndex) : null;
   cachedChapterIdx = { data, expiresAt: now + 5 * 60_000 };
   return data;
 }
@@ -725,6 +868,8 @@ export interface LibraryQueryParams {
   readonly inlineLeaf?: string | null;
   readonly limit?: number;
   readonly includeSourceFiles?: boolean;
+  readonly cacheOrigin?: string;
+  readonly waitUntil?: (p: Promise<unknown>) => void;
 }
 
 export interface LibraryQueryExecution {
@@ -745,6 +890,9 @@ export interface LibraryQueryExecution {
     readonly r2Reads: number;
     readonly rawBytesEvaluated: number;
     readonly elapsedMs: number;
+    readonly ioMs?: number;
+    readonly wasmMs?: number;
+    readonly shardCache?: "l1" | "l2" | "r2" | "mixed" | "none";
     readonly corpusLoaded?: boolean;
     readonly limits: typeof LIBRARY_API_LIMITS;
   };
@@ -817,7 +965,9 @@ export async function executePublicLibraryQuery(
   // Mode 1: Inline-only QL evaluation (`packs: []` with `leaf` provided, 0 R2 reads!)
   if (params.explicitEmptyPacks && inlineLeaf.trim().length > 0) {
     const files = [{ name: "inline.leaf", source: inlineLeaf }];
+    const tWasm0 = Date.now();
     const result = evaluateQueryFilesWasm(files, effectiveQuery);
+    const wasmMs = Date.now() - tWasm0;
     if (!result.ok) {
       return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
     }
@@ -835,6 +985,9 @@ export async function executePublicLibraryQuery(
         r2Reads: 0,
         rawBytesEvaluated: inlineBytes,
         elapsedMs: Date.now() - t0,
+        ioMs: 0,
+        wasmMs,
+        shardCache: "none",
         limits: LIBRARY_API_LIMITS,
       },
     };
@@ -844,31 +997,29 @@ export async function executePublicLibraryQuery(
     return { status: 503, error: "Open .leaf library storage is not configured on this server." };
   }
 
-  // Lazily load the 31,086-verse BSB+KJV+Strong's corpus into WASM once per isolate whenever
-  // the query targets `verses` / `chapters` or filters on `strongs`, `word`, `entity`, or `text[TR]`.
-  let corpusReads = 0;
-  let corpusLoaded = isCorpusLoadedWasm();
+  const shardOpts: ShardReadOptions = {
+    cacheOrigin: params.cacheOrigin,
+    waitUntil: params.waitUntil,
+  };
   const needsCorpus = queryNeedsScriptureCorpus(parts.target, effectiveQuery);
-  if (needsCorpus) {
-    const cRes = await ensureCorpusLoaded(env.LIBRARY_BUCKET);
-    corpusLoaded = cRes.loaded;
-    corpusReads = cRes.r2Reads;
-  }
+  const categoryFilter = params.category?.trim().toLowerCase() || null;
+  const hasExplicitPackOrCat = Boolean((requestedPacks && requestedPacks.length > 0) || categoryFilter);
 
   // Mode 1a: Full-Bible BSB + Strong's Scripture corpus QL (`verses where ...` / `chapters where ...`)
-  if (
-    (parts.target === "verses" || parts.target === "chapters") &&
-    !(requestedPacks && requestedPacks.length > 0) &&
-    !params.category?.trim()
-  ) {
-    if (!corpusLoaded) {
+  if ((parts.target === "verses" || parts.target === "chapters") && !hasExplicitPackOrCat) {
+    const tIo0 = Date.now();
+    const cRes = await ensureCorpusLoaded(env.LIBRARY_BUCKET, shardOpts);
+    const ioMs = Date.now() - tIo0;
+    if (!cRes.loaded) {
       return { status: 503, error: "BSB + Strong's Scripture corpus index is currently unavailable." };
     }
     const files =
       inlineLeaf.trim().length > 0
         ? [{ name: "inline.leaf", source: inlineLeaf }]
         : [{ name: "corpus.leaf", source: "v11n eng\n" }];
+    const tWasm0 = Date.now();
     const result = evaluateQueryFilesWasm(files, effectiveQuery);
+    const wasmMs = Date.now() - tWasm0;
     if (!result.ok) {
       return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
     }
@@ -882,25 +1033,84 @@ export async function executePublicLibraryQuery(
         mode: "corpus",
         chapters: [],
         packsScanned: inlineLeaf.trim().length > 0 ? 1 : 0,
-        r2Reads: corpusReads,
+        r2Reads: cRes.r2Reads,
         rawBytesEvaluated: inlineBytes,
         elapsedMs: Date.now() - t0,
+        ioMs,
+        wasmMs,
+        shardCache: cRes.r2Reads > 0 ? "r2" : "l1",
         corpusLoaded: true,
         limits: LIBRARY_API_LIMITS,
       },
     };
   }
 
-  const [catalog, chapterIdx] = await Promise.all([
-    loadCatalog(env.LIBRARY_BUCKET),
-    loadChaptersIndex(env.LIBRARY_BUCKET),
-  ]);
+  // Extract chapter/book scope hints BEFORE touching R2 so corpus, catalog, chapters/index,
+  // and chapter/global shards all fetch in ONE parallel round-trip instead of 3 sequential waterfalls.
+  const hints = extractScopeHints(parts.whereExpr);
+  const canPrefetchChains = parts.target === "chains";
+  const nowMs = Date.now();
+  const warmIdx = cachedChapterIdx && cachedChapterIdx.expiresAt > nowMs ? cachedChapterIdx.data : null;
+  const chapterCandidates =
+    !canPrefetchChains &&
+    !hints.hasWideScope &&
+    hints.chapters.length > 0 &&
+    hints.chapters.length <= LIBRARY_API_LIMITS.maxChaptersPerQuery
+      ? hints.chapters
+      : [];
+
+  let prefetchChapters: string[] = [];
+  if (chapterCandidates.length > 0) {
+    if (warmIdx) {
+      const existing = chapterCandidates.filter((ch) => Boolean(warmIdx.chapters[ch]));
+      const est = existing.reduce((s, ch) => s + (warmIdx.chapters[ch]?.rawBytes ?? 0), inlineBytes);
+      if (est <= LIBRARY_API_LIMITS.maxRawBytesEvaluated) {
+        prefetchChapters = existing;
+      }
+    } else if (!hasExplicitPackOrCat && chapterCandidates.length <= 4) {
+      // 1–4 chapters are always safely under the 8 MB budget; prefetch alongside index + corpus.
+      prefetchChapters = chapterCandidates;
+    }
+  }
+
+  const canPrefetchXrefs =
+    !canPrefetchChains &&
+    chapterCandidates.length === 0 &&
+    parts.target === "xrefs" &&
+    !hasExplicitPackOrCat;
+
+  const tIo0 = Date.now();
+  const [corpusRes, catalog, chapterIdx, prefetchedChains, prefetchedXrefs, prefetchedChapterResults] =
+    await Promise.all([
+      needsCorpus
+        ? ensureCorpusLoaded(env.LIBRARY_BUCKET, shardOpts)
+        : Promise.resolve({ loaded: isCorpusLoadedWasm(), r2Reads: 0 }),
+      loadCatalog(env.LIBRARY_BUCKET, shardOpts),
+      loadChaptersIndex(env.LIBRARY_BUCKET, shardOpts),
+      canPrefetchChains
+        ? readCachedGzipR2Text(env.LIBRARY_BUCKET, "global/chains.leaf.gz", shardOpts)
+        : Promise.resolve(null),
+      canPrefetchXrefs
+        ? readCachedGzipR2Text(env.LIBRARY_BUCKET, "global/xrefs-typed.leaf.gz", shardOpts)
+        : Promise.resolve(null),
+      prefetchChapters.length > 0
+        ? Promise.all(
+            prefetchChapters.map((ch) =>
+              readCachedGzipR2Text(env.LIBRARY_BUCKET!, `chapters/${ch}.leaf.gz`, shardOpts),
+            ),
+          )
+        : Promise.resolve([] as ShardReadResult[]),
+    ]);
+  let ioMs = Date.now() - tIo0;
+
+  const corpusLoaded = corpusRes.loaded;
+  const corpusReads = corpusRes.r2Reads;
+
   if (!catalog) {
     return { status: 503, error: "Library catalog is currently unavailable." };
   }
 
   // Resolve requested pack filter (`packs` and/or `category`)
-  const categoryFilter = params.category?.trim().toLowerCase() || null;
   let allowedPackSet: Set<string> | null = null;
   let selectedPacks: CatalogPack[] = [];
   if (requestedPacks && requestedPacks.length > 0) {
@@ -928,14 +1138,15 @@ export async function executePublicLibraryQuery(
     allowedPackSet = new Set(selectedPacks.map((p) => p.id));
   }
 
-  const hints = extractScopeHints(parts.whereExpr);
   const needsPerPackSplit =
     allowedPackSet !== null ||
     queryUsesFileField(effectiveQuery, parts.groupBy, parts.orderBy?.field ?? null);
 
-  // Mode 1b: Whole-Bible compact global `chains` index (all 8,526 chains across all 49 packs in 1 R2 read, ~256 KB gz)
+  // Mode 1b: Whole-Bible compact global `chains` index (all chains across all packs in 1 cached shard, ~256 KB gz)
   if (parts.target === "chains") {
-    const globalText = await readGzipR2Text(env.LIBRARY_BUCKET, "global/chains.leaf.gz");
+    const chainShard =
+      prefetchedChains ?? (await readCachedGzipR2Text(env.LIBRARY_BUCKET, "global/chains.leaf.gz", shardOpts));
+    const globalText = chainShard.text;
     if (globalText) {
       const files: { name: string; source: string }[] = [];
       let packsScanned = 0;
@@ -951,10 +1162,12 @@ export async function executePublicLibraryQuery(
         packsScanned++;
         files.push({ name: "inline.leaf", source: inlineLeaf });
       }
+      const tWasm0 = Date.now();
       const result =
         files.length > 0
           ? evaluateQueryFilesWasm(files, effectiveQuery)
           : evaluateQueryFilesWasm([{ name: "empty.leaf", source: "v11n eng\n" }], effectiveQuery);
+      const wasmMs = Date.now() - tWasm0;
       if (!result.ok) {
         return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
       }
@@ -969,16 +1182,19 @@ export async function executePublicLibraryQuery(
           mode: "global-chains",
           chapters: [],
           packsScanned,
-          r2Reads: 1,
+          r2Reads: (chainShard.r2Read ? 1 : 0) + corpusReads,
           rawBytesEvaluated: globalText.length + inlineBytes,
           elapsedMs: Date.now() - t0,
+          ioMs,
+          wasmMs,
+          shardCache: summarizeShardCacheLayer([chainShard]),
           limits: LIBRARY_API_LIMITS,
         },
       };
     }
   }
 
-  // Mode 2: Chapter-sharded evaluation (1 R2 read per chapter, covers ALL 49 packs!)
+  // Mode 2: Chapter-sharded evaluation (1 cached shard per chapter, covers ALL packs!)
   if (
     chapterIdx &&
     !hints.hasWideScope &&
@@ -1000,16 +1216,34 @@ export async function executePublicLibraryQuery(
       };
     }
 
-    const shardTexts = await Promise.all(
-      existingChapters.map((ch) => readGzipR2Text(env.LIBRARY_BUCKET!, `chapters/${ch}.leaf.gz`)),
+    const prefetchedMap = new Map<string, ShardReadResult>();
+    for (let i = 0; i < prefetchChapters.length; i++) {
+      const res = prefetchedChapterResults[i];
+      if (res) prefetchedMap.set(prefetchChapters[i]!, res);
+    }
+
+    const tIoExtra0 = Date.now();
+    const shardResults = await Promise.all(
+      existingChapters.map((ch) => {
+        const hit = prefetchedMap.get(ch);
+        if (hit) return Promise.resolve(hit);
+        return readCachedGzipR2Text(env.LIBRARY_BUCKET!, `chapters/${ch}.leaf.gz`, shardOpts);
+      }),
     );
+    if (existingChapters.some((ch) => !prefetchedMap.has(ch))) {
+      ioMs += Date.now() - tIoExtra0;
+    }
 
     const files: { name: string; source: string }[] = [];
     let rawBytesEvaluated = inlineBytes;
     const packIdsSeen = new Set<string>();
+    let chapterR2Reads = 0;
 
     for (let i = 0; i < existingChapters.length; i++) {
-      const text = shardTexts[i];
+      const shard = shardResults[i];
+      if (!shard) continue;
+      if (shard.r2Read) chapterR2Reads++;
+      const text = shard.text;
       if (!text) continue;
       rawBytesEvaluated += text.length;
       if (needsPerPackSplit) {
@@ -1028,10 +1262,12 @@ export async function executePublicLibraryQuery(
       files.push({ name: "inline.leaf", source: inlineLeaf });
     }
 
+    const tWasm0 = Date.now();
     const result =
       files.length > 0
         ? evaluateQueryFilesWasm(files, effectiveQuery)
         : evaluateQueryFilesWasm([{ name: "empty.leaf", source: "v11n eng\n" }], effectiveQuery);
+    const wasmMs = Date.now() - tWasm0;
     if (!result.ok) {
       return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
     }
@@ -1046,18 +1282,25 @@ export async function executePublicLibraryQuery(
         mode: "chapters",
         chapters: existingChapters,
         packsScanned: packIdsSeen.size,
-        r2Reads: existingChapters.length + corpusReads,
+        r2Reads: chapterR2Reads + corpusReads,
         rawBytesEvaluated,
         elapsedMs: Date.now() - t0,
+        ioMs,
+        wasmMs,
+        shardCache: summarizeShardCacheLayer(shardResults),
         ...(corpusLoaded ? { corpusLoaded: true } : {}),
         limits: LIBRARY_API_LIMITS,
       },
     };
   }
 
-  // Mode 2b: Whole-Bible compact global index for typed `xrefs` (all non-TSK xrefs across all 49 packs in 1 R2 read, ~38 KB gz)
+  // Mode 2b: Whole-Bible compact global index for typed `xrefs` (all non-TSK xrefs in 1 cached shard, ~38 KB gz)
   if (parts.target === "xrefs" && selectedPacks.length === 0) {
-    const globalText = await readGzipR2Text(env.LIBRARY_BUCKET, "global/xrefs-typed.leaf.gz");
+    const tIoExtra0 = Date.now();
+    const xrefShard =
+      prefetchedXrefs ?? (await readCachedGzipR2Text(env.LIBRARY_BUCKET, "global/xrefs-typed.leaf.gz", shardOpts));
+    if (!prefetchedXrefs) ioMs += Date.now() - tIoExtra0;
+    const globalText = xrefShard.text;
     if (globalText) {
       const files: { name: string; source: string }[] = [];
       let packsScanned = 0;
@@ -1073,10 +1316,12 @@ export async function executePublicLibraryQuery(
         packsScanned++;
         files.push({ name: "inline.leaf", source: inlineLeaf });
       }
+      const tWasm0 = Date.now();
       const result =
         files.length > 0
           ? evaluateQueryFilesWasm(files, effectiveQuery)
           : evaluateQueryFilesWasm([{ name: "empty.leaf", source: "v11n eng\n" }], effectiveQuery);
+      const wasmMs = Date.now() - tWasm0;
       if (!result.ok) {
         return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
       }
@@ -1091,9 +1336,12 @@ export async function executePublicLibraryQuery(
           mode: "global-xrefs",
           chapters: [],
           packsScanned,
-          r2Reads: 1,
+          r2Reads: (xrefShard.r2Read ? 1 : 0) + corpusReads,
           rawBytesEvaluated: globalText.length + inlineBytes,
           elapsedMs: Date.now() - t0,
+          ioMs,
+          wasmMs,
+          shardCache: summarizeShardCacheLayer([xrefShard]),
           limits: LIBRARY_API_LIMITS,
         },
       };
@@ -1148,11 +1396,19 @@ export async function executePublicLibraryQuery(
       };
     }
 
-    const loaded = await Promise.all(targetFiles.map((f) => readGzipR2Text(env.LIBRARY_BUCKET!, f.r2Key)));
+    const tIoExtra0 = Date.now();
+    const loaded = await Promise.all(
+      targetFiles.map((f) => readCachedGzipR2Text(env.LIBRARY_BUCKET!, f.r2Key, shardOpts)),
+    );
+    ioMs += Date.now() - tIoExtra0;
     const files: { name: string; source: string }[] = [];
     let rawBytesEvaluated = inlineBytes;
+    let packR2Reads = 0;
     for (let i = 0; i < targetFiles.length; i++) {
-      const txt = loaded[i];
+      const shard = loaded[i];
+      if (!shard) continue;
+      if (shard.r2Read) packR2Reads++;
+      const txt = shard.text;
       if (!txt) continue;
       rawBytesEvaluated += txt.length;
       files.push({ name: targetFiles[i].packId, source: txt });
@@ -1161,10 +1417,12 @@ export async function executePublicLibraryQuery(
       files.push({ name: "inline.leaf", source: inlineLeaf });
     }
 
+    const tWasm0 = Date.now();
     const result =
       files.length > 0
         ? evaluateQueryFilesWasm(files, effectiveQuery)
         : evaluateQueryFilesWasm([{ name: "empty.leaf", source: "v11n eng\n" }], effectiveQuery);
+    const wasmMs = Date.now() - tWasm0;
     if (!result.ok) {
       return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
     }
@@ -1179,9 +1437,12 @@ export async function executePublicLibraryQuery(
         mode: "packs",
         chapters: [],
         packsScanned: files.length,
-        r2Reads: targetFiles.length,
+        r2Reads: packR2Reads + corpusReads,
         rawBytesEvaluated,
         elapsedMs: Date.now() - t0,
+        ioMs,
+        wasmMs,
+        shardCache: summarizeShardCacheLayer(loaded),
         limits: LIBRARY_API_LIMITS,
       },
     };
@@ -1199,14 +1460,20 @@ export async function executePublicLibraryQuery(
 
 export async function executePublicLibraryCatalog(
   env: LibraryApiEnv,
-  params: { readonly origin: string; readonly category?: string | null; readonly q?: string | null },
+  params: {
+    readonly origin: string;
+    readonly category?: string | null;
+    readonly q?: string | null;
+    readonly waitUntil?: (p: Promise<unknown>) => void;
+  },
 ): Promise<{ readonly status: number; readonly body: Record<string, unknown> }> {
   if (!env.LIBRARY_BUCKET) {
     return { status: 503, body: { ok: false, error: "Open .leaf library is not configured on this server." } };
   }
+  const shardOpts: ShardReadOptions = { cacheOrigin: params.origin, waitUntil: params.waitUntil };
   const [catalog, chapterIdx] = await Promise.all([
-    loadCatalog(env.LIBRARY_BUCKET),
-    loadChaptersIndex(env.LIBRARY_BUCKET),
+    loadCatalog(env.LIBRARY_BUCKET, shardOpts),
+    loadChaptersIndex(env.LIBRARY_BUCKET, shardOpts),
   ]);
   if (!catalog) {
     return { status: 503, body: { ok: false, error: "Library catalog unavailable." } };
@@ -1297,7 +1564,12 @@ function buildExecutionResponse(
     );
   }
 
-  const timing = `ql;dur=${exec.meta?.elapsedMs ?? 0}`;
+  const timingParts = [
+    ...(exec.meta?.ioMs !== undefined ? [`io;dur=${exec.meta.ioMs}`] : []),
+    ...(exec.meta?.wasmMs !== undefined ? [`wasm;dur=${exec.meta.wasmMs}`] : []),
+    `ql;dur=${exec.meta?.elapsedMs ?? 0}`,
+  ];
+  const timing = timingParts.join(", ");
   if (format === "leaf") {
     const leafBody = formatQueryItemsAsLeaf(exec.query ?? "", exec.result, exec.sourceFiles);
     return new Response(leafBody, {
@@ -1449,7 +1721,12 @@ export async function handlePublicLibraryApiRoute(
       );
     }
 
-    const catOut = await executePublicLibraryCatalog(env, { origin: url.origin, category, q });
+    const catOut = await executePublicLibraryCatalog(env, {
+      origin: url.origin,
+      category,
+      q,
+      waitUntil: ctx?.waitUntil,
+    });
     const resp = jsonResponse(
       catOut.body,
       catOut.status,
@@ -1568,7 +1845,14 @@ export async function handlePublicLibraryApiRoute(
       );
     }
 
-    const out = await executeLexiconLookup(env.LIBRARY_BUCKET, { code, q, lang, limit });
+    const out = await executeLexiconLookup(env.LIBRARY_BUCKET, {
+      code,
+      q,
+      lang,
+      limit,
+      cacheOrigin: url.origin,
+      waitUntil: ctx?.waitUntil,
+    });
     const resp = jsonResponse(out.body, out.status, {
       "Cache-Control":
         out.status === 200
@@ -1710,7 +1994,10 @@ export async function handlePublicLibraryApiRoute(
       );
     }
 
-    const out = await executeInterlinearPassage(env.LIBRARY_BUCKET, rawRef);
+    const out = await executeInterlinearPassage(env.LIBRARY_BUCKET, rawRef, {
+      cacheOrigin: url.origin,
+      waitUntil: ctx?.waitUntil,
+    });
     const resp = jsonResponse(out.body, out.status, {
       "Cache-Control":
         out.status === 200
@@ -1895,6 +2182,8 @@ export async function handlePublicLibraryApiRoute(
       category,
       limit,
       includeSourceFiles: format === "leaf",
+      cacheOrigin: url.origin,
+      waitUntil: ctx?.waitUntil,
     });
     const resp = buildExecutionResponse(
       exec,
@@ -2016,6 +2305,8 @@ export async function handlePublicLibraryApiRoute(
         category,
         limit,
         includeSourceFiles: format === "leaf",
+        cacheOrigin: url.origin,
+        waitUntil: ctx?.waitUntil,
       });
       const resp = buildExecutionResponse(
         exec,
@@ -2189,6 +2480,8 @@ export async function handlePublicLibraryApiRoute(
         inlineLeaf,
         limit,
         includeSourceFiles: format === "leaf",
+        cacheOrigin: url.origin,
+        waitUntil: ctx?.waitUntil,
       });
       const resp = buildExecutionResponse(exec, format, "no-store", { "X-RateLimit-Limit": String(rl.limit) });
       emitLibraryTelemetry({
