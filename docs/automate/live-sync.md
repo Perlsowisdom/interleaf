@@ -27,30 +27,31 @@ Live sync transmits the exact same canonical `.leaf` file you already import and
 
 ## Authentication Paths (Preview Protocol)
 
-Both flows issue the same `Authorization: Bearer sv2.*` token (`CORS: *`), with user-controlled scope selection and instant revocation (`GET`/`POST`/`PATCH`/`DELETE /api/me/grants`):
+Both flows issue the same `Authorization: Bearer sv2.*` token (`CORS: *`) against **`https://account.route.bible`** (or **`https://interleaf.bible`**, or your self-hosted origin), with user-controlled scope selection and instant revocation (`GET`/`POST`/`PATCH`/`DELETE /api/me/grants`):
 
 | Auth Method | How It Works |
 | --- | --- |
-| **OAuth 2.1 + PKCE** | 1-click sign-in for consumer Bible apps (iOS, Android, Web) via `/.well-known/oauth-authorization-server` using an HTTPS `client_id` (`https://your-app.com`), `127.0.0.1` loopback, or stateless `POST /oauth/register`. |
+| **OAuth 2.1 + PKCE (`S256`)** | 1-click sign-in via `/.well-known/oauth-authorization-server` (`/oauth/authorize`, `/oauth/token`, `/oauth/revoke`). Third-party HTTPS apps use a URL `client_id` whose **exact origin matches `redirect_uri`** (Universal/App Links for mobile; custom schemes like `myapp://` are rejected). Local/CLI apps may use `http://127.0.0.1` / `localhost` loopback or stateless `POST /oauth/register`. `state` is required; `refresh_token` rotates on each use and requires `client_id`. |
 | **Scoped User API Keys (`sv2.*`)** | Zero-OAuth path for personal tools, plugins, and prototypes. Users mint a named key in Interleaf (**Sync → Connect → Apps & Keys**), [`route.bible/account`](https://route.bible/account) (**Connected apps**), or `interleaf token create <app> --scope write\|propose\|read` (see ~190-line [`examples/flat-list.html`](https://github.com/dpshde/interleaf/blob/main/examples/flat-list.html)). |
 
 ## Single-Resource Sync Surface (`/v1/leaf`)
 
-Full machine-readable contract: [`/openapi.json`](/openapi.json).
+Full machine-readable contract (including per-op `StructuredLeafOp` schemas, `/auth/me`, and OAuth endpoints): [`/openapi.json`](/openapi.json).
 
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /auth/me` | Returns `{ user: { id, email, name }, scopes: [...] }` so clients can detect `leaf:read` vs `leaf:propose` vs `leaf:write` up front |
 | `GET` / `HEAD /v1/leaf` | Negotiates `Accept`: `text/plain` (canonical `.leaf`), `application/json` (AST: `{ rev, header, artifacts, chains, rules, diagnostics }`), or `text/markdown`; quoted `ETag: "<rev>"` (`Access-Control-Expose-Headers: ETag`), `If-None-Match` → `304`, or `?q=<query>` for filtered JSON |
-| `PATCH /v1/leaf` | **`leaf:write` (`application/json`):** `{ ops: [...] }` (`mark.set`, `mark.remove`, `note.set`, `note.remove`, `read.set`, `read.clearPlan`, `xref.add`, `xref.remove`, `library.rename`; optional `If-Match` → `412`). **`leaf:propose` / `leaf:write` (`text/plain`):** additive union merge (`Idempotency-Key` supported on both) |
-| `PUT /v1/leaf` | Full `.leaf` commit (`leaf:write`) requiring `If-Match: "<rev>"` (`428` if omitted); server 3-way merges or returns `412` with current `.leaf` + `ETag` (and `409` shrink guard on large drops unless `X-Leaf-Allow-Shrink: true`) |
-| `GET /v1/leaf` *(WS)* | Optional real-time change pokes: subprotocol `interleaf-poke-v1` (+ `token.<sv2>` in browsers) streams `{"rev": N}`; refetch via `GET /v1/leaf` with `If-None-Match` when `N` advances, and stop reconnecting on close code `4001` |
+| `PATCH /v1/leaf` | **`leaf:write` (`application/json`):** `{ ops: [...] }` (`mark.set`, `mark.remove`, `note.set`, `note.remove`, `read.set`, `read.clearPlan`, `xref.add`, `xref.remove`, `library.rename`; optional `If-Match` → `412` JSON `STALE_ETAG` or `text/plain` if requested). **`leaf:propose` / `leaf:write` (`text/plain`):** additive union merge (`Idempotency-Key` supported on both) |
+| `PUT /v1/leaf` | Full `.leaf` commit (`leaf:write`) requiring `If-Match: "<rev>"` (`428` if omitted); fast-forwards or server 3-way merges (`200` returns updated `source` whenever `merged: true`), returns **`412` with `Content-Type: text/plain` raw `.leaf` body + `ETag`** if base rev fell out of the merge window, and **`409` `SHRINK_GUARD`** on drops `>= 20` entries & `>= 25%` unless `X-Leaf-Allow-Shrink: true` |
+| `GET /v1/leaf` *(WS)* | Optional real-time change pokes: subprotocol `interleaf-poke-v1` (browsers add `token.<sv2>` subprotocol; native/CLI clients can pass `Authorization: Bearer <sv2>`). Sends initial `{"rev": N}` on connect, pushes `{"rev": N}` on `.leaf` changes, supports `"ping"` → `{"type":"pong","rev":N}` keepalives, and closes with `4001` when revoked/expired (stop reconnecting) |
 
 ## Two Client Sync Modes
 
 - **Thin HTTP client (zero WASM required):** Read structured JSON via `GET /v1/leaf` (`Accept: application/json`), propose via `text/plain` (`leaf:propose`) or write granular JSON `ops` (`leaf:write` + `Idempotency-Key` + `If-Match`), and listen for `{"rev": N}` pokes on `interleaf-poke-v1`:
 
 ```js
+const SYNC_ORIGIN = "https://account.route.bible"; // or "https://interleaf.bible" or your self-hosted origin
 const API = `${SYNC_ORIGIN}/v1/leaf`;
 let etag = null;
 
@@ -81,14 +82,18 @@ const writeRes = await fetch(API, {
   },
   body: JSON.stringify({ ops: [{ op: "note.set", ref: "ROM.8.1", text: "Forensic acquittal." }] }),
 });
+if (writeRes.ok) etag = writeRes.headers.get("ETag");
 if (writeRes.status === 412) { /* stale ETag — refetch via GET /v1/leaf before retrying */ }
 
 // 3. Live updates: refetch on rev pokes; stop on 4001 (revoked/expired)
 const ws = new WebSocket(`${SYNC_ORIGIN.replace(/^http/, "ws")}/v1/leaf`, ["interleaf-poke-v1", `token.${token}`]);
-ws.onmessage = (e) => { const { rev } = JSON.parse(e.data); if (`"${rev}"` !== etag) { /* GET /v1/leaf */ } };
+ws.onmessage = (e) => {
+  const msg = JSON.parse(e.data);
+  if (typeof msg.rev === "number" && `"${msg.rev}"` !== etag) { /* GET /v1/leaf */ }
+};
 ```
 
-- **Offline-first client (recommended for native Bible apps):** Keep `(baseSource, baseEtag, localSource)` locally, commit edits via `PUT /v1/leaf` (`If-Match: baseEtag`), and on `412` run `mergeForSync(localSource, remote.source, baseSource).merged` before retrying once.
+- **Offline-first client (recommended for native Bible apps):** Keep `(baseSource, baseEtag, localSource)` locally and commit via `PUT /v1/leaf` (`Content-Type: text/plain`, `If-Match: baseEtag`). On `200` with `merged: true`, adopt the returned `source` and `ETag`. On `412`, the response body is **`text/plain`** (current remote `.leaf` source) with the new `ETag` header—merge locally via `mergeForSync(localSource, await res.text(), baseSource).merged` and retry `PUT` once with the new `ETag`. On `409` (`code: "SHRINK_GUARD"`), confirm with the user before retrying with `X-Leaf-Allow-Shrink: true`.
 
 ## Prototyping Today
 

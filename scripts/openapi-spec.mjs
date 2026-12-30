@@ -51,7 +51,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           operationId: "getLeaf",
           summary: "Read, export, or query the user's .leaf study file",
           description:
-            "Negotiates representation via `Accept` (`text/plain`, `application/json`, `text/markdown`) or executes a Part II `.leaf` query when `?q=` is provided. Returns `ETag: \"<leaf_rev>\"` and `304 Not Modified` when `If-None-Match` matches. Also accepts WebSocket upgrades with subprotocol `interleaf-poke-v1` (plus `token.<sv2>` for Bearer auth) to stream read-only `{\"rev\": N}` pokes.",
+            "Negotiates representation via `Accept` (`text/plain`, `application/json`, `text/markdown`) or executes a Part II `.leaf` query when `?q=` is provided. Returns `ETag: \"<leaf_rev>\"` and `304 Not Modified` when `If-None-Match` matches. Also accepts WebSocket upgrades with subprotocol `interleaf-poke-v1` (browsers pass `token.<sv2>` as a second subprotocol; native/CLI clients can pass `Authorization: Bearer <sv2>`). Sends an initial `{\"rev\": N}` on connect, pushes `{\"rev\": N}` whenever `.leaf` changes, responds to `\"ping\"` or `{\"type\":\"ping\"}` with `{\"type\":\"pong\",\"rev\":N}`, and closes with code `4001` when the token is revoked or expired.",
           security: [{ bearerAuth: [] }, { oauth2: ["leaf:read"] }],
           parameters: [
             {
@@ -225,7 +225,14 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
             "400": { description: "Empty fragment or malformed JSON body.", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
             "401": { description: "Unauthorized." },
             "403": { description: "Insufficient scope or `leaf:propose` blame violation (e.g., forging `human:*`, stamping `verified`, or calling JSON `ops` with `leaf:propose` only).", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
-            "412": { description: "Precondition Failed (`If-Match` did not match current `leaf_rev` on a JSON `ops` write).", headers: { ETag: { schema: { type: "string", example: '"16"' } } } },
+            "412": {
+              description: "Precondition Failed (`If-Match` did not match current `leaf_rev` on a JSON `ops` write). Returns JSON `STALE_ETAG` by default or raw `.leaf` text when `Accept: text/plain`.",
+              headers: { ETag: { schema: { type: "string", example: '"16"' } } },
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/StaleEtagResponse" } },
+                "text/plain": { schema: { type: "string" } },
+              },
+            },
             "413": { description: "Payload exceeds 8 MB limit." },
             "422": { description: "`.leaf` syntax/validation error or invalid reference/operation in `ops`.", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
           },
@@ -288,7 +295,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
             "409": {
               description: "Catastrophic shrink blocked (`code: SHRINK_GUARD`). Re-send with `X-Leaf-Allow-Shrink: true` if the large deletion is intentional.",
               headers: { ETag: { schema: { type: "string" } } },
-              content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
+              content: { "application/json": { schema: { $ref: "#/components/schemas/ShrinkGuardResponse" } } },
             },
             "412": {
               description: "Base revision outside the byte-budgeted revision merge window. Response body contains current `.leaf` text and `ETag` header.",
@@ -503,6 +510,122 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           },
         },
       },
+      "/auth/me": {
+        get: {
+          tags: ["Auth"],
+          operationId: "getAuthMe",
+          summary: "Inspect the authenticated user identity and granted token scopes",
+          description:
+            "Works with any valid OAuth 2.1 access token or scoped User API Key (`sv2.*`). Clients call this up front to detect `leaf:read` vs `leaf:propose` vs `leaf:write` capabilities.",
+          security: [{ bearerAuth: [] }, { oauth2: ["leaf:read"] }],
+          responses: {
+            "200": {
+              description: "Authenticated user and granted scopes.",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["user", "scopes"],
+                    properties: {
+                      user: {
+                        type: "object",
+                        required: ["id", "email", "name"],
+                        properties: {
+                          id: { type: "string", example: "u_xxx" },
+                          email: { type: ["string", "null"] },
+                          name: { type: "string", example: "Dylan" },
+                        },
+                      },
+                      scopes: {
+                        type: "array",
+                        items: { type: "string" },
+                        example: ["leaf:write"],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "401": { description: "Missing or invalid Bearer token." },
+          },
+        },
+      },
+      "/oauth/authorize": {
+        get: {
+          tags: ["Auth"],
+          operationId: "oauthAuthorize",
+          summary: "OAuth 2.1 + PKCE (S256) interactive authorization endpoint",
+          description:
+            "Starts browser consent and redirects to `redirect_uri?code=...&state=...` on approval. Third-party HTTPS apps must pass an HTTPS URL `client_id` whose exact origin matches `redirect_uri` (use HTTPS Universal Links / App Links on mobile; third-party custom URL schemes are rejected). Local/CLI apps may use `http://127.0.0.1` or `http://localhost` loopback redirects or stateless `POST /oauth/register`.",
+          security: [],
+          parameters: [
+            { name: "client_id", in: "query", required: true, schema: { type: "string", example: "https://your-app.com" } },
+            { name: "redirect_uri", in: "query", required: true, schema: { type: "string", format: "uri", example: "https://your-app.com/oauth/callback" } },
+            { name: "response_type", in: "query", required: true, schema: { type: "string", enum: ["code"] } },
+            { name: "scope", in: "query", required: false, description: "Space-delimited scopes (`leaf:read`, `leaf:propose`, `leaf:write`, or granular `highlights:write`, `notes:write`, `schedules:write`).", schema: { type: "string", default: "read" } },
+            { name: "code_challenge", in: "query", required: true, description: "Base64url SHA-256 PKCE challenge (43–128 chars).", schema: { type: "string" } },
+            { name: "code_challenge_method", in: "query", required: true, schema: { type: "string", enum: ["S256"] } },
+            { name: "state", in: "query", required: true, description: "Opaque CSRF state value (1–512 chars).", schema: { type: "string" } },
+          ],
+          responses: {
+            "200": { description: "HTML consent screen (or JSON preview when `Accept: application/json`)." },
+            "400": { description: "Invalid `client_id`, `redirect_uri`, `scope`, `code_challenge`, or `state`." },
+          },
+        },
+      },
+      "/oauth/token": {
+        post: {
+          tags: ["Auth"],
+          operationId: "oauthToken",
+          summary: "Exchange an authorization code or rotate a refresh token",
+          description:
+            "Accepts `application/x-www-form-urlencoded` or `application/json`. `refresh_token` grants rotate the refresh token on every call and require the matching `client_id`.",
+          security: [],
+          requestBody: {
+            required: true,
+            content: {
+              "application/x-www-form-urlencoded": {
+                schema: { $ref: "#/components/schemas/OAuthTokenRequest" },
+              },
+              "application/json": {
+                schema: { $ref: "#/components/schemas/OAuthTokenRequest" },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "Issued Bearer access token (`sv2.*`, 90d TTL) and rotating refresh token (`svr2.*`, 365d TTL).",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/OAuthTokenResponse" } } },
+            },
+            "400": { description: "`invalid_request`, `invalid_grant`, or `unsupported_grant_type`." },
+            "429": { description: "Rate limited (`temporarily_unavailable`)." },
+          },
+        },
+      },
+      "/oauth/revoke": {
+        post: {
+          tags: ["Auth"],
+          operationId: "oauthRevoke",
+          summary: "Revoke an OAuth 2.1 access token (`sv2.*`) or refresh token (`svr2.*`)",
+          description:
+            "Revokes the Bearer token in `Authorization` or the `token` field in a form/JSON body and closes active WebSockets for that grant.",
+          security: [],
+          requestBody: {
+            required: false,
+            content: {
+              "application/x-www-form-urlencoded": {
+                schema: { type: "object", properties: { token: { type: "string" } } },
+              },
+              "application/json": {
+                schema: { type: "object", properties: { token: { type: "string" } } },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "Revoked (idempotent `{}`)." },
+          },
+        },
+      },
       "/oauth/register": {
         post: {
           tags: ["Auth"],
@@ -670,54 +793,203 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
             },
           },
         },
-        StructuredLeafOp: {
-          type: "object",
-          required: ["op"],
-          description:
-            "Line-preserving structured mutation applied server-side by Interleaf's Rust core (`mark.set`, `mark.remove`, `note.set`, `note.remove`, `read.set`, `read.clearPlan`, `xref.add`, `xref.remove`, `library.rename`). Only verified human artifacts are updated/removed; `#` comments, block order, and `proposed`/`via`/`ai:*`/`source:*` items are preserved.",
-          properties: {
-            op: {
-              type: "string",
-              enum: [
-                "mark.set",
-                "mark.remove",
-                "note.set",
-                "note.remove",
-                "read.set",
-                "read.clearPlan",
-                "xref.add",
-                "xref.remove",
-                "library.rename",
-              ],
-            },
-            ref: { type: "string", description: "Single canonical or human Scripture reference." },
-            refs: { type: "array", items: { type: "string" }, description: "One or more Scripture references." },
-            style: { type: "string", description: "Highlight style (`gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline`, or `c-<slug>`)." },
-            quote: { type: ["string", "null"] },
-            text: { type: "string", description: "Plain multi-line note body for `note.set`." },
-            lines: {
-              type: "array",
-              description: "Structured outline lines for `note.set` (alternative to `text`).",
-              items: {
-                type: "object",
-                required: ["text"],
-                properties: {
-                  text: { type: "string" },
-                  depth: { type: "integer", minimum: 0, maximum: 8 },
-                  bullet: { type: "boolean" },
-                },
+        OAuthTokenRequest: {
+          oneOf: [
+            {
+              type: "object",
+              title: "AuthorizationCodeGrant",
+              required: ["grant_type", "code", "redirect_uri", "client_id", "code_verifier"],
+              properties: {
+                grant_type: { type: "string", const: "authorization_code" },
+                code: { type: "string" },
+                redirect_uri: { type: "string", format: "uri" },
+                client_id: { type: "string" },
+                code_verifier: { type: "string", minLength: 43, maxLength: 128 },
               },
             },
-            tags: { type: "array", items: { type: "string" } },
-            date: { type: ["string", "null"], format: "date" },
-            tr: { type: ["string", "null"] },
-            plan: { type: ["string", "null"] },
-            done: { type: "boolean" },
-            from: { type: "string" },
-            to: { type: "string" },
-            bidirectional: { type: "boolean" },
-            rel: { type: "string", enum: ["quotes", "alludes", "fulfills", "parallel", "contrasts", "see"] },
-            name: { type: "string" },
+            {
+              type: "object",
+              title: "RefreshTokenGrant",
+              required: ["grant_type", "refresh_token", "client_id"],
+              properties: {
+                grant_type: { type: "string", const: "refresh_token" },
+                refresh_token: { type: "string", example: "svr2.<userId>.<secret>" },
+                client_id: { type: "string" },
+              },
+            },
+          ],
+        },
+        OAuthTokenResponse: {
+          type: "object",
+          required: ["access_token", "refresh_token", "token_type", "expires_in", "scope", "user"],
+          properties: {
+            access_token: { type: "string", example: "sv2.<userId>.<secret>" },
+            refresh_token: { type: "string", example: "svr2.<userId>.<secret>" },
+            token_type: { type: "string", const: "Bearer" },
+            expires_in: { type: "integer", example: 7776000 },
+            scope: { type: "string", example: "leaf:write" },
+            user: {
+              type: "object",
+              required: ["id", "name"],
+              properties: {
+                id: { type: "string" },
+                name: { type: "string" },
+              },
+            },
+          },
+        },
+        StructuredLeafOp: {
+          description:
+            "Line-preserving structured mutation applied server-side by Interleaf's Rust core. Only verified human artifacts are updated/removed; `#` comments, block order, and `proposed`/`via`/`ai:*`/`source:*` items are preserved. Requires `leaf:write` (or matching granular scope noted on each variant; `library.rename` requires owner `*` scope).",
+          discriminator: {
+            propertyName: "op",
+          },
+          oneOf: [
+            {
+              type: "object",
+              title: "mark.set",
+              description: "Create or update a verified human highlight. Scope: `leaf:write` or `highlights:write`. Provide `ref` or `refs`.",
+              required: ["op"],
+              properties: {
+                op: { type: "string", const: "mark.set" },
+                ref: { type: "string", description: "Single canonical or human Scripture reference." },
+                refs: { type: "array", minItems: 1, items: { type: "string" }, description: "One or more Scripture references." },
+                style: { type: "string", default: "gold", description: "Highlight style (`gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline`, `yellow`->`gold`, or custom `c-<slug>`)." },
+                quote: { type: ["string", "null"], description: "Optional exact phrase quote for a sub-verse highlight." },
+                tr: { type: ["string", "null"], description: "Optional translation code (e.g. `BSB`, `ESV`)." },
+                tags: { type: "array", items: { type: "string" }, description: "Explicit `#tags`; omit to preserve existing tags on update." },
+                date: { type: ["string", "null"], format: "date" },
+              },
+            },
+            {
+              type: "object",
+              title: "mark.remove",
+              description: "Remove verified human highlights covering `ref`/`refs` (splitting range marks around removed verses). Scope: `leaf:write` or `highlights:write`.",
+              required: ["op"],
+              properties: {
+                op: { type: "string", const: "mark.remove" },
+                ref: { type: "string" },
+                refs: { type: "array", minItems: 1, items: { type: "string" } },
+              },
+            },
+            {
+              type: "object",
+              title: "note.set",
+              description: "Create or replace the verified human margin note at `ref` (empty text removes the note). Scope: `leaf:write` or `notes:write`.",
+              required: ["op", "ref"],
+              properties: {
+                op: { type: "string", const: "note.set" },
+                ref: { type: "string", description: "Canonical or human Scripture reference." },
+                text: { type: "string", description: "Plain multi-line note body (alternative to `lines`)." },
+                lines: {
+                  type: "array",
+                  description: "Structured outline lines (alternative to `text`).",
+                  items: {
+                    type: "object",
+                    required: ["text"],
+                    properties: {
+                      text: { type: "string" },
+                      depth: { type: "integer", minimum: 0, maximum: 8 },
+                      bullet: { type: "boolean" },
+                    },
+                  },
+                },
+                tags: { type: "array", items: { type: "string" }, description: "Explicit `#tags`; omit to preserve existing tags on update." },
+                date: { type: ["string", "null"], format: "date" },
+              },
+            },
+            {
+              type: "object",
+              title: "note.remove",
+              description: "Remove verified human notes anchored to `ref`. Scope: `leaf:write` or `notes:write`.",
+              required: ["op", "ref"],
+              properties: {
+                op: { type: "string", const: "note.remove" },
+                ref: { type: "string" },
+              },
+            },
+            {
+              type: "object",
+              title: "read.set",
+              description: "Record (`done: true`, default) or remove (`done: false`) completed reading touches for `ref`/`refs`. Scope: `leaf:write` or `schedules:write`.",
+              required: ["op"],
+              properties: {
+                op: { type: "string", const: "read.set" },
+                ref: { type: "string" },
+                refs: { type: "array", minItems: 1, items: { type: "string" } },
+                date: { type: "string", format: "date", description: "ISO completion date (`YYYY-MM-DD`; defaults to today UTC)." },
+                plan: { type: ["string", "null"] },
+                tr: { type: ["string", "null"] },
+                done: { type: "boolean", default: true },
+              },
+            },
+            {
+              type: "object",
+              title: "read.clearPlan",
+              description: "Remove all verified human `read` entries tagged with `plan`. Scope: `leaf:write` or `schedules:write`.",
+              required: ["op", "plan"],
+              properties: {
+                op: { type: "string", const: "read.clearPlan" },
+                plan: { type: "string", minLength: 1 },
+              },
+            },
+            {
+              type: "object",
+              title: "xref.add",
+              description: "Add a cross-reference from `from` to `to` (idempotent). Scope: `leaf:write` or `notes:write`.",
+              required: ["op", "from", "to"],
+              properties: {
+                op: { type: "string", const: "xref.add" },
+                from: { type: "string" },
+                to: { type: "string" },
+                bidirectional: { type: "boolean", default: false },
+                rel: { type: "string", enum: ["quotes", "alludes", "fulfills", "parallel", "contrasts", "see"], default: "see" },
+              },
+            },
+            {
+              type: "object",
+              title: "xref.remove",
+              description: "Remove verified human cross-references matching `from` -> `to`. Scope: `leaf:write` or `notes:write`.",
+              required: ["op", "from", "to"],
+              properties: {
+                op: { type: "string", const: "xref.remove" },
+                from: { type: "string" },
+                to: { type: "string" },
+              },
+            },
+            {
+              type: "object",
+              title: "library.rename",
+              description: "Update the top-level `.leaf` `title` header. Scope: owner (`*`) only.",
+              required: ["op", "name"],
+              properties: {
+                op: { type: "string", const: "library.rename" },
+                name: { type: "string", minLength: 1, maxLength: 80 },
+              },
+            },
+          ],
+        },
+        StaleEtagResponse: {
+          type: "object",
+          required: ["ok", "code", "error", "rev"],
+          properties: {
+            ok: { type: "boolean", const: false },
+            code: { type: "string", const: "STALE_ETAG" },
+            error: { type: "string" },
+            rev: { type: "integer" },
+          },
+        },
+        ShrinkGuardResponse: {
+          type: "object",
+          required: ["ok", "code", "error", "previousCount", "incomingCount", "droppedCount", "rev"],
+          properties: {
+            ok: { type: "boolean", const: false },
+            code: { type: "string", const: "SHRINK_GUARD" },
+            error: { type: "string" },
+            previousCount: { type: "integer" },
+            incomingCount: { type: "integer" },
+            droppedCount: { type: "integer" },
+            rev: { type: "integer" },
           },
         },
         PatchResponse: {

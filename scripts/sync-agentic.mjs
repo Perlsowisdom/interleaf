@@ -1001,6 +1001,11 @@ fs.writeFileSync(
     "  Cache-Control: public, max-age=86400",
     "  Access-Control-Allow-Origin: *",
     "",
+    "/interleaf-core.d.ts",
+    "  Content-Type: text/plain; charset=utf-8",
+    "  Cache-Control: public, max-age=86400",
+    "  Access-Control-Allow-Origin: *",
+    "",
   ].join("\n"),
 );
 

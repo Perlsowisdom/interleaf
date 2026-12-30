@@ -369,9 +369,16 @@ for (const slug of [
     liveSyncDocHtml.includes("Preview") &&
       liveSyncDocHtml.includes("OAuth 2.1") &&
       liveSyncDocHtml.includes("API Keys") &&
+      liveSyncDocHtml.includes("account.route.bible") &&
       liveSyncDocHtml.includes("/v1/leaf") &&
-      liveSyncDocHtml.includes("interleaf-poke-v1"),
-    "docs/automate/live-sync must document Preview status, OAuth 2.1, API keys, /v1/leaf, and interleaf-poke-v1",
+      liveSyncDocHtml.includes("interleaf-poke-v1") &&
+      liveSyncDocHtml.includes("res.text()"),
+    "docs/automate/live-sync must document Preview status, concrete origin, OAuth 2.1, API keys, /v1/leaf, text/plain 412 merge, and interleaf-poke-v1",
+  );
+  const headersTxt = readDist("_headers");
+  assert(
+    headersTxt.includes("/interleaf-core.d.ts\n  Content-Type: text/plain; charset=utf-8"),
+    "dist/_headers must serve /interleaf-core.d.ts as text/plain; charset=utf-8",
   );
   assert(
     /<code class="language-bash"><span class="tok-fn">npm<\/span>/.test(embedDocHtml),

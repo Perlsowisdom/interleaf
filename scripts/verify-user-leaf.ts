@@ -2193,15 +2193,21 @@ async function run() {
     openapi: string;
     servers: Array<{ url: string }>;
     paths: Record<string, unknown>;
+    components?: { schemas?: { StructuredLeafOp?: { oneOf?: unknown[] } } };
   };
   assert(
     openApiDoc.openapi === "3.1.0" &&
       openApiDoc.servers[0]?.url === "https://account.route.bible" &&
       Boolean(openApiDoc.paths["/v1/leaf"]) &&
       Boolean(openApiDoc.paths["/mcp"]) &&
+      Boolean(openApiDoc.paths["/auth/me"]) &&
+      Boolean(openApiDoc.paths["/oauth/authorize"]) &&
+      Boolean(openApiDoc.paths["/oauth/token"]) &&
+      Boolean(openApiDoc.paths["/oauth/revoke"]) &&
       Boolean(openApiDoc.paths["/oauth/register"]) &&
-      Boolean(openApiDoc.paths["/.well-known/oauth-protected-resource"]),
-    "GET /openapi.json must bind active origin and declare /v1/leaf, /mcp, /oauth/register, and RFC 9728 metadata",
+      Boolean(openApiDoc.paths["/.well-known/oauth-protected-resource"]) &&
+      openApiDoc.components?.schemas?.StructuredLeafOp?.oneOf?.length === 9,
+    "GET /openapi.json must bind active origin and declare /v1/leaf, /mcp, /auth/me, OAuth endpoints, RFC 9728 metadata, and 9 StructuredLeafOp schemas",
   );
   const docsOpenApiRes = await workerDefault.fetch(
     new Request("https://interleaf.bible/docs/openapi.json"),
