@@ -70,7 +70,7 @@ export interface LibraryAssetsFetcherLike {
 
 export interface BloodQlNamespaceLike {
   idFromName(name: string): unknown;
-  get(id: unknown): { fetch(request: Request): Promise<Response> };
+  get(id: unknown, options?: { locationHint?: string }): { fetch(request: Request): Promise<Response> };
 }
 
 export interface LibraryApiEnv {
@@ -1904,7 +1904,7 @@ async function tryBloodQlContainer(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), BLOOD_QL_TIMEOUT_MS);
   try {
-    const stub = ns.get(ns.idFromName("primary"));
+    const stub = ns.get(ns.idFromName("primary-enam"), { locationHint: "enam" });
     const upstream = await stub.fetch(
       new Request(`https://blood-ql.internal${pathAndQuery}`, {
         method: "GET",
@@ -1920,6 +1920,7 @@ async function tryBloodQlContainer(
     const serverUs = Number(upstream.headers.get("x-query-us") ?? "0") || 0;
     const serverMs = serverUs > 0 ? Math.round((serverUs / 1000) * 100) / 100 : elapsedMs;
     const timing = `blood;dur=${serverMs}, ql;dur=${elapsedMs}`;
+    const engineHdr = upstream.headers.get("x-engine") || "blood-0.0.28";
     const body = await upstream.arrayBuffer();
     const response = new Response(body, {
       status: 200,
@@ -1927,7 +1928,7 @@ async function tryBloodQlContainer(
         "Content-Type": "application/json; charset=utf-8",
         "Cache-Control": cacheControl,
         "Server-Timing": timing,
-        "X-Engine": "blood-0.0.28",
+        "X-Engine": engineHdr,
         "X-RateLimit-Limit": String(rateLimit),
         Vary: "Accept",
       }),

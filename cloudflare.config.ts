@@ -34,6 +34,7 @@ const bloodQlContainer = defineContainer({
   },
   instanceType: "basic",
   maxInstances: 1,
+  constraints: { regions: ["ENAM"] },
   observability: { enabled: true },
 });
 

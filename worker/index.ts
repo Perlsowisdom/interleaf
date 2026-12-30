@@ -1657,7 +1657,7 @@ export default {
       ctx.waitUntil(pruneAuthDirectory(env.DB, Date.now()));
     }
     if (env.BLOOD_QL_DO) {
-      const stub = env.BLOOD_QL_DO.get(env.BLOOD_QL_DO.idFromName("primary"));
+      const stub = env.BLOOD_QL_DO.get(env.BLOOD_QL_DO.idFromName("primary-enam"));
       ctx.waitUntil(stub.fetch(new Request("https://blood-ql.internal/health")).catch(() => {}));
     }
   },
