@@ -5,6 +5,7 @@ import path from "path";
 import zlib from "zlib";
 import { buildDocs } from "./build-docs.mjs";
 import { buildOpenApiSpec } from "./openapi-spec.mjs";
+import { syncQlShards } from "./sync-ql-shards.mjs";
 import { getVersionInfo } from "./version.mjs";
 
 const ROOT = process.cwd();
@@ -916,6 +917,9 @@ if (fs.existsSync(path.join(ROOT, "src/data/extract-pack.json.br"))) {
     }
   }
 }
+
+// 7c. Stage static QL per-book corpus slices, lexicon/interlinear, and chapter shards into `public/ql-shards/`
+await syncQlShards(ROOT, PUBLIC);
 
 // 8. Cloudflare static headers for clean agent content-types & CORS
 fs.writeFileSync(

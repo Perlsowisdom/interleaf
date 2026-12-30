@@ -1111,7 +1111,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
                 elapsedMs: { type: "integer" },
                 ioMs: { type: "integer" },
                 wasmMs: { type: "integer" },
-                shardCache: { type: "string", enum: ["l1", "l2", "r2", "mixed", "none"] },
+                shardCache: { type: "string", enum: ["l1", "l2", "assets", "r2", "mixed", "none"] },
                 corpusLoaded: { type: "boolean" },
                 limits: { $ref: "#/components/schemas/LibraryApiLimits" },
               },

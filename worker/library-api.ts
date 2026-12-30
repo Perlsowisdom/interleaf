@@ -64,7 +64,12 @@ export interface RateLimitBindingLike {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
+export interface LibraryAssetsFetcherLike {
+  fetch(input: Request | string): Promise<Response>;
+}
+
 export interface LibraryApiEnv {
+  ASSETS?: LibraryAssetsFetcherLike;
   LIBRARY_BUCKET?: LibraryR2BucketLike;
   LIBRARY_GET_RL?: RateLimitBindingLike;
   LIBRARY_POST_RL?: RateLimitBindingLike;
@@ -137,6 +142,7 @@ const PACK_MARKER_RE = /^# === pack:([a-z0-9_-]+) ===$/;
 const VALID_PASSAGE_TARGETS = new Set<string>(LIBRARY_PASSAGE_TARGETS);
 
 export interface ShardReadOptions {
+  readonly assets?: LibraryAssetsFetcherLike;
   readonly cacheOrigin?: string;
   readonly waitUntil?: (p: Promise<unknown>) => void;
   readonly skipL1?: boolean;
@@ -145,13 +151,14 @@ export interface ShardReadOptions {
 export interface ShardReadResult {
   readonly text: string | null;
   readonly r2Read: boolean;
-  readonly cacheLayer: "l1" | "l2" | "r2" | "miss";
+  readonly cacheLayer: "l1" | "l2" | "assets" | "r2" | "miss";
 }
 
 // Isolate-scoped metadata cache (5 min TTL) to avoid re-reading catalog.json on every request
 let cachedCatalog: { data: LibraryCatalog; expiresAt: number } | null = null;
 let cachedChapterIdx: { data: ChaptersIndex | null; expiresAt: number } | null = null;
 let corpusLoadPromise: Promise<{ count: number; r2Read: boolean }> | null = null;
+let activeWasmCorpusKey = "";
 
 // L1 in-isolate bounded byte-budget LRU cache for decompressed chapter/pack/global shards
 const SHARD_L1_TTL_MS = 10 * 60_000;
@@ -168,6 +175,7 @@ export function resetLibraryApiCachesForTest(): void {
   cachedCatalog = null;
   cachedChapterIdx = null;
   corpusLoadPromise = null;
+  activeWasmCorpusKey = "";
   shardLruCache.clear();
   shardLruBytes = 0;
   inflightShardReads.clear();
@@ -207,11 +215,16 @@ function putShardInL1(gzKey: string, text: string): void {
   shardLruBytes += bytes;
 }
 
-async function ensureCorpusLoaded(
-  bucket: LibraryR2BucketLike,
+async function ensureFullCorpusLoaded(
+  bucket: LibraryR2BucketLike | undefined,
   opts: ShardReadOptions = {},
 ): Promise<{ loaded: boolean; r2Reads: number }> {
-  if (isCorpusLoadedWasm()) return { loaded: true, r2Reads: 0 };
+  if (!isCorpusLoadedWasm()) {
+    activeWasmCorpusKey = "";
+  }
+  if (activeWasmCorpusKey === "full" && isCorpusLoadedWasm()) {
+    return { loaded: true, r2Reads: 0 };
+  }
   if (corpusLoadPromise) {
     const res = await corpusLoadPromise;
     return { loaded: res.count > 0, r2Reads: 0 };
@@ -222,16 +235,81 @@ async function ensureCorpusLoaded(
       skipL1: true,
     });
     if (!res.text) return { count: 0, r2Read: false };
-    return { count: loadCorpusWasm(res.text), r2Read: res.r2Read };
+    const count = loadCorpusWasm(res.text);
+    if (count > 0) activeWasmCorpusKey = "full";
+    return { count, r2Read: res.r2Read };
   })();
   try {
     const res = await corpusLoadPromise;
-    if (res.count === 0) corpusLoadPromise = null;
+    corpusLoadPromise = null;
     return { loaded: res.count > 0, r2Reads: res.r2Read ? 1 : 0 };
   } catch (err) {
     corpusLoadPromise = null;
     throw err;
   }
+}
+
+/**
+ * Loads only the requested chapters' or books' BSB+KJV+Strong's TSV rows (`~8–40 KB` for 1–4 chapters,
+ * `< 2 ms` WASM load) from static `corpus/books/<BOOK>.tsv.gz` shards instead of parsing the entire
+ * 9.9 MB 31,086-verse Bible TSV on cold isolates. Gracefully falls back to full corpus if per-book
+ * shards are absent (e.g. minimal unit-test mock buckets).
+ */
+async function ensureScopedCorpusLoaded(
+  bucket: LibraryR2BucketLike | undefined,
+  scope: { readonly chapters?: readonly string[]; readonly books?: readonly string[] },
+  opts: ShardReadOptions = {},
+): Promise<{ loaded: boolean; r2Reads: number; chapterTsv: string | null }> {
+  if (!isCorpusLoadedWasm()) {
+    activeWasmCorpusKey = "";
+  }
+
+  const chapters = scope.chapters && scope.chapters.length > 0 && scope.chapters.length <= LIBRARY_API_LIMITS.maxChaptersPerQuery
+    ? [...new Set(scope.chapters)].sort()
+    : null;
+  const books = chapters
+    ? [...new Set(chapters.map((c) => c.split(".")[0]!).filter(Boolean))].sort()
+    : scope.books && scope.books.length > 0 && scope.books.length <= 6
+      ? [...new Set(scope.books)].sort()
+      : null;
+
+  if (books && books.length > 0) {
+    const bookShards = await Promise.all(
+      books.map((b) => readCachedGzipR2Text(bucket, `corpus/books/${b}.tsv.gz`, opts)),
+    );
+    if (bookShards.every((s) => s.text !== null)) {
+      const r2Reads = bookShards.reduce((sum, s) => sum + (s.r2Read ? 1 : 0), 0);
+      if (chapters) {
+        const prefixes = chapters.map((c) => `${c}.`);
+        const matchedLines: string[] = [];
+        for (const shard of bookShards) {
+          for (const line of shard.text!.split("\n")) {
+            if (line && prefixes.some((p) => line.startsWith(p))) {
+              matchedLines.push(line);
+            }
+          }
+        }
+        const chapterTsv = matchedLines.length > 0 ? `${matchedLines.join("\n")}\n` : "";
+        const wantedKey = `chapters:${chapters.join(",")}`;
+        if (activeWasmCorpusKey !== "full" && activeWasmCorpusKey !== wantedKey && chapterTsv) {
+          const count = loadCorpusWasm(chapterTsv);
+          if (count > 0) activeWasmCorpusKey = wantedKey;
+        }
+        return { loaded: isCorpusLoadedWasm() || matchedLines.length === 0, r2Reads, chapterTsv };
+      }
+
+      const combinedBookTsv = `${bookShards.map((s) => s.text!.trimEnd()).join("\n")}\n`;
+      const wantedKey = `books:${books.join(",")}`;
+      if (activeWasmCorpusKey !== "full" && activeWasmCorpusKey !== wantedKey) {
+        const count = loadCorpusWasm(combinedBookTsv);
+        if (count > 0) activeWasmCorpusKey = wantedKey;
+      }
+      return { loaded: isCorpusLoadedWasm(), r2Reads, chapterTsv: null };
+    }
+  }
+
+  const full = await ensureFullCorpusLoaded(bucket, opts);
+  return { loaded: full.loaded, r2Reads: full.r2Reads, chapterTsv: null };
 }
 
 function queryNeedsScriptureCorpus(target: string, query: string): boolean {
@@ -310,7 +388,31 @@ async function checkRateLimit(
   return { ok: true, limit, retryAfter: 60 };
 }
 
-async function readGzipR2TextRaw(bucket: LibraryR2BucketLike, gzKey: string): Promise<string | null> {
+async function decodeMaybeGzipBytes(raw: Uint8Array): Promise<string> {
+  const isGzip = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b;
+  if (!isGzip) {
+    return new TextDecoder().decode(raw);
+  }
+  const bunRuntime = (globalThis as unknown as { Bun?: { gunzipSync?: (b: Uint8Array) => Uint8Array } }).Bun;
+  if (bunRuntime?.gunzipSync) {
+    return new TextDecoder().decode(bunRuntime.gunzipSync(raw));
+  }
+  if (typeof DecompressionStream !== "undefined") {
+    const copy = new Uint8Array(raw.byteLength);
+    copy.set(raw);
+    const body = new Response(copy).body;
+    if (body) {
+      return await new Response(body.pipeThrough(new DecompressionStream("gzip"))).text();
+    }
+  }
+  return new TextDecoder().decode(raw);
+}
+
+async function readGzipR2TextRaw(
+  bucket: LibraryR2BucketLike | undefined,
+  gzKey: string,
+): Promise<string | null> {
+  if (!bucket) return null;
   const obj = await bucket.get(gzKey);
   if (!obj || !obj.body) return null;
   if (typeof DecompressionStream !== "undefined") {
@@ -326,13 +428,14 @@ async function readGzipR2TextRaw(bucket: LibraryR2BucketLike, gzKey: string): Pr
 }
 
 /**
- * Two-tier cached R2 gzip reader:
- *   - L1: Bounded 12 MB in-isolate LRU (0 ms hit, zero gunzip, zero R2 read)
- *   - L2: Cloudflare PoP Edge Cache (`caches.default`) keyed on the zone origin (~2–5 ms hit, zero gunzip, zero R2 read)
- *   - Miss: R2 `.get()` + gunzip, promoted into both L1 and L2 (deduplicated across concurrent in-flight callers)
+ * Multi-tier cached shard reader:
+ *   - L1: Bounded 12 MB in-isolate LRU (`0 ms` hit, zero gunzip, zero R2 read)
+ *   - Assets: Cloudflare Workers Static Assets `env.ASSETS` (`/ql-shards/*.gzbin`, edge-replicated, `0` R2 reads)
+ *   - L2: Cloudflare PoP Edge Cache (`caches.default`) keyed on the zone origin (`~2–5 ms` hit, `0` R2 reads)
+ *   - Miss: R2 `.get()` + gunzip fallback
  */
 export async function readCachedGzipR2Text(
-  bucket: LibraryR2BucketLike,
+  bucket: LibraryR2BucketLike | undefined,
   gzKey: string,
   opts: ShardReadOptions = {},
 ): Promise<ShardReadResult> {
@@ -350,6 +453,22 @@ export async function readCachedGzipR2Text(
   }
 
   const task = (async (): Promise<ShardReadResult> => {
+    if (opts.assets) {
+      try {
+        const origin = opts.cacheOrigin || "https://interleaf.bible";
+        const assetRel = gzKey.endsWith(".gz") ? `${gzKey.slice(0, -3)}.gzbin` : gzKey;
+        const assetRes = await opts.assets.fetch(new Request(`${origin}/ql-shards/${assetRel}`));
+        if (assetRes && assetRes.ok) {
+          const raw = new Uint8Array(await assetRes.arrayBuffer());
+          const text = await decodeMaybeGzipBytes(raw);
+          if (!opts.skipL1) putShardInL1(gzKey, text);
+          return { text, r2Read: false, cacheLayer: "assets" };
+        }
+      } catch {
+        // Fall through to L2 / R2 on static asset binding errors
+      }
+    }
+
     const cache = opts.cacheOrigin ? getEdgeCache() : null;
     const cacheKey =
       cache && opts.cacheOrigin
@@ -401,17 +520,22 @@ export async function readCachedGzipR2Text(
   }
 }
 
-function summarizeShardCacheLayer(results: readonly ShardReadResult[]): "l1" | "l2" | "r2" | "mixed" | "none" {
+function summarizeShardCacheLayer(
+  results: readonly ShardReadResult[],
+): "l1" | "l2" | "assets" | "r2" | "mixed" | "none" {
   const layers = new Set<string>();
   for (const r of results) {
     if (r.cacheLayer !== "miss") layers.add(r.cacheLayer);
   }
   if (layers.size === 0) return "none";
-  if (layers.size === 1) return layers.values().next().value as "l1" | "l2" | "r2";
+  if (layers.size === 1) return layers.values().next().value as "l1" | "l2" | "assets" | "r2";
   return "mixed";
 }
 
-async function loadCatalog(bucket: LibraryR2BucketLike, opts: ShardReadOptions = {}): Promise<LibraryCatalog | null> {
+async function loadCatalog(
+  bucket: LibraryR2BucketLike | undefined,
+  opts: ShardReadOptions = {},
+): Promise<LibraryCatalog | null> {
   const now = Date.now();
   if (cachedCatalog && cachedCatalog.expiresAt > now) return cachedCatalog.data;
   const res = await readCachedGzipR2Text(bucket, "catalog.json.gz", { ...opts, skipL1: true });
@@ -421,7 +545,10 @@ async function loadCatalog(bucket: LibraryR2BucketLike, opts: ShardReadOptions =
   return data;
 }
 
-async function loadChaptersIndex(bucket: LibraryR2BucketLike, opts: ShardReadOptions = {}): Promise<ChaptersIndex | null> {
+async function loadChaptersIndex(
+  bucket: LibraryR2BucketLike | undefined,
+  opts: ShardReadOptions = {},
+): Promise<ChaptersIndex | null> {
   const now = Date.now();
   if (cachedChapterIdx && cachedChapterIdx.expiresAt > now) return cachedChapterIdx.data;
   const res = await readCachedGzipR2Text(bucket, "chapters/index.json.gz", { ...opts, skipL1: true });
@@ -573,6 +700,176 @@ function extractScopeHints(whereExpr: string): {
     books: [...bookSet],
     hasWideScope,
   };
+}
+
+/**
+ * Losslessly strips `@BOOK.CH.V` / `@BOOK.CH.V1-V2` blocks from a chapter `.leaf` shard when their
+ * verse span has zero overlap with `allowedVerses`, while preserving all headers, `# === pack:<id> ===`
+ * markers, whole-chapter `@BOOK.CH` blocks, cross-chapter spans, chains, and rules.
+ */
+function prefilterChapterLeaf(
+  chapterKey: string,
+  shardText: string,
+  allowedVerses: ReadonlySet<number>,
+): string {
+  const prefix = `@${chapterKey}.`;
+  const lines = shardText.split("\n");
+  const out: string[] = [];
+  let keepBlock = true;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.startsWith("@")) {
+      if (line.startsWith(prefix)) {
+        const rest = line.slice(prefix.length).trim();
+        const m = /^(\d+)(?:-(\d+))?$/.exec(rest);
+        if (m) {
+          const v1 = Number(m[1]);
+          const v2 = m[2] ? Number(m[2]) : v1;
+          let hit = false;
+          for (let v = v1; v <= v2; v++) {
+            if (allowedVerses.has(v)) {
+              hit = true;
+              break;
+            }
+          }
+          keepBlock = hit;
+        } else {
+          keepBlock = true;
+        }
+      } else {
+        keepBlock = true;
+      }
+      if (keepBlock) out.push(line);
+      continue;
+    }
+    if (
+      line.startsWith("# === pack:") ||
+      line.startsWith("chain ") ||
+      line.startsWith("rule ") ||
+      line.startsWith("title ") ||
+      line.startsWith("v11n ") ||
+      line.startsWith("by ")
+    ) {
+      keepBlock = true;
+      out.push(line);
+      continue;
+    }
+    if (keepBlock) out.push(line);
+  }
+
+  return out.join("\n");
+}
+
+function normalizeStrongsToken(raw: string): string | null {
+  const m = raw.trim().toUpperCase().match(/^([GH])0*(\d{1,5})$/);
+  return m ? `${m[1]}${m[2]}` : null;
+}
+
+function computeNarrowedVersesByChapter(
+  target: string,
+  whereExpr: string,
+  chapters: readonly string[],
+  chapterTsv: string | null,
+): Map<string, Set<number>> | null {
+  if (
+    target !== "notes" &&
+    target !== "artifacts" &&
+    target !== "marks" &&
+    target !== "reads"
+  ) {
+    return null;
+  }
+  if (!whereExpr.trim() || /\b(?:or|not|links)\b|!=|!~|->|--|<->/i.test(whereExpr)) {
+    return null;
+  }
+
+  let narrowed: Map<string, Set<number>> | null = null;
+  const intersect = (candidate: Map<string, Set<number>>) => {
+    if (!narrowed) {
+      narrowed = candidate;
+      return;
+    }
+    for (const ch of chapters) {
+      const cur = narrowed.get(ch) ?? new Set<number>();
+      const next = candidate.get(ch) ?? new Set<number>();
+      const merged = new Set<number>();
+      for (const v of cur) {
+        if (next.has(v)) merged.add(v);
+      }
+      narrowed.set(ch, merged);
+    }
+  };
+
+  // 1. Positive `strongs = CODE` conjunctions resolved directly against the loaded chapter TSV slice
+  if (chapterTsv) {
+    const reqCodes: string[] = [];
+    const strongsRe = /\bstrongs\s*=\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9]+))/gi;
+    for (const m of whereExpr.matchAll(strongsRe)) {
+      const norm = normalizeStrongsToken(m[1] ?? m[2] ?? m[3] ?? "");
+      if (norm) reqCodes.push(norm);
+    }
+    if (reqCodes.length > 0) {
+      const byCh = new Map<string, Set<number>>(chapters.map((c) => [c, new Set<number>()]));
+      for (const line of chapterTsv.split("\n")) {
+        if (!line) continue;
+        const cols = line.split("\t");
+        const ref = cols[0];
+        if (!ref) continue;
+        const codes = (cols[3] ?? "").split(",").filter(Boolean);
+        if (reqCodes.every((rc) => codes.includes(rc))) {
+          const parts = ref.split(".");
+          if (parts.length >= 3) {
+            const set = byCh.get(`${parts[0]}.${parts[1]}`);
+            if (set) set.add(Number(parts[2]));
+          }
+        }
+      }
+      intersect(byCh);
+    }
+  }
+
+  // 2. Explicit verse-scoped `ref in ...` / `ref = ...` clauses (e.g. `ROM.8.28` or `ROM.8.28-30`)
+  const refClausePatterns = [
+    /\bref\s+(?:in|=)\s*\(([^)]+)\)/gi,
+    /\bref\s+(?:in|=)\s*(?!\()("[^"]+"|'[^']+'|[^\s)]+(?:\s+\d+(?::\d+(?:-\d+)?)?)?)/gi,
+  ];
+  for (const re of refClausePatterns) {
+    for (const m of whereExpr.matchAll(re)) {
+      const raw = (m[1] ?? "").trim();
+      if (!raw) continue;
+      const tokens = raw.includes(",") ? raw.split(",") : [raw];
+      let hasVerseLevelToken = false;
+      let allValid = true;
+      const byCh = new Map<string, Set<number>>(chapters.map((c) => [c, new Set<number>()]));
+
+      for (const tok of tokens) {
+        const cleaned = tok.trim().replace(/^["']|["']$/g, "");
+        if (!cleaned) continue;
+        const parsed = parseRefWasm(cleaned);
+        if (!parsed || !parsed.canonical) {
+          allValid = false;
+          break;
+        }
+        if (parsed.startVerse !== null && parsed.startVerse !== undefined) {
+          hasVerseLevelToken = true;
+        }
+        for (const vRef of expandRefWasm(parsed.canonical)) {
+          const p = vRef.split(".");
+          if (p.length >= 3) {
+            const set = byCh.get(`${p[0]}.${p[1]}`);
+            if (set) set.add(Number(p[2]));
+          }
+        }
+      }
+
+      if (allValid && hasVerseLevelToken) {
+        intersect(byCh);
+      }
+    }
+  }
+
+  return narrowed;
 }
 
 /**
@@ -896,7 +1193,7 @@ export interface LibraryQueryExecution {
     readonly elapsedMs: number;
     readonly ioMs?: number;
     readonly wasmMs?: number;
-    readonly shardCache?: "l1" | "l2" | "r2" | "mixed" | "none";
+    readonly shardCache?: "l1" | "l2" | "assets" | "r2" | "mixed" | "none";
     readonly corpusLoaded?: boolean;
     readonly limits: typeof LIBRARY_API_LIMITS;
   };
@@ -997,22 +1294,28 @@ export async function executePublicLibraryQuery(
     };
   }
 
-  if (!env.LIBRARY_BUCKET) {
+  if (!env.LIBRARY_BUCKET && !env.ASSETS) {
     return { status: 503, error: "Open .leaf library storage is not configured on this server." };
   }
 
   const shardOpts: ShardReadOptions = {
+    assets: env.ASSETS,
     cacheOrigin: params.cacheOrigin,
     waitUntil: params.waitUntil,
   };
   const needsCorpus = queryNeedsScriptureCorpus(parts.target, effectiveQuery);
   const categoryFilter = params.category?.trim().toLowerCase() || null;
   const hasExplicitPackOrCat = Boolean((requestedPacks && requestedPacks.length > 0) || categoryFilter);
+  const hints = extractScopeHints(parts.whereExpr);
+  const corpusScope = {
+    chapters: !hints.hasWideScope && hints.chapters.length > 0 ? hints.chapters : undefined,
+    books: hints.books.length > 0 && hints.books.length <= 6 ? hints.books : undefined,
+  };
 
-  // Mode 1a: Full-Bible BSB + Strong's Scripture corpus QL (`verses where ...` / `chapters where ...`)
+  // Mode 1a: Full-Bible or scoped BSB + Strong's Scripture corpus QL (`verses where ...` / `chapters where ...`)
   if ((parts.target === "verses" || parts.target === "chapters") && !hasExplicitPackOrCat) {
     const tIo0 = Date.now();
-    const cRes = await ensureCorpusLoaded(env.LIBRARY_BUCKET, shardOpts);
+    const cRes = await ensureScopedCorpusLoaded(env.LIBRARY_BUCKET, corpusScope, shardOpts);
     const ioMs = Date.now() - tIo0;
     if (!cRes.loaded) {
       return { status: 503, error: "BSB + Strong's Scripture corpus index is currently unavailable." };
@@ -1042,16 +1345,14 @@ export async function executePublicLibraryQuery(
         elapsedMs: Date.now() - t0,
         ioMs,
         wasmMs,
-        shardCache: cRes.r2Reads > 0 ? "r2" : "l1",
+        shardCache: cRes.r2Reads > 0 ? "r2" : env.ASSETS ? "assets" : "l1",
         corpusLoaded: true,
         limits: LIBRARY_API_LIMITS,
       },
     };
   }
 
-  // Extract chapter/book scope hints BEFORE touching R2 so corpus, catalog, chapters/index,
-  // and chapter/global shards all fetch in ONE parallel round-trip instead of 3 sequential waterfalls.
-  const hints = extractScopeHints(parts.whereExpr);
+  // Prefetch scoped corpus, catalog, chapters/index, and chapter/global shards in ONE parallel round-trip.
   const canPrefetchChains = parts.target === "chains";
   const nowMs = Date.now();
   const warmIdx = cachedChapterIdx && cachedChapterIdx.expiresAt > nowMs ? cachedChapterIdx.data : null;
@@ -1072,7 +1373,6 @@ export async function executePublicLibraryQuery(
         prefetchChapters = existing;
       }
     } else if (!hasExplicitPackOrCat && chapterCandidates.length <= 4) {
-      // 1–4 chapters are always safely under the 8 MB budget; prefetch alongside index + corpus.
       prefetchChapters = chapterCandidates;
     }
   }
@@ -1087,8 +1387,8 @@ export async function executePublicLibraryQuery(
   const [corpusRes, catalog, chapterIdx, prefetchedChains, prefetchedXrefs, prefetchedChapterResults] =
     await Promise.all([
       needsCorpus
-        ? ensureCorpusLoaded(env.LIBRARY_BUCKET, shardOpts)
-        : Promise.resolve({ loaded: isCorpusLoadedWasm(), r2Reads: 0 }),
+        ? ensureScopedCorpusLoaded(env.LIBRARY_BUCKET, corpusScope, shardOpts)
+        : Promise.resolve({ loaded: isCorpusLoadedWasm(), r2Reads: 0, chapterTsv: null }),
       loadCatalog(env.LIBRARY_BUCKET, shardOpts),
       loadChaptersIndex(env.LIBRARY_BUCKET, shardOpts),
       canPrefetchChains
@@ -1100,7 +1400,7 @@ export async function executePublicLibraryQuery(
       prefetchChapters.length > 0
         ? Promise.all(
             prefetchChapters.map((ch) =>
-              readCachedGzipR2Text(env.LIBRARY_BUCKET!, `chapters/${ch}.leaf.gz`, shardOpts),
+              readCachedGzipR2Text(env.LIBRARY_BUCKET, `chapters/${ch}.leaf.gz`, shardOpts),
             ),
           )
         : Promise.resolve([] as ShardReadResult[]),
@@ -1231,12 +1531,19 @@ export async function executePublicLibraryQuery(
       existingChapters.map((ch) => {
         const hit = prefetchedMap.get(ch);
         if (hit) return Promise.resolve(hit);
-        return readCachedGzipR2Text(env.LIBRARY_BUCKET!, `chapters/${ch}.leaf.gz`, shardOpts);
+        return readCachedGzipR2Text(env.LIBRARY_BUCKET, `chapters/${ch}.leaf.gz`, shardOpts);
       }),
     );
     if (existingChapters.some((ch) => !prefetchedMap.has(ch))) {
       ioMs += Date.now() - tIoExtra0;
     }
+
+    const narrowedVersesByCh = computeNarrowedVersesByChapter(
+      parts.target,
+      parts.whereExpr,
+      existingChapters,
+      corpusRes.chapterTsv,
+    );
 
     const files: { name: string; source: string }[] = [];
     let rawBytesEvaluated = inlineBytes;
@@ -1244,21 +1551,24 @@ export async function executePublicLibraryQuery(
     let chapterR2Reads = 0;
 
     for (let i = 0; i < existingChapters.length; i++) {
+      const chKey = existingChapters[i]!;
       const shard = shardResults[i];
       if (!shard) continue;
       if (shard.r2Read) chapterR2Reads++;
-      const text = shard.text;
-      if (!text) continue;
-      rawBytesEvaluated += text.length;
+      const rawText = shard.text;
+      if (!rawText) continue;
+      rawBytesEvaluated += rawText.length;
+      const allowedVerses = narrowedVersesByCh?.get(chKey);
+      const effectiveText = allowedVerses ? prefilterChapterLeaf(chKey, rawText, allowedVerses) : rawText;
       if (needsPerPackSplit) {
-        const split = splitChapterShardByPack(text, allowedPackSet);
+        const split = splitChapterShardByPack(effectiveText, allowedPackSet);
         for (const f of split) {
           packIdsSeen.add(f.name);
           files.push(f);
         }
       } else {
-        for (const pid of chapterIdx.chapters[existingChapters[i]]?.packs ?? []) packIdsSeen.add(pid);
-        files.push({ name: `${existingChapters[i]}.leaf`, source: text });
+        for (const pid of chapterIdx.chapters[chKey]?.packs ?? []) packIdsSeen.add(pid);
+        files.push({ name: `${chKey}.leaf`, source: effectiveText });
       }
     }
     if (inlineLeaf.trim().length > 0) {
@@ -1471,10 +1781,14 @@ export async function executePublicLibraryCatalog(
     readonly waitUntil?: (p: Promise<unknown>) => void;
   },
 ): Promise<{ readonly status: number; readonly body: Record<string, unknown> }> {
-  if (!env.LIBRARY_BUCKET) {
+  if (!env.LIBRARY_BUCKET && !env.ASSETS) {
     return { status: 503, body: { ok: false, error: "Open .leaf library is not configured on this server." } };
   }
-  const shardOpts: ShardReadOptions = { cacheOrigin: params.origin, waitUntil: params.waitUntil };
+  const shardOpts: ShardReadOptions = {
+    assets: env.ASSETS,
+    cacheOrigin: params.origin,
+    waitUntil: params.waitUntil,
+  };
   const [catalog, chapterIdx] = await Promise.all([
     loadCatalog(env.LIBRARY_BUCKET, shardOpts),
     loadChaptersIndex(env.LIBRARY_BUCKET, shardOpts),
@@ -1856,6 +2170,7 @@ export async function handlePublicLibraryApiRoute(
       q,
       lang,
       limit,
+      assets: env.ASSETS,
       cacheOrigin: url.origin,
       waitUntil,
     });
@@ -2001,6 +2316,7 @@ export async function handlePublicLibraryApiRoute(
     }
 
     const out = await executeInterlinearPassage(env.LIBRARY_BUCKET, rawRef, {
+      assets: env.ASSETS,
       cacheOrigin: url.origin,
       waitUntil,
     });

@@ -91,7 +91,7 @@ export function resetLibraryLangCachesForTest(): void {
 }
 
 async function readGzipJson<T>(
-  bucket: LibraryR2BucketLike,
+  bucket: LibraryR2BucketLike | undefined,
   key: string,
   opts: ShardReadOptions = {},
 ): Promise<T | null> {
@@ -101,7 +101,7 @@ async function readGzipJson<T>(
 }
 
 async function loadLexicon(
-  bucket: LibraryR2BucketLike,
+  bucket: LibraryR2BucketLike | undefined,
   opts: ShardReadOptions = {},
 ): Promise<CachedLexicon | null> {
   const now = Date.now();
@@ -122,7 +122,7 @@ async function loadLexicon(
 }
 
 async function loadInterlinearBook(
-  bucket: LibraryR2BucketLike,
+  bucket: LibraryR2BucketLike | undefined,
   book: string,
   opts: ShardReadOptions = {},
 ): Promise<RawInterlinearBook | null> {
@@ -170,6 +170,7 @@ export async function executeLexiconLookup(
     readonly q?: string | null;
     readonly lang?: string | null;
     readonly limit?: number;
+    readonly assets?: ShardReadOptions["assets"];
     readonly cacheOrigin?: string;
     readonly waitUntil?: (p: Promise<unknown>) => void;
   },
@@ -177,10 +178,14 @@ export async function executeLexiconLookup(
   readonly status: number;
   readonly body: Record<string, unknown>;
 }> {
-  if (!bucket) {
+  if (!bucket && !params.assets) {
     return { status: 503, body: { ok: false, error: "Lexicon storage is not configured on this server." } };
   }
-  const lex = await loadLexicon(bucket, { cacheOrigin: params.cacheOrigin, waitUntil: params.waitUntil });
+  const lex = await loadLexicon(bucket, {
+    assets: params.assets,
+    cacheOrigin: params.cacheOrigin,
+    waitUntil: params.waitUntil,
+  });
   if (!lex) {
     return { status: 503, body: { ok: false, error: "Strong's lexicon shard is currently unavailable." } };
   }
@@ -296,7 +301,7 @@ export async function executeInterlinearPassage(
   readonly canonicalRef?: string;
   readonly body: Record<string, unknown>;
 }> {
-  if (!bucket) {
+  if (!bucket && !opts.assets) {
     return { status: 503, body: { ok: false, error: "Interlinear storage is not configured on this server." } };
   }
   const trimmed = rawRef.trim();

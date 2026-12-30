@@ -5111,6 +5111,77 @@ async function run() {
       "notes where ref in ROM.8 and strongs = G4151 must filter 49-pack chapter notes by Strong's G4151",
     );
 
+    // 22j2. Static edge shards (`env.ASSETS` `/ql-shards/*.gzbin`), per-book sliced corpus, and full-corpus upgrade
+    resetLibraryApiCachesForTest();
+    const romOnlyBookTsvGz = zlib.gzipSync(
+      Buffer.from(
+        [
+          "ROM.8.15\tFor you did not receive a spirit of slavery that returns you to fear, but you received the Spirit of sonship.\tFor ye have not received the spirit of bondage again to fear; but ye have received the Spirit of adoption.\tG4151,G5206\tSpirit",
+          "ROM.8.28\tAnd we know that God works all things together for the good of those who love Him.\tAnd we know that all things work together for good to them that love God.\tG2316,G18\tGod",
+        ].join("\n") + "\n",
+      ),
+    );
+    const staticShardMap = new Map<string, Uint8Array>();
+    for (const [k, v] of r2Objects) {
+      staticShardMap.set(`/ql-shards/${k.replace(/\.gz$/, ".gzbin")}`, v);
+    }
+    staticShardMap.set("/ql-shards/corpus/books/ROM.tsv.gzbin", romOnlyBookTsvGz);
+
+    const staticAssetsEnv = {
+      ...mockEnv,
+      ASSETS: {
+        async fetch(req: Request | string) {
+          const u = new URL(typeof req === "string" ? req : req.url);
+          const buf = staticShardMap.get(u.pathname);
+          if (buf) return new Response(new Uint8Array(buf), { status: 200 });
+          return new Response("not found", { status: 404 });
+        },
+      },
+    };
+
+    const r2BeforeStaticCold = r2GetCount;
+    const staticColdRes = await workerDefault.fetch(
+      new Request(
+        `https://interleaf.bible/v1/library/query?q=${encodeURIComponent("notes where ref in ROM.8 and strongs = G4151 group by by")}`,
+      ),
+      staticAssetsEnv,
+      strictCtx,
+    );
+    assert(staticColdRes.status === 200, "cold query over env.ASSETS shards must return 200");
+    const staticColdJson = (await staticColdRes.json()) as {
+      ok: boolean;
+      total: number;
+      meta: { r2Reads: number; shardCache?: string };
+    };
+    assert(
+      r2GetCount === r2BeforeStaticCold &&
+        staticColdJson.meta.r2Reads === 0 &&
+        staticColdJson.meta.shardCache === "assets" &&
+        staticColdJson.total === 2,
+      `cold env.ASSETS Strong's query must use 0 R2 reads and shardCache='assets' (r2Delta=${r2GetCount - r2BeforeStaticCold}, meta=${JSON.stringify(staticColdJson.meta)}, total=${staticColdJson.total})`,
+    );
+
+    const staticWholeBibleRes = await workerDefault.fetch(
+      new Request(
+        `https://interleaf.bible/v1/library/query?q=${encodeURIComponent("verses where strongs = H2617")}`,
+      ),
+      staticAssetsEnv,
+      strictCtx,
+    );
+    const staticWholeBibleJson = (await staticWholeBibleRes.json()) as {
+      ok: boolean;
+      total: number;
+      items: { ref: string }[];
+      meta: { r2Reads: number };
+    };
+    assert(
+      r2GetCount === r2BeforeStaticCold &&
+        staticWholeBibleJson.ok &&
+        staticWholeBibleJson.total === 1 &&
+        staticWholeBibleJson.items[0]?.ref === "PSA.23.6",
+      "whole-Bible verses query after sliced book load must upgrade WASM corpus to full without R2 reads",
+    );
+
     // 22k. Interactive QL Workbench routes (`/ql`, `/query`, and `Accept: text/markdown` negotiation)
     const qlAssetsEnv = {
       ...mockEnv,
