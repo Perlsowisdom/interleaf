@@ -517,8 +517,9 @@ class MockComponent {
 class MockBase extends MockComponent {
   constructor(app, manifest) { super(); this.app = app; this.manifest = manifest; }
 }
-const registered = { views: [], viewCreators: {}, exts: [], blocks: [], commands: [], commandMap: {}, protocols: [] };
+const registered = { views: [], viewCreators: {}, exts: [], blocks: [], commands: [], commandMap: {}, protocols: [], settingTabs: [] };
 let activeView = null;
+const renderedSettings = [];
 require.cache["obsidian"] = {
   id: "obsidian",
   filename: "obsidian",
@@ -532,7 +533,7 @@ require.cache["obsidian"] = {
       saveData() { return Promise.resolve(); }
       addCommand(c) { registered.commands.push(c.id); registered.commandMap[c.id] = c; return c; }
       addStatusBarItem() { return makeEl(); }
-      addSettingTab() {}
+      addSettingTab(tab) { registered.settingTabs.push(tab); }
       registerView(t, creator) { registered.views.push(t); registered.viewCreators[t] = creator; }
       registerExtensions(exts, t) { registered.exts.push([exts, t]); }
       registerObsidianProtocolHandler(action) { registered.protocols.push(action); }
@@ -563,8 +564,46 @@ require.cache["obsidian"] = {
       requestSave() { this.saveCount++; }
     },
     WorkspaceLeaf: class {},
-    PluginSettingTab: class {},
-    Setting: class {},
+    PluginSettingTab: class {
+      constructor(app, plugin) {
+        this.app = app;
+        this.plugin = plugin;
+        this.containerEl = makeEl();
+      }
+    },
+    Setting: class {
+      constructor() {
+        this.name = "";
+        this.desc = "";
+        this.isHeading = false;
+        this.dropdownOptions = [];
+        this.settingEl = { isConnected: true };
+        this.descEl = { setText: (t) => { this.desc = t; } };
+        renderedSettings.push(this);
+      }
+      setName(n) { this.name = n; return this; }
+      setDesc(d) { this.desc = d; return this; }
+      setHeading() { this.isHeading = true; return this; }
+      addText(cb) {
+        const t = { inputEl: { type: "text", addEventListener() {} }, setPlaceholder() { return this; }, setValue() { return this; }, onChange() { return this; } };
+        cb(t);
+        return this;
+      }
+      addDropdown(cb) {
+        const dd = {
+          addOption: (v, label) => { this.dropdownOptions.push([v, label]); return dd; },
+          setValue: () => dd,
+          onChange: () => dd,
+        };
+        cb(dd);
+        return this;
+      }
+      addButton(cb) {
+        const b = { buttonEl: {}, setButtonText() { return this; }, setCta() { return this; }, setWarning() { return this; }, setDisabled() { return this; }, onClick() { return this; } };
+        cb(b);
+        return this;
+      }
+    },
     Notice: class {},
     Menu: class {
       constructor() { this.titles = []; }
@@ -754,10 +793,57 @@ const sampleDoc = process.argv[2];
     throw new Error("Format command must stay enabled for unrelated local .leaf files");
   }
   await view.onClose();
+
+  // Verify settings clarity, progressive disclosure, and impossible-state removal
+  const tab = registered.settingTabs[0];
+  if (!tab) throw new Error("Plugin did not register InterleafSettingTab");
+  // 1) Read-only API key connected: hide Two-way option, plain author/origin values, zero internal jargon
+  p.settings.actor = "human:reader";
+  if (tab.getControlValue("actor") !== "") {
+    throw new Error("Default human:reader author must display blank with placeholder");
+  }
+  p.settings.actor = "human:dylan";
+  if (tab.getControlValue("actor") !== "dylan") {
+    throw new Error("Human author input must omit human: prefix");
+  }
+  if (tab.getControlValue("remoteSync.origin") !== "") {
+    throw new Error("Default sync server origin must display blank with placeholder");
+  }
+  const defs = tab.getSettingDefinitions();
+  const syncGroup = defs.find((d) => d.type === "group" && d.id === "remote-sync");
+  const findItem = (id) => syncGroup.items.find((it) => it.id === id);
+  if (findItem("remote-pat").visible() !== false || findItem("remote-sync-mode").visible() !== true || findItem("remote-vault-path").visible() !== true) {
+    throw new Error("Connected settings must hide API key input and show Sync mode + Synced .leaf file");
+  }
+  renderedSettings.length = 0;
+  tab.display();
+  const roSyncMode = renderedSettings.find((s) => s.name === "Sync mode");
+  if (!roSyncMode || roSyncMode.dropdownOptions.some(([v]) => v === "two-way")) {
+    throw new Error("Read-only API key must omit Two-way from Sync mode dropdown: " + JSON.stringify(roSyncMode && roSyncMode.dropdownOptions));
+  }
+  for (const s of renderedSettings) {
+    if (/Durable Object|Interleaf Worker|Rust 3-way|\`by\`|rev #/i.test(s.desc)) {
+      throw new Error("Settings copy leaked internal jargon: " + s.desc);
+    }
+  }
+  // 2) Disconnected: show API key, hide Sync mode & Synced .leaf file
+  p.settings.remoteSync = { ...p.settings.remoteSync, accessToken: "", mode: "off", authKind: "", scopes: [] };
+  if (findItem("remote-pat").visible() !== true || findItem("remote-sync-mode").visible() !== false || findItem("remote-vault-path").visible() !== false) {
+    throw new Error("Disconnected settings must hide Sync mode and Synced .leaf file");
+  }
+  // 3) Connected with OAuth (writable): Sync mode includes Two-way
+  p.settings.remoteSync = { ...p.settings.remoteSync, accessToken: "oauth_tok", mode: "two-way", authKind: "oauth", scopes: ["read", "leaf:write"] };
+  renderedSettings.length = 0;
+  tab.display();
+  const rwSyncMode = renderedSettings.find((s) => s.name === "Sync mode");
+  if (!rwSyncMode || !rwSyncMode.dropdownOptions.some(([v]) => v === "two-way")) {
+    throw new Error("Writable OAuth session must include Two-way in Sync mode dropdown");
+  }
+  tab.hide();
 })().catch((err) => { console.error(err); process.exit(1); });
 `;
 run("node", ["-e", smokeScript, obsBundlePath, docSrc]);
-checks += 18;
+checks += 26;
 
 // 8. Verify standalone Obsidian Community Plugins mirror staging has zero monorepo imports
 const mirrorTmp = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-obs-mirror-check-"));
