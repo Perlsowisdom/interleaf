@@ -1904,7 +1904,7 @@ async function tryBloodQlContainer(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), BLOOD_QL_TIMEOUT_MS);
   try {
-    const stub = ns.get(ns.idFromName("primary-enam"), { locationHint: "enam" });
+    const stub = ns.get(ns.idFromName("primary"), { locationHint: "enam" });
     const upstream = await stub.fetch(
       new Request(`https://blood-ql.internal${pathAndQuery}`, {
         method: "GET",
