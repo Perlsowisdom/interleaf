@@ -18,7 +18,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,14 @@ const MAX_QUERY_LEN: usize = 512;
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 500;
 const CHAPTER_LRU_MAX_BYTES: usize = 96 * 1024 * 1024;
+// Bounded concurrency guardrails for the single 0.25 vCPU / 1 GiB Firecracker container:
+// - Fixed 16-thread connection pool + bounded queue of 16 sockets (eliminates unbounded thread::spawn).
+// - Hard 4-slot active query semaphore (`QueryLimiter`) bounds peak scratch RAM (< 400 MiB) and
+//   keeps `/health` completely unblocked while preventing CPU thrashing on burst cache misses.
+const WORKER_POOL_THREADS: usize = 16;
+const MAX_QUEUED_CONNECTIONS: usize = 16;
+const MAX_CONCURRENT_QUERIES: usize = 4;
+const QUERY_PERMIT_WAIT_MS: u64 = 2_500;
 // Compact 7-gram `[a-z ]` chapter bitset index: 131,072 hashed buckets x 22 u64 words (up to 1,408
 // chapters) = 22.0 MiB constant RAM, 0 false negatives, ~1 us lookup. 7-grams eliminate accidental
 // English n-gram co-occurrence across 220 KB chapters (e.g. `"aith al"` / `"ith alo"` / `"th alon"`
@@ -750,6 +758,52 @@ impl ChapterLru {
     }
 }
 
+struct QueryLimiter {
+    max: usize,
+    active: Mutex<usize>,
+    cv: Condvar,
+}
+
+struct QueryPermit<'a> {
+    limiter: &'a QueryLimiter,
+}
+
+impl Drop for QueryPermit<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.limiter.active.lock() {
+            *g = g.saturating_sub(1);
+            self.limiter.cv.notify_one();
+        }
+    }
+}
+
+impl QueryLimiter {
+    fn new(max: usize) -> Self {
+        Self {
+            max,
+            active: Mutex::new(0),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self, timeout: Duration) -> Option<QueryPermit<'_>> {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.active.lock().ok()?;
+        while *guard >= self.max {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                return None;
+            };
+            let (g, res) = self.cv.wait_timeout(guard, rem).ok()?;
+            guard = g;
+            if res.timed_out() && *guard >= self.max {
+                return None;
+            }
+        }
+        *guard += 1;
+        Some(QueryPermit { limiter: self })
+    }
+}
+
 struct ServerState {
     data_dir: PathBuf,
     chapter_keys: Vec<String>,
@@ -767,6 +821,7 @@ struct ServerState {
     typed_xrefs_doc: ParsedDocument,
     typed_xrefs_raw_bytes: usize,
     lru: Mutex<ChapterLru>,
+    query_limiter: QueryLimiter,
     boot_ms: u64,
 }
 
@@ -879,6 +934,7 @@ impl ServerState {
             typed_xrefs_doc,
             typed_xrefs_raw_bytes,
             lru: Mutex::new(ChapterLru::new(CHAPTER_LRU_MAX_BYTES)),
+            query_limiter: QueryLimiter::new(MAX_CONCURRENT_QUERIES),
             boot_ms,
         })
     }
@@ -1657,6 +1713,7 @@ fn write_http_response(
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let conn = if keep_alive { "keep-alive" } else { "close" };
@@ -1671,18 +1728,24 @@ fn write_http_response(
 
 fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) {
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
 
     let Ok(cloned) = stream.try_clone() else { return };
     let mut reader = BufReader::new(cloned);
+    let mut reqs_on_conn = 0usize;
 
     loop {
+        if reqs_on_conn > 0 {
+            // Short idle timeout between keep-alive requests so idle sockets never pin pool threads.
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        }
         let mut req_line = String::new();
         match reader.read_line(&mut req_line) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
+        reqs_on_conn += 1;
         let req_line = req_line.trim_end_matches(['\r', '\n']);
         if req_line.is_empty() {
             continue;
@@ -1748,15 +1811,25 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) {
             } else if q.len() > MAX_QUERY_LEN {
                 (400, "{\"ok\":false,\"error\":\"Query exceeds 512 characters.\"}\n".to_string(), 0)
             } else {
-                let packs = params.get("packs").map(|s| s.as_str()).unwrap_or("");
-                let category = params.get("category").map(|s| s.as_str()).unwrap_or("");
-                let limit = params
-                    .get("limit")
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .map(|n| n.clamp(1, MAX_LIMIT));
-                let exec = state.execute_query(q, packs, category, limit);
-                let (st, json) = render_openapi_json(&exec);
-                (st, json, exec.elapsed_us)
+                match state.query_limiter.acquire(Duration::from_millis(QUERY_PERMIT_WAIT_MS)) {
+                    None => (
+                        503,
+                        "{\"ok\":false,\"error\":\"Library QL server busy; retry or fall back to edge WASM.\"}\n"
+                            .to_string(),
+                        0,
+                    ),
+                    Some(_permit) => {
+                        let packs = params.get("packs").map(|s| s.as_str()).unwrap_or("");
+                        let category = params.get("category").map(|s| s.as_str()).unwrap_or("");
+                        let limit = params
+                            .get("limit")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .map(|n| n.clamp(1, MAX_LIMIT));
+                        let exec = state.execute_query(q, packs, category, limit);
+                        let (st, json) = render_openapi_json(&exec);
+                        (st, json, exec.elapsed_us)
+                    }
+                }
             }
         } else if let Some(raw_ref_enc) = path.strip_prefix("/v1/library/passage/") {
             let raw_ref = percent_decode(raw_ref_enc);
@@ -1769,29 +1842,37 @@ fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) {
                     ),
                     0,
                 ),
-                Some(pr) => {
-                    let target_raw = params.get("target").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
-                    let t_kw = match target_raw.as_str() {
-                        "notes" | "xrefs" | "chains" | "marks" | "reads" | "artifacts" => target_raw.as_str(),
-                        _ => "artifacts",
-                    };
-                    let by_filter = params.get("by").map(|s| s.trim()).unwrap_or("");
-                    let limit = params
-                        .get("limit")
-                        .and_then(|s| s.parse::<usize>().ok())
-                        .unwrap_or(DEFAULT_LIMIT)
-                        .clamp(1, MAX_LIMIT);
-                    let ql = if !by_filter.is_empty() {
-                        format!("{t_kw} where ref in {} and by = {by_filter} limit {limit}", pr.canonical)
-                    } else {
-                        format!("{t_kw} where ref in {} limit {limit}", pr.canonical)
-                    };
-                    let packs = params.get("packs").map(|s| s.as_str()).unwrap_or("");
-                    let category = params.get("category").map(|s| s.as_str()).unwrap_or("");
-                    let exec = state.execute_query(&ql, packs, category, Some(limit));
-                    let (st, json) = render_openapi_json(&exec);
-                    (st, json, exec.elapsed_us)
-                }
+                Some(pr) => match state.query_limiter.acquire(Duration::from_millis(QUERY_PERMIT_WAIT_MS)) {
+                    None => (
+                        503,
+                        "{\"ok\":false,\"error\":\"Library QL server busy; retry or fall back to edge WASM.\"}\n"
+                            .to_string(),
+                        0,
+                    ),
+                    Some(_permit) => {
+                        let target_raw = params.get("target").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+                        let t_kw = match target_raw.as_str() {
+                            "notes" | "xrefs" | "chains" | "marks" | "reads" | "artifacts" => target_raw.as_str(),
+                            _ => "artifacts",
+                        };
+                        let by_filter = params.get("by").map(|s| s.trim()).unwrap_or("");
+                        let limit = params
+                            .get("limit")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(DEFAULT_LIMIT)
+                            .clamp(1, MAX_LIMIT);
+                        let ql = if !by_filter.is_empty() {
+                            format!("{t_kw} where ref in {} and by = {by_filter} limit {limit}", pr.canonical)
+                        } else {
+                            format!("{t_kw} where ref in {} limit {limit}", pr.canonical)
+                        };
+                        let packs = params.get("packs").map(|s| s.as_str()).unwrap_or("");
+                        let category = params.get("category").map(|s| s.as_str()).unwrap_or("");
+                        let exec = state.execute_query(&ql, packs, category, Some(limit));
+                        let (st, json) = render_openapi_json(&exec);
+                        (st, json, exec.elapsed_us)
+                    }
+                },
             }
         } else {
             (404, "{\"ok\":false,\"error\":\"Not Found\"}\n".to_string(), 0)
@@ -1833,12 +1914,39 @@ fn main() {
         eprintln!("fatal: bind {addr}: {e}");
         std::process::exit(1);
     });
-    eprintln!("Listening on http://{addr}/");
+    eprintln!(
+        "Listening on http://{addr}/ (pool={WORKER_POOL_THREADS}, queue={MAX_QUEUED_CONNECTIONS}, max_queries={MAX_CONCURRENT_QUERIES})"
+    );
+
+    let (tx, rx) = mpsc::sync_channel::<TcpStream>(MAX_QUEUED_CONNECTIONS);
+    let shared_rx = Arc::new(Mutex::new(rx));
+    for _ in 0..WORKER_POOL_THREADS {
+        let worker_rx = Arc::clone(&shared_rx);
+        let st = Arc::clone(&state);
+        thread::spawn(move || loop {
+            let stream = {
+                let Ok(guard) = worker_rx.lock() else { return };
+                match guard.recv() {
+                    Ok(s) => s,
+                    Err(_) => return,
+                }
+            };
+            handle_connection(stream, Arc::clone(&st));
+        });
+    }
 
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else { continue };
-        let st = Arc::clone(&state);
-        thread::spawn(move || handle_connection(stream, st));
+        if let Err(mpsc::TrySendError::Full(mut rejected)) = tx.try_send(stream) {
+            let _ = write_http_response(
+                &mut rejected,
+                503,
+                "{\"ok\":false,\"error\":\"Library QL connection queue full.\"}\n",
+                0,
+                false,
+            );
+            continue;
+        }
     }
 }
 
@@ -1883,6 +1991,18 @@ mod tests {
         assert!(glob_match("source:*chrysostom*", "source:john-chrysostom"));
         assert!(glob_match("source:chrysostom*", "source:chrysostom-homilies"));
         assert!(!glob_match("source:rashi*", "source:augustine"));
+    }
+
+    #[test]
+    fn query_limiter_bounds_concurrency() {
+        let lim = QueryLimiter::new(2);
+        let p1 = lim.acquire(Duration::from_millis(50));
+        let p2 = lim.acquire(Duration::from_millis(50));
+        assert!(p1.is_some() && p2.is_some());
+        assert!(lim.acquire(Duration::from_millis(15)).is_none());
+        drop(p1);
+        assert!(lim.acquire(Duration::from_millis(50)).is_some());
+        drop(p2);
     }
 
     #[test]

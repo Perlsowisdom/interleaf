@@ -5869,6 +5869,63 @@ async function run() {
         `Container warming on container-only query must retry once with X-Wait-Ready: 1 and return 200; got status=${warmingRetryRes.status}, retries=${waitReadyRetries}`,
       );
 
+      // 6. BloodQlDO single-flight coalescing + MAX_INFLIGHT=4 burst overflow
+      const { BloodQlDO } = await import("../worker/blood-ql-do");
+      let portCalls = 0;
+      let releaseGate!: () => void;
+      const gateP = new Promise<void>((r) => {
+        releaseGate = r;
+      });
+      const mockContainer = {
+        running: true,
+        start() {},
+        async monitor() {},
+        async setInactivityTimeout() {},
+        getTcpPort() {
+          return {
+            fetch: async (req: Request) => {
+              portCalls += 1;
+              await gateP;
+              const u = new URL(req.url);
+              return new Response(JSON.stringify({ ok: true, q: u.searchParams.get("q") }), {
+                status: 200,
+                headers: { "content-type": "application/json", "x-engine": "interleaf-core-rust", "x-query-us": "500" },
+              });
+            },
+          };
+        },
+      };
+      const doInst = new BloodQlDO({
+        container: mockContainer,
+        storage: { setAlarm: async () => {} },
+        waitUntil: () => {},
+      });
+
+      // Fire 6 identical concurrent requests -> single-flight collapses all 6 into 1 container call
+      const sameUrl = "https://blood-ql.internal/v1/library/query?q=same";
+      const coalescedReqs = Array.from({ length: 6 }, () => doInst.fetch(new Request(sameUrl)));
+      // Fire 3 more distinct requests (total 4 active slots) + 5th distinct request (must fail-fast 503 busy)
+      const d2 = doInst.fetch(new Request("https://blood-ql.internal/v1/library/query?q=d2"));
+      const d3 = doInst.fetch(new Request("https://blood-ql.internal/v1/library/query?q=d3"));
+      const d4 = doInst.fetch(new Request("https://blood-ql.internal/v1/library/query?q=d4"));
+      const overflowRes = await doInst.fetch(new Request("https://blood-ql.internal/v1/library/query?q=d5"));
+      assert(
+        overflowRes.status === 503 && overflowRes.headers.get("x-blood-status") === "busy",
+        `5th distinct concurrent request must fail-fast 503 busy; got status=${overflowRes.status}, hdr=${overflowRes.headers.get("x-blood-status")}`,
+      );
+
+      releaseGate();
+      const [cRes, r2, r3, r4] = await Promise.all([Promise.all(coalescedReqs), d2, d3, d4]);
+      assert(
+        portCalls === 4 &&
+          cRes.every((r) => r.status === 200) &&
+          cRes.filter((r) => r.headers.get("x-coalesced") === "1").length === 5 &&
+          r2.status === 200 &&
+          r3.status === 200 &&
+          r4.status === 200,
+        `BloodQlDO must coalesce 6 identical queries into 1 call and admit 4 distinct slots; portCalls=${portCalls}`,
+      );
+
       // MCP / executePublicLibraryQuery escalates unbounded whole-Bible WASM 422 queries to Blood
       const mcpUnboundedRes = await workerDefault.fetch(
         new Request("https://interleaf.bible/mcp/public", {

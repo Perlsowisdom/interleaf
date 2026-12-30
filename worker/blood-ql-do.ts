@@ -45,6 +45,15 @@ const READY_TIMEOUT_MS = 15_000;
 // Excess requests return 503 so the Worker seamlessly falls back to static-asset WASM,
 // bounding worst-case container active CPU cost to ~$0.00-$0.25/mo even under a botnet flood.
 const MAX_CONTAINER_REQ_PER_MIN = 120;
+// Max distinct queries actively running inside the single 0.25 vCPU container at once.
+// Prevents burst thrashing while single-flight coalescing shares identical in-flight queries.
+const MAX_INFLIGHT = 4;
+
+interface CoalescedReply {
+  readonly status: number;
+  readonly body: ArrayBuffer;
+  readonly headers: readonly (readonly [string, string])[];
+}
 
 export class BloodQlDO {
   private readonly ctx: BloodQlDOStateLike;
@@ -53,6 +62,8 @@ export class BloodQlDO {
   private lastKeepAliveAt = 0;
   private windowStartMs = 0;
   private windowCount = 0;
+  private activeInflight = 0;
+  private readonly inflight = new Map<string, Promise<CoalescedReply>>();
 
   constructor(ctx: BloodQlDOStateLike, _env?: unknown) {
     this.ctx = ctx;
@@ -172,10 +183,47 @@ export class BloodQlDO {
     }
 
     const reqUrl = new URL(request.url);
+    const isCoalesceable =
+      reqUrl.pathname !== "/health" && (request.method === "GET" || request.method === "HEAD");
+    const flightKey = isCoalesceable ? `${reqUrl.pathname}${reqUrl.search}` : null;
+
+    // Single-flight coalescing: if an identical cache-miss query is already running in the
+    // container, join its Promise at 0 extra container CPU/RAM/budget cost (eliminates
+    // thundering-herd spikes on popular cold queries).
+    if (flightKey) {
+      const existing = this.inflight.get(flightKey);
+      if (existing) {
+        const reply = await existing;
+        const h = new Headers(reply.headers as [string, string][]);
+        h.set("X-Coalesced", "1");
+        return new Response(request.method === "HEAD" ? null : reply.body.slice(0), {
+          status: reply.status,
+          headers: h,
+        });
+      }
+    }
+
     if (!this.checkGlobalBudget(reqUrl.pathname)) {
       return new Response(JSON.stringify({ ok: false, error: "Blood QL container budget saturated; falling back." }), {
         status: 503,
-        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Blood-Status": "budget",
+        },
+      });
+    }
+
+    // Hard burst-concurrency guard: keep at most MAX_INFLIGHT distinct queries running on the
+    // 0.25 vCPU container so bursts spill cleanly (<1ms) to stateless edge WASM instead of thrashing.
+    if (reqUrl.pathname !== "/health" && this.activeInflight >= MAX_INFLIGHT) {
+      return new Response(JSON.stringify({ ok: false, error: "Blood QL container busy; falling back." }), {
+        status: 503,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Blood-Status": "busy",
+        },
       });
     }
 
@@ -197,57 +245,83 @@ export class BloodQlDO {
       });
     }
 
-    let port: BloodContainerFetcherLike;
-    if (reqUrl.pathname === "/health" || (!container.running && waitReady)) {
-      try {
-        const readyP = this.ensureReady();
-        this.ctx.waitUntil?.(readyP.catch(() => {}));
-        port = await readyP;
-      } catch (err) {
-        return new Response(
-          JSON.stringify({
+    const executeForward = async (): Promise<CoalescedReply> => {
+      let port: BloodContainerFetcherLike;
+      if (reqUrl.pathname === "/health" || (!container.running && waitReady)) {
+        try {
+          const readyP = this.ensureReady();
+          this.ctx.waitUntil?.(readyP.catch(() => {}));
+          port = await readyP;
+        } catch (err) {
+          const msg = JSON.stringify({
             ok: false,
             error: err instanceof Error ? err.message : "Blood QL container starting.",
-          }),
-          {
+          });
+          return {
             status: 503,
-            headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
-          },
-        );
+            body: new TextEncoder().encode(msg).buffer as ArrayBuffer,
+            headers: [
+              ["content-type", "application/json; charset=utf-8"],
+              ["cache-control", "no-store"],
+            ],
+          };
+        }
+      } else {
+        // Container is already running (even after DO hibernation): forward directly with 0 extra /health RTT
+        this.refreshInactivityAndAlarm(container);
+        port = container.getTcpPort(BLOOD_QL_PORT);
       }
-    } else {
-      // Container is already running (even after DO hibernation): forward directly with 0 extra /health RTT
-      this.refreshInactivityAndAlarm(container);
-      port = container.getTcpPort(BLOOD_QL_PORT);
-    }
 
-    const targetUrl = `http://container${reqUrl.pathname}${reqUrl.search}`;
-    const headers = new Headers(request.headers);
-    headers.delete("host");
-    headers.delete("x-wait-ready");
-    const forwarded = new Request(targetUrl, {
-      method: request.method,
-      headers,
-      body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
-    });
+      const targetUrl = `http://container${reqUrl.pathname}${reqUrl.search}`;
+      const headers = new Headers(request.headers);
+      headers.delete("host");
+      headers.delete("x-wait-ready");
+      const forwarded = new Request(targetUrl, {
+        method: request.method === "HEAD" ? "GET" : request.method,
+        headers,
+        body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+      });
 
-    try {
-      const res = await port.fetch(forwarded);
-      if (res.ok) this.ready = true;
-      return res;
-    } catch (err) {
-      this.ready = false;
-      this.ctx.waitUntil?.(this.ensureReady().catch(() => {}));
-      return new Response(
-        JSON.stringify({
+      try {
+        const res = await port.fetch(forwarded);
+        if (res.ok) this.ready = true;
+        const body = await res.arrayBuffer();
+        const copiedHeaders: [string, string][] = [];
+        for (const key of ["content-type", "x-engine", "x-query-us", "cache-control"]) {
+          const v = res.headers.get(key);
+          if (v) copiedHeaders.push([key, v]);
+        }
+        return { status: res.status, body, headers: copiedHeaders };
+      } catch (err) {
+        this.ready = false;
+        this.ctx.waitUntil?.(this.ensureReady().catch(() => {}));
+        const msg = JSON.stringify({
           ok: false,
           error: err instanceof Error ? err.message : "Blood QL container connection failed.",
-        }),
-        {
+        });
+        return {
           status: 503,
-          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
-        },
-      );
-    }
+          body: new TextEncoder().encode(msg).buffer as ArrayBuffer,
+          headers: [
+            ["content-type", "application/json; charset=utf-8"],
+            ["cache-control", "no-store"],
+          ],
+        };
+      }
+    };
+
+    const isTracked = reqUrl.pathname !== "/health";
+    if (isTracked) this.activeInflight += 1;
+    const flightP = executeForward().finally(() => {
+      if (isTracked) this.activeInflight = Math.max(0, this.activeInflight - 1);
+      if (flightKey) this.inflight.delete(flightKey);
+    });
+    if (flightKey) this.inflight.set(flightKey, flightP);
+
+    const reply = await flightP;
+    return new Response(request.method === "HEAD" ? null : reply.body.slice(0), {
+      status: reply.status,
+      headers: new Headers(reply.headers as [string, string][]),
+    });
   }
 }
