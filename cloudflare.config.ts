@@ -29,7 +29,7 @@ const DISABLE_BLOOD_CONTAINER = envStr("INTERLEAF_DISABLE_CONTAINER") === "1";
 const bloodQlContainer = defineContainer({
   name: "interleaf-blood-ql",
   image: {
-    dockerfile: "./containers/blood-ql/Dockerfile",
+    dockerfile: "./containers/library-ql/Dockerfile",
     buildContext: ".",
   },
   instanceType: "basic",

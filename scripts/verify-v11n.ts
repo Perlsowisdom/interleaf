@@ -1303,6 +1303,187 @@ for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
     coldBackupSrc.includes('"cold_backup_v1"'),
     "worker/cold-backup.ts must preserve persistent leaf_meta key \"cold_backup_v1\"",
   );
+
+  // 5f-8. Supply-chain & toolchain drift enforcement across Dockerfiles, shard hydrator, and CI/release workflows.
+  // Requires @sha256 digests on all Dockerfile FROM base images, sha256sum -c on curl/wget binary downloads,
+  // a pinned 40-char commit SHA for dpshde/interleaf-library synced with scripts/sync-ql-shards.mjs,
+  // and single-sourced toolchain version/SHA alignment across CI, release.yml, and Dockerfiles.
+  {
+    const contractSrc = readRepoFile("scripts/library-contract.mjs");
+    const libShaMatch = /export\s+const\s+INTERLEAF_LIBRARY_COMMIT_SHA\s*=\s*"([0-9a-f]{40})"/.exec(contractSrc);
+    assert(
+      Boolean(libShaMatch),
+      "scripts/library-contract.mjs must export INTERLEAF_LIBRARY_COMMIT_SHA pinned to a 40-char lowercase hex commit SHA",
+    );
+    const pinnedLibSha = libShaMatch![1]!;
+
+    const syncShardsSrc = readRepoFile("scripts/sync-ql-shards.mjs");
+    assert(
+      syncShardsSrc.includes("INTERLEAF_LIBRARY_COMMIT_SHA"),
+      "scripts/sync-ql-shards.mjs must reference INTERLEAF_LIBRARY_COMMIT_SHA from scripts/library-contract.mjs",
+    );
+
+    assert(
+      !fs.existsSync(path.join(ROOT, "containers/blood-ql")),
+      "containers/blood-ql must stay removed; container QL server must link single-source crates/interleaf-core (ADR 0003 / ADR 0014)",
+    );
+
+    const findDockerfiles = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (
+          entry.name === "node_modules" ||
+          entry.name === ".git" ||
+          entry.name === "dist" ||
+          entry.name === "target" ||
+          entry.name === ".cloudflare" ||
+          entry.name === "public" ||
+          entry.name === "exports"
+        ) {
+          continue;
+        }
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          out.push(...findDockerfiles(full));
+        } else if (/^Dockerfile(?:\..+)?$/.test(entry.name)) {
+          out.push(path.relative(ROOT, full).replace(/\\/g, "/"));
+        }
+      }
+      return out.sort();
+    };
+
+    const dockerfiles = findDockerfiles(ROOT);
+    assert(
+      dockerfiles.includes("containers/library-ql/Dockerfile") && dockerfiles.includes("cli/Dockerfile.ssh"),
+      `Expected containers/library-ql/Dockerfile and cli/Dockerfile.ssh in discovered Dockerfiles; got ${dockerfiles.join(", ")}`,
+    );
+
+    const parseMinorTuple = (ver: string): [number, number] => {
+      const m = /^(\d+)\.(\d+)/.exec(ver.trim());
+      assert(Boolean(m), `Invalid semver tuple: ${ver}`);
+      return [Number(m![1]), Number(m![2])];
+    };
+    const gteMinor = (a: [number, number], b: [number, number]): boolean =>
+      a[0] > b[0] || (a[0] === b[0] && a[1] >= b[1]);
+
+    for (const dfRel of dockerfiles) {
+      const dfSrc = readRepoFile(dfRel);
+      const stageAliases = new Set<string>(["scratch"]);
+      for (const rawLine of dfSrc.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        const fromMatch = /^FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?/i.exec(line);
+        if (fromMatch) {
+          const imageRef = fromMatch[1]!;
+          const alias = fromMatch[2];
+          if (!stageAliases.has(imageRef)) {
+            assert(
+              /@sha256:[0-9a-f]{64}$/.test(imageRef),
+              `${dfRel}: FROM base image '${imageRef}' must be pinned with an immutable @sha256:<64-hex> digest`,
+            );
+          }
+          if (alias) stageAliases.add(alias);
+        }
+      }
+
+      // Every curl/wget binary or archive download in a Dockerfile must verify sha256sum -c
+      const logicalLines = dfSrc.replace(/\\\r?\n/g, " ").split(/\r?\n/);
+      for (const logical of logicalLines) {
+        if (
+          /\b(?:curl|wget)\b/.test(logical) &&
+          /https?:\/\/[^\s"']*(?:\.tar\.gz|\.tgz|\.zip|\.deb|\.rpm|\/releases\/download\/)/i.test(logical)
+        ) {
+          assert(
+            /\b(?:sha256sum|shasum\s+-a\s+256)\s+-c\b/.test(logical),
+            `${dfRel}: binary/archive download via curl/wget must verify checksum with 'sha256sum -c'`,
+          );
+        }
+      }
+
+      // Any reference to dpshde/interleaf-library must pin the exact 40-char INTERLEAF_LIBRARY_COMMIT_SHA
+      if (dfSrc.includes("interleaf-library")) {
+        assert(
+          !/--branch\s+(?:main|master)\b|refs\/heads\/(?:main|master)/i.test(dfSrc),
+          `${dfRel}: floating branch checkout of interleaf-library is forbidden; pin exact 40-char commit SHA`,
+        );
+        assert(
+          dfSrc.includes(`INTERLEAF_LIBRARY_SHA=${pinnedLibSha}`),
+          `${dfRel}: must pin ARG INTERLEAF_LIBRARY_SHA=${pinnedLibSha} synced with scripts/library-contract.mjs & scripts/sync-ql-shards.mjs`,
+        );
+      }
+    }
+
+    // Check workflow binary downloads & single-sourced toolchain alignment across ci.yml, release.yml, and Dockerfiles
+    const ciYml = readRepoFile(".github/workflows/ci.yml");
+    const releaseYml = readRepoFile(".github/workflows/release.yml");
+    const iosYml = readRepoFile(".github/workflows/ios-testflight.yml");
+    const setupActionYml = readRepoFile(".github/actions/setup/action.yml");
+
+    for (const [wfRel, wfSrc] of [
+      [".github/workflows/ci.yml", ciYml],
+      [".github/workflows/release.yml", releaseYml],
+      [".github/workflows/ios-testflight.yml", iosYml],
+    ] as const) {
+      const steps = wfSrc.split(/\n\s*-\s+name:/);
+      for (const step of steps) {
+        if (
+          /\b(?:curl|wget)\b/.test(step) &&
+          /https?:\/\/[^\s"']*(?:\.tar\.gz|\.tgz|\.zip|\.deb|\.rpm|\/releases\/download\/)/i.test(step)
+        ) {
+          assert(
+            /\b(?:sha256sum|shasum\s+-a\s+256)\s+-c\b/.test(step),
+            `${wfRel}: curl/wget archive/binary download step must verify checksum with 'sha256sum -c'`,
+          );
+        }
+      }
+    }
+
+    // Blood toolchain version & SHA-256 must match across ci.yml and release.yml
+    const ciBloodVer = /BLOOD_VER="(\d+\.\d+\.\d+)"/.exec(ciYml)?.[1];
+    const relBloodVer = /BLOOD_VER="(\d+\.\d+\.\d+)"/.exec(releaseYml)?.[1];
+    const ciBloodSha = /BLOOD_SHA="([0-9a-f]{64})"/.exec(ciYml)?.[1];
+    const relBloodSha = /BLOOD_SHA="([0-9a-f]{64})"/.exec(releaseYml)?.[1];
+    assert(
+      Boolean(ciBloodVer && relBloodVer && ciBloodVer === relBloodVer),
+      `BLOOD_VER drift between ci.yml (${ciBloodVer}) and release.yml (${relBloodVer})`,
+    );
+    assert(
+      Boolean(ciBloodSha && relBloodSha && ciBloodSha === relBloodSha),
+      `BLOOD_SHA drift between ci.yml (${ciBloodSha}) and release.yml (${relBloodSha})`,
+    );
+
+    // dtolnay/rust-toolchain action SHA must be identical across all workflows & composite actions
+    const rustActionShas = new Set<string>();
+    for (const wfSrc of [ciYml, releaseYml, iosYml, setupActionYml]) {
+      for (const m of wfSrc.matchAll(/dtolnay\/rust-toolchain@([0-9a-f]{40})/g)) {
+        rustActionShas.add(m[1]!);
+      }
+    }
+    assert(
+      rustActionShas.size === 1,
+      `dtolnay/rust-toolchain SHA drifted across workflows/actions: ${[...rustActionShas].join(", ")}`,
+    );
+
+    // Rust Dockerfile version must satisfy crates/Cargo.toml rust-version
+    const cargoToml = readRepoFile("crates/Cargo.toml");
+    const minRustVer = /rust-version\s*=\s*"([^"]+)"/.exec(cargoToml)?.[1];
+    const qlDf = readRepoFile("containers/library-ql/Dockerfile");
+    const dfRustVer = /FROM\s+(?:--platform=\S+\s+)?rust:(\d+\.\d+)/i.exec(qlDf)?.[1];
+    assert(
+      Boolean(minRustVer && dfRustVer && gteMinor(parseMinorTuple(dfRustVer!), parseMinorTuple(minRustVer!))),
+      `containers/library-ql/Dockerfile rust:${dfRustVer} must satisfy crates/Cargo.toml rust-version ${minRustVer}`,
+    );
+
+    // Go Dockerfile version must satisfy cli/go.mod go directive
+    const goMod = readRepoFile("cli/go.mod");
+    const minGoVer = /^go\s+(\d+\.\d+)/m.exec(goMod)?.[1];
+    const sshDf = readRepoFile("cli/Dockerfile.ssh");
+    const dfGoVer = /FROM\s+(?:--platform=\S+\s+)?golang:(\d+\.\d+)/i.exec(sshDf)?.[1];
+    assert(
+      Boolean(minGoVer && dfGoVer && gteMinor(parseMinorTuple(dfGoVer!), parseMinorTuple(minGoVer!))),
+      `cli/Dockerfile.ssh golang:${dfGoVer} must satisfy cli/go.mod go ${minGoVer}`,
+    );
+  }
 }
 
 // 6. Runtime single-source-of-truth checks via WASM bridge.

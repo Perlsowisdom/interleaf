@@ -5,6 +5,7 @@ members = [
     "interleaf-import",
     "interleaf-wasm",
     "interleaf-ffi",
+    "interleaf-library-server",
 ]
 
 [workspace.package]

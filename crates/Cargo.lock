@@ -25,6 +25,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "interleaf-library-server"
+version = "0.20.0"
+dependencies = [
+ "interleaf-core",
+]
+
+[[package]]
 name = "interleaf-wasm"
 version = "0.20.0"
 dependencies = [

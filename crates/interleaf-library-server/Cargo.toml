@@ -1,0 +1,12 @@
+[package]
+name = "interleaf-library-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Single-source native HTTP server for Interleaf Open Library QL linking crates/interleaf-core directly."
+
+[dependencies]
+interleaf-core = { path = "../interleaf-core", features = ["full"] }

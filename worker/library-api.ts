@@ -1188,7 +1188,7 @@ export interface LibraryQueryExecution {
   readonly sourceFiles?: readonly { readonly name: string; readonly source: string }[];
   readonly groups?: readonly { readonly key: string; readonly count: number }[];
   readonly meta?: {
-    readonly engine: "interleaf-core-wasm" | "blood-0.0.28";
+    readonly engine: "interleaf-core-wasm" | "interleaf-core-rust";
     readonly mode: "corpus" | "chapters" | "packs" | "global-chains" | "global-xrefs";
     readonly chapters: readonly string[];
     readonly packsScanned: number;
@@ -1879,10 +1879,17 @@ function buildExecutionResponse(
 }
 
 const BLOOD_QL_TIMEOUT_MS = 1_800;
-const BLOOD_UNSUPPORTED_QUERY_RE =
-  /\b(?:word|entity|tr|style|status|verified|trusted|via|date|plan|count)\s*(?:=|!=|<=|>=|<|>|\bin\b|\bnot\b|\bcontains\b)|\bhas\s+(?:no\s+)?(?:quote|date|plan|tr|via|verified)\b|\btext\s*\[|\bcontains\s*\/|~\s*\/|<=|>=/i;
 
-function isBloodQlEligible(
+/**
+ * Dual-engine routing between edge-local WASM (`interleaf-core-wasm`) and the persistent
+ * single-source native Rust container (`interleaf-core-rust`, linking `crates/interleaf-core`).
+ *
+ * Because BOTH engines compile the exact same `crates/interleaf-core` Rust crate, there is zero
+ * syntax or predicate exclusion regex — we only keep `verses`, `chapters`, and unscoped global
+ * typed `xrefs` on edge-local WASM where the bundled 38 KB / per-book static assets answer in
+ * 0-10 ms directly at the caller's PoP with zero cross-region hop.
+ */
+function isLibraryContainerEligible(
   query: string,
   format: "json" | "leaf",
   packs: readonly string[] | null,
@@ -1892,20 +1899,12 @@ function isBloodQlEligible(
   if (!trimmed || trimmed.length > LIBRARY_API_LIMITS.maxQueryLength) return false;
   if (packs && packs.length > LIBRARY_API_LIMITS.maxPackIdsPerQuery) return false;
   const firstToken = (trimmed.split(/\s+/)[0] ?? "").toLowerCase();
-  if (
-    firstToken === "verses" ||
-    firstToken === "chapters" ||
-    firstToken === "marks" ||
-    firstToken === "reads" ||
-    firstToken === "drafts"
-  ) {
+  if (firstToken === "verses" || firstToken === "chapters") {
     return false;
   }
   const withoutStrings = trimmed.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
-  if (BLOOD_UNSUPPORTED_QUERY_RE.test(withoutStrings)) return false;
-  // Whole-Bible unscoped typed `xrefs` (e.g. `xrefs where NT -> OT and rel = quotes`) run ~4x faster
-  // on the Worker's edge-local 38 KB `global/xrefs-typed.leaf.gz` static asset than scanning 408k TSK
-  // xrefs on the 0.25 vCPU container. Keep chapter-scoped `ref in ...` and `rel = parallel` on Blood.
+  // Whole-Bible unscoped typed `xrefs` (e.g. `xrefs where NT -> OT and rel = quotes`) run directly
+  // at the edge PoP via the 38 KB `global/xrefs-typed.leaf.gz` static asset (~0-9 ms server).
   if (
     firstToken === "xrefs" &&
     (!packs || packs.length === 0) &&
@@ -1945,8 +1944,8 @@ async function tryBloodQlContainer(
     const elapsedMs = Date.now() - t0;
     const serverUs = Number(upstream.headers.get("x-query-us") ?? "0") || 0;
     const serverMs = serverUs > 0 ? Math.round((serverUs / 1000) * 100) / 100 : elapsedMs;
-    const timing = `blood;dur=${serverMs}, ql;dur=${elapsedMs}`;
-    const engineHdr = upstream.headers.get("x-engine") || "blood-0.0.28";
+    const timing = `container;dur=${serverMs}, ql;dur=${elapsedMs}`;
+    const engineHdr = upstream.headers.get("x-engine") || "interleaf-core-rust";
     const body = await upstream.arrayBuffer();
     const response = new Response(body, {
       status: 200,
@@ -1974,7 +1973,7 @@ async function tryBloodExecutionFallback(
   const ns = env.BLOOD_QL_DO;
   if (!ns) return null;
   const q = params.query.trim();
-  if (!isBloodQlEligible(q, "json", params.packs ?? null)) return null;
+  if (!isLibraryContainerEligible(q, "json", params.packs ?? null)) return null;
 
   const qs = new URLSearchParams({ q });
   if (params.packs && params.packs.length > 0) qs.set("packs", params.packs.join(","));
@@ -2624,8 +2623,7 @@ export async function handlePublicLibraryApiRoute(
 
     if (
       format === "json" &&
-      (target === "artifacts" || target === "notes" || target === "xrefs" || target === "chains") &&
-      isBloodQlEligible(ql, format, packs)
+      isLibraryContainerEligible(ql, format, packs)
     ) {
       const qs = new URLSearchParams({ q: ql, limit: String(limit) });
       if (packs && packs.length > 0) qs.set("packs", packs.join(","));
@@ -2795,7 +2793,7 @@ export async function handlePublicLibraryApiRoute(
     }
 
     const queryCacheControl = "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400";
-    if (isBloodQlEligible(q, format, packs)) {
+    if (isLibraryContainerEligible(q, format, packs)) {
       const qs = new URLSearchParams({ q });
       if (packs && packs.length > 0) qs.set("packs", packs.join(","));
       if (category) qs.set("category", category);

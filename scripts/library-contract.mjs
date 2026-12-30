@@ -10,6 +10,13 @@
 
 export const API_VERSION = "0.20.0";
 
+/**
+ * Single-source pinned 40-char commit SHA for `dpshde/interleaf-library`.
+ * Shared between `containers/library-ql/Dockerfile` and `scripts/sync-ql-shards.mjs`
+ * and mechanically enforced by `scripts/verify-v11n.ts` Section 5f-8.
+ */
+export const INTERLEAF_LIBRARY_COMMIT_SHA = "405dacf52501b1de8b2418f45b9fc450bfdd556b";
+
 export const LIBRARY_CATEGORIES = [
   "commentaries",
   "church-fathers",

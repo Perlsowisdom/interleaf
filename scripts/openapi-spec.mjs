@@ -1054,7 +1054,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
               type: "object",
               required: ["engine", "mode", "chapters", "packsScanned", "r2Reads", "rawBytesEvaluated", "elapsedMs", "limits"],
               properties: {
-                engine: { type: "string", enum: ["interleaf-core-wasm", "blood-0.0.28"] },
+                engine: { type: "string", enum: ["interleaf-core-wasm", "interleaf-core-rust"] },
                 mode: { type: "string", enum: ["corpus", "chapters", "packs", "global-chains", "global-xrefs"] },
                 chapters: { type: "array", items: { type: "string" } },
                 packsScanned: { type: "integer" },

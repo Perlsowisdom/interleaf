@@ -16,6 +16,7 @@ import fs from "node:fs";
 import https from "node:https";
 import path from "node:path";
 import zlib from "node:zlib";
+import { INTERLEAF_LIBRARY_COMMIT_SHA } from "./library-contract.mjs";
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -263,7 +264,12 @@ export async function syncQlShards(rootDir, publicDir) {
       fetchRawGzipBytes(`${origin}/library/global/xrefs-typed.leaf`, agent),
     ]);
 
-    const idxSha = crypto.createHash("sha256").update(idxGz).digest("hex");
+    const idxSha = crypto
+      .createHash("sha256")
+      .update(INTERLEAF_LIBRARY_COMMIT_SHA)
+      .update("\0")
+      .update(idxGz)
+      .digest("hex");
     const hydrateStampPath = path.join(tmpDir, "ql-chapters.sha256");
     if (
       fs.existsSync(existingIdxBin) &&

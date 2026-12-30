@@ -1,17 +1,19 @@
 /**
- * Durable Object controller (`BloodQlDO`) for the persistent in-memory Blood 0.0.28
- * Interleaf Library & QL Cloudflare Container (`interleaf-blood-ql`, `basic` 1 GiB RAM).
+ * Durable Object controller (`BloodQlDO`) for the persistent single-source native Rust
+ * Interleaf Library & QL Cloudflare Container (`crates/interleaf-library-server` linking
+ * `crates/interleaf-core`, `basic` 1 GiB RAM, `ENAM`, ~115 MiB steady RSS).
  *
- * Plain class with zero `cloudflare:workers` import so Bun/Node test harnesses import
- * `worker/index.ts` directly without a special runtime shim.
+ * Keeps class name `BloodQlDO` to preserve the live Durable Object namespace without a
+ * destructive DO migration. Plain class with zero `cloudflare:workers` import so Bun/Node
+ * test harnesses import `worker/index.ts` directly.
  *
  * Lifecycle:
  *   - Keeps 1 warm `basic` container (`maxInstances: 1`) running 24/7 via a 4-minute DO alarm
- *     paired with a 10-minute container inactivity timeout.
- *   - Preloads all 54 packs (1,045 `.leaf` files) + 13,116 Strong's codes in RAM (~616 ms boot,
- *     ~637 MiB RSS) so novel cold chapter/Strong's/whole-Bible QL queries execute in 0.6–80 ms.
- *   - Any startup error or transient failure returns 503 so `worker/library-api.ts` seamlessly
- *     falls back to the static-shard Rust WASM engine with zero downtime.
+ *     paired with a 10-minute container inactivity timeout, while allowing the DO isolate itself
+ *     to hibernate between requests (~$0/mo DO duration).
+ *   - Fail-fast on cold VM boot/rollout: returns 503 in <1 ms while warming in background so
+ *     the Worker immediately falls back to edge-local WASM with zero 3s stalls.
+ *   - Global 120 req/min cap bounds worst-case container active CPU cost even under botnet load.
  */
 
 export interface BloodContainerFetcherLike {

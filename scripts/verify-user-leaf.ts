@@ -5699,7 +5699,7 @@ async function run() {
         query: 'notes where ref in ROM.8 and text contains "word" group by by',
         groups: [{ key: "source:john-calvin", count: 1 }],
         meta: {
-          engine: "blood-0.0.28",
+          engine: "interleaf-core-rust",
           mode: "chapters",
           chapters: ["ROM.8"],
           packsScanned: 54,
@@ -5721,17 +5721,18 @@ async function run() {
               if (bloodFail) return new Response(JSON.stringify({ ok: false, error: "starting" }), { status: 503 });
               return new Response(JSON.stringify(bloodSamplePayload), {
                 status: 200,
-                headers: { "content-type": "application/json", "x-query-us": "1240" },
+                headers: { "content-type": "application/json", "x-query-us": "1240", "x-engine": "interleaf-core-rust" },
               });
             },
           }),
         },
       };
 
-      // Eligible note query (even with quoted "word" and by = source:*) routes to Blood and passes strict OpenAPI schema
+      // Eligible note query (including full interleaf-core predicates like text[KJV], word =, entity =)
+      // routes to the single-source Rust container and passes strict OpenAPI 3.1.0 validation
       const bloodRes = await workerDefault.fetch(
         new Request(
-          `https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where ref in ROM.8 and by = source:john-calvin and text contains "word" group by by')}`,
+          `https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where ref in ROM.8 and by = source:john-calvin and text[KJV] contains "word" group by by')}`,
         ),
         bloodEnv,
       );
@@ -5739,10 +5740,10 @@ async function run() {
       assert(
         bloodRes.status === 200 &&
           bloodHits === 1 &&
-          bloodBody.meta?.engine === "blood-0.0.28" &&
-          bloodRes.headers.get("x-engine") === "blood-0.0.28" &&
-          (bloodRes.headers.get("server-timing") ?? "").includes("blood;dur="),
-        `Blood container route must serve eligible QL query; got status=${bloodRes.status}, hits=${bloodHits}, engine=${bloodBody.meta?.engine}`,
+          bloodBody.meta?.engine === "interleaf-core-rust" &&
+          bloodRes.headers.get("x-engine") === "interleaf-core-rust" &&
+          (bloodRes.headers.get("server-timing") ?? "").includes("container;dur="),
+        `Rust container route must serve eligible QL query; got status=${bloodRes.status}, hits=${bloodHits}, engine=${bloodBody.meta?.engine}`,
       );
       const bloodSchemaErr = validateSchema(
         bloodBody,
@@ -5787,7 +5788,7 @@ async function run() {
       assert(
         scopedXrefsRes.status === 200 &&
           bloodHits === xrefsHitsBefore + 1 &&
-          scopedXrefsBody.meta?.engine === "blood-0.0.28",
+          scopedXrefsBody.meta?.engine === "interleaf-core-rust",
         "chapter-scoped xrefs must still route to Blood container",
       );
 
@@ -5826,7 +5827,7 @@ async function run() {
       assert(
         mcpUnboundedRes.status === 200 &&
           !mcpUnbounded.result?.isError &&
-          mcpUnbounded.result?.structuredContent?.meta?.engine === "blood-0.0.28",
+          mcpUnbounded.result?.structuredContent?.meta?.engine === "interleaf-core-rust",
         `MCP library_query must escalate unbounded whole-Bible 422 to Blood; got ${JSON.stringify(mcpUnbounded)}`,
       );
     }
