@@ -3,7 +3,7 @@ title: "CLI Commands"
 seoTitle: "interleaf CLI Command Reference — check, fmt, query, convert, import & mcp"
 description: "Complete subcommand and flag reference for the interleaf CLI, Bubbletea TUI, .leaf validator/formatter, query runner, importer/exporter, and stdio MCP server."
 section: "Reference"
-order: 16
+order: 24
 reference: "commands"
 ---
 

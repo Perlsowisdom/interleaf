@@ -259,6 +259,7 @@ for (const slug of [
   "automate/agents",
   "automate/embed",
   "automate/build-a-client",
+  "automate/live-sync",
   "reference/cli",
   "reference/diagnostics",
   "reference/conformance",
@@ -361,7 +362,16 @@ for (const slug of [
       clientDocHtml.includes("interleaf-poke-v1") &&
       clientDocHtml.includes("mergeForSync") &&
       clientDocHtml.includes("interleaf-study.bundle"),
-    "docs/automate/build-a-client must cover Remote Sync, offline/local files, and Git repo paths",
+    "docs/automate/build-a-client must cover offline import/export, Git repo paths, and Live Sync handoff",
+  );
+  const liveSyncDocHtml = readDist("docs/automate/live-sync/index.html");
+  assert(
+    liveSyncDocHtml.includes("Preview") &&
+      liveSyncDocHtml.includes("OAuth 2.1") &&
+      liveSyncDocHtml.includes("API Keys") &&
+      liveSyncDocHtml.includes("/v1/leaf") &&
+      liveSyncDocHtml.includes("interleaf-poke-v1"),
+    "docs/automate/live-sync must document Preview status, OAuth 2.1, API keys, /v1/leaf, and interleaf-poke-v1",
   );
   assert(
     /<code class="language-bash"><span class="tok-fn">npm<\/span>/.test(embedDocHtml),
@@ -437,17 +447,23 @@ for (const font of [
 const landingHtml = readDist("landing/index.html");
 assert(landingHtml.includes('data-il-ssr="1"'), "landing/index.html missing build-time SSR markup");
 assert(
-  landingHtml.includes("<interleaf-passage ") &&
-    landingHtml.includes('<template shadowrootmode="open">') &&
-    landingHtml.includes("Therefore, there is now"),
-  "landing/index.html #embed widget must pre-render Declarative Shadow DOM with BSB Scripture on byte 1",
+  landingHtml.includes('id="integrate"') &&
+    landingHtml.includes("InterleafCore") &&
+    landingHtml.includes("Live Sync via OAuth 2.1") &&
+    landingHtml.includes("/docs/automate/build-a-client") &&
+    landingHtml.includes("/docs/automate/live-sync"),
+  "landing/index.html must pre-render #integrate SDK snippets and the File Import/Export -> Live Sync Preview ladder",
 );
 assert(
-  landingHtml.includes('href="#library"') &&
-    landingHtml.includes("il-lib-row") &&
+  landingHtml.includes('id="ecosystem"') &&
     landingHtml.includes("dpshde/interleaf-library") &&
-    !landingHtml.includes("Loading open .leaf library…"),
-  "landing/index.html must include #library nav link and pre-rendered Open .leaf Library rows in SSR",
+    landingHtml.includes("/docs/automate/embed") &&
+    landingHtml.includes("/docs/query/queries"),
+  "landing/index.html must pre-render compact #ecosystem strip linking to Open Library, Embed Widget, and Part II Queries",
+);
+assert(
+  !landingHtml.includes("Live · route.bible") && !landingHtml.includes("Start your personal .leaf Bible with route.bible"),
+  "landing/index.html must not expose route.bible login/signup chrome on the open-format landing page",
 );
 assert(landingHtml.includes('<style id="il-landing-css">'), "landing/index.html missing inlined landing CSS");
 assert(landingHtml.includes('href="/fonts/Puritan-Bold.woff2"'), "landing/index.html missing Puritan-Bold font preload");

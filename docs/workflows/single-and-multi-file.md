@@ -2,8 +2,8 @@
 title: "Single-File & Layers"
 seoTitle: "Single-File .leaf Bible Study, Commentary Layers & Git Version Control"
 description: "Keep 50 years of Bible notes in one plain-text .leaf file, mount read-only commentary overlay layers, merge directories, and version your study archive in Git."
-section: "Workflows"
-order: 10
+section: "Ecosystem & Tools"
+order: 11
 ---
 
 # Single-File & Layers

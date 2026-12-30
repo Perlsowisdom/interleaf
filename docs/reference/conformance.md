@@ -3,7 +3,7 @@ title: "Conformance & Architecture"
 seoTitle: ".leaf Conformance Suite & Single-Source Rust/WASM Architecture"
 description: "Multi-client .leaf conformance test vectors (vectors/v0.1.json) and single-source zero-dependency Rust core architecture across WASM, C-FFI, Go, Python, Swift, Android, and Blood."
 section: "Reference"
-order: 18
+order: 22
 ---
 
 # Conformance & Architecture

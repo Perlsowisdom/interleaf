@@ -1097,6 +1097,20 @@ const BLOOD_KEYWORDS = new Set([
 ]);
 const BLOOD_CONSTANTS = new Set(["true", "false", "Some", "None", "Ok", "Err", "self"]);
 
+const RUST_KEYWORDS = new Set([
+  "use", "pub", "fn", "let", "mut", "const", "static", "struct", "enum", "type",
+  "impl", "trait", "where", "if", "else", "match", "for", "in", "while", "loop",
+  "return", "break", "continue", "mod", "as", "ref", "move", "async", "await", "crate",
+]);
+const RUST_CONSTANTS = new Set(["true", "false", "Some", "None", "Ok", "Err", "self", "Self"]);
+
+const GO_KEYWORDS = new Set([
+  "package", "import", "func", "var", "const", "type", "struct", "interface", "map",
+  "chan", "if", "else", "for", "range", "switch", "case", "default", "return",
+  "break", "continue", "defer", "go", "select", "fallthrough",
+]);
+const GO_CONSTANTS = new Set(["true", "false", "nil", "iota"]);
+
 export function highlightCLike(code, { keywords, constants, hashComments = false }) {
   let out = "";
   let i = 0;
@@ -1221,6 +1235,12 @@ export function highlightCode(lang, code) {
       return highlightCLike(code, { keywords: SWIFT_KOTLIN_KEYWORDS, constants: SWIFT_KOTLIN_CONSTANTS, hashComments: false });
     case "blood":
       return highlightCLike(code, { keywords: BLOOD_KEYWORDS, constants: BLOOD_CONSTANTS, hashComments: false });
+    case "rust":
+    case "rs":
+      return highlightCLike(code, { keywords: RUST_KEYWORDS, constants: RUST_CONSTANTS, hashComments: false });
+    case "go":
+    case "golang":
+      return highlightCLike(code, { keywords: GO_KEYWORDS, constants: GO_CONSTANTS, hashComments: false });
     case "html":
     case "htm":
     case "xml":

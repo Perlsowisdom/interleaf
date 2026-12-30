@@ -2,8 +2,8 @@
 title: "Human–AI Provenance"
 seoTitle: "Human–AI Provenance in .leaf — Strict Bible Study Attribution & Verification"
 description: "How the .leaf format enforces strict human vs. AI attribution in Bible notes: by/via namespaces, structural proposed vs. verified states, and provenance audit queries."
-section: "Language"
-order: 7
+section: "Format (Part I)"
+order: 8
 ---
 
 # Human–AI Provenance

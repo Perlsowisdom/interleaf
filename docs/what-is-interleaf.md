@@ -1,14 +1,14 @@
 ---
 title: "What's Interleaf"
 seoTitle: "The .leaf File Format & Interleaf — Plain-Text Bible Study Specification"
-description: "What is a .leaf file? Technical overview of Interleaf's open-source plain-text Bible study format: UTF-8 syntax, 85-book USFM versification, strict human/AI provenance, YouVersion/Logos/Obsidian comparison, and Rust/WASM architecture."
+description: "What is a .leaf file? Technical overview of Interleaf's open-source plain-text Bible study format for Bible apps and lifelong readers: UTF-8 syntax, 85-book USFM versification, strict human/AI provenance, and Rust/WASM SDKs."
 section: ""
-order: 3
+order: 4
 ---
 
 # What's Interleaf
 
-Named after historic **interleaved Bibles**—Scripture bound with blank leaves for lifelong notes—Interleaf stores 50 years of Bible study (~20,000 annotations, ~1.5–2.5 MB) in one human-readable UTF-8 `.leaf` file.
+Named after historic **interleaved Bibles**—Scripture bound with blank leaves for lifelong notes—Interleaf is an open plain-text interchange format (`.leaf`) that lets **any Bible app import and export** 50 years of Bible study (~20,000 annotations, ~1.5–2.5 MB) in one human-readable UTF-8 text file.
 
 ```interleaf
 title "Romans 8 — Life in the Spirit"
@@ -78,5 +78,5 @@ Interleaf does not try to replace general note-taking workspaces or commercial c
 | `packages/blood` (`dpshde/leaf-blood`) | Pure-Blood (`caps: []`, `0 std.Unsafe`) Part I (`v1.0-rc1`) library (native + `wasm32`), differential-verified byte-for-byte against Rust `interleaf-core`. |
 | `interleaf` CLI / TUI / MCP | Single zero-CGo Go binary embedding `interleaf_wasm.wasm` via `wazero` (`interleaf mcp`, `interleaf check`, `interleaf query`). |
 | **Open `.leaf` Library** | 49 validated commentaries, Church Fathers, creeds, and 341k TSK cross-references ([GitHub](https://github.com/dpshde/interleaf-library) · [Hugging Face Parquet](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) · [`/library/catalog.json`](/library/catalog.json)). |
-| `/v1/leaf` & `/mcp` Worker | Optional per-user SQLite Durable Object (`UserLeafDO`), OpenAPI 3.1 ([`/openapi.json`](/openapi.json)), and OAuth 2.1 + PKCE. |
-| Web, iOS & `<interleaf-passage>` | Replaceable Paper & Ink readers and drop-in web component consuming the Rust core. |
+| `/v1/leaf` & `/mcp` Worker | Optional per-user SQLite Durable Object (`UserLeafDO`), OpenAPI 3.1 ([`/openapi.json`](/openapi.json)), and preview OAuth 2.1 + API-key sync ([Live Sync Preview](/docs/automate/live-sync)). |
+| Web, iOS & `<interleaf-passage>` | MIT open-source reference readers and drop-in web component proving the Rust core end-to-end. |

@@ -612,10 +612,10 @@ function renderDocPageHtml(page, pages, groups, isIndex = false, assetVer = "") 
       <div class="nav-links-wrap">
         <nav aria-label="Interleaf" class="docs-links">
           <a href="/docs" aria-current="location">Docs</a>
+          <a href="/landing">Overview</a>
           <a href="/SPEC.md">Spec</a>
-          <a href="/about">About</a>
           <a href="https://github.com/dpshde/interleaf" target="_blank" rel="noopener noreferrer">GitHub<span class="ext-arrow" aria-hidden="true">↗</span></a>
-          <a href="/" class="nav-cta">Open Reader</a>
+          <a href="/" class="nav-cta">Reference Reader</a>
         </nav>
       </div>
       <button type="button" id="docs-menu-toggle" aria-label="Open menu" aria-expanded="false" aria-controls="docs-mobile-menu" class="menu-toggle">
@@ -628,9 +628,9 @@ function renderDocPageHtml(page, pages, groups, isIndex = false, assetVer = "") 
 
     <div id="docs-mobile-menu" class="mobile-menu" aria-label="Mobile navigation">
       <div class="mobile-top-links">
-        <a href="/">Open Reader</a>
+        <a href="/">Reference Reader</a>
+        <a href="/landing">Overview</a>
         <a href="/SPEC.md">Spec</a>
-        <a href="/about">About</a>
         <a href="https://github.com/dpshde/interleaf" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
       </div>
       <button type="button" class="search-trigger" data-open-search style="margin-left:0;width:100%;">

@@ -9,13 +9,6 @@ export interface DecadeFold {
   readonly highlightLineMatch: string;
 }
 
-export interface QueryPreset {
-  readonly id: string;
-  readonly label: string;
-  readonly query: string;
-  readonly description: string;
-}
-
 export interface VerseSnippet {
   readonly ref: string;
   readonly title: string;
@@ -39,6 +32,179 @@ export interface ImportSample {
   readonly format: "markdown" | "youversion" | "logos" | "obsidian" | "leaf";
   readonly content: string;
 }
+
+export type SdkId = "swift" | "kotlin" | "js" | "rust" | "python" | "go";
+
+export interface SdkExample {
+  readonly id: SdkId;
+  readonly label: string;
+  readonly install: string;
+  readonly runtimeNote: string;
+  readonly exportCode: string;
+  readonly importCode: string;
+}
+
+export const SDK_EXAMPLES: readonly SdkExample[] = [
+  {
+    id: "swift",
+    label: "Swift",
+    install: '.package(url: "https://github.com/dpshde/interleaf", from: "<version>")',
+    runtimeNote: "5-slice Apple XCFramework · iOS & macOS · zero Cargo needed",
+    exportCode: `import InterleafCore
+
+// Export your app's highlights & notes to canonical UTF-8 .leaf
+let updated = InterleafCore.applyMutation([
+    "op": "applyGuiMark",
+    "source": baseLeaf,
+    "ref": "ROM.8.1",
+    "style": "gold",
+    "actor": "human:dylan",
+])
+let canonicalLeaf = InterleafCore.formatDocument(updated)`,
+    importCode: `import InterleafCore
+
+// Import any user .leaf file with offline 85-book v11n: eng checks
+let doc = InterleafCore.parseDocument(userLeafText)
+guard doc.diagnostics.isEmpty else { return }
+
+for artifact in doc.artifacts {
+    // Map canonical USFM refs (ROM.8.1-2), marks, notes, xrefs & reads
+    storeInApp(artifact)
+}`,
+  },
+  {
+    id: "kotlin",
+    label: "Kotlin",
+    install: 'implementation("bible.interleaf:interleaf-android:<version>")',
+    runtimeNote: "16 KB-aligned 3-ABI AAR on Maven Central · zero runtime deps",
+    exportCode: `import bible.interleaf.InterleafCore
+import org.json.JSONObject
+
+// Export a highlight to canonical UTF-8 .leaf
+val updated = InterleafCore.applyMutation(
+    JSONObject()
+        .put("op", "applyGuiMark")
+        .put("source", baseLeaf)
+        .put("ref", "ROM.8.1")
+        .put("style", "gold")
+        .put("actor", "human:dylan")
+)
+val canonicalLeaf = InterleafCore.formatDocument(updated)`,
+    importCode: `import bible.interleaf.InterleafCore
+import org.json.JSONObject
+
+// Import & validate any .leaf file against 85-book v11n: eng
+val doc = JSONObject(InterleafCore.parseDocumentJson(userLeafText))
+val artifacts = doc.getJSONArray("artifacts")
+val diagnostics = doc.getJSONArray("diagnostics")
+
+// Lossless 3-way merge when re-importing external edits
+val merged = InterleafCore.mergeForSync(local, remote, base).merged`,
+  },
+  {
+    id: "js",
+    label: "JS / TS",
+    install: "npm i interleaf",
+    runtimeNote: "Zero-dep ESM + .d.ts over WASM · Browser, Node, Bun, Workers",
+    exportCode: `import { loadInterleaf } from "interleaf";
+
+const leaf = await loadInterleaf();
+
+// Export highlights & margin notes to canonical .leaf
+const updated = leaf.applyMutation({
+  op: "applyGuiPhraseMark",
+  source: baseLeaf,
+  ref: "ROM.8.1",
+  style: "gold",
+  phrase: "no condemnation",
+  tr: "BSB",
+});
+const canonicalLeaf = leaf.format(updated);`,
+    importCode: `import { loadInterleaf } from "interleaf";
+
+const leaf = await loadInterleaf();
+
+// Parse & validate any user .leaf file offline (85 books, v11n: eng)
+const doc = leaf.parse(userLeafText);
+// doc.artifacts -> marks, notes, xrefs, reads; doc.diagnostics -> []
+
+// Or convert YouVersion / Logos / Obsidian exports straight to .leaf
+const imported = leaf.importToLeaf(rawExport, { format: "auto", by: "human:dylan" });`,
+  },
+  {
+    id: "rust",
+    label: "Rust",
+    install: "cargo add interleaf-core",
+    runtimeNote: "Zero external crate dependencies · #![forbid(unsafe_code)]",
+    exportCode: `use interleaf_core::{format_document, parse_document};
+
+// Part I default crate: std-only parser, validator & canonical formatter
+let canonical = format_document(source);
+let doc = parse_document(&canonical);
+assert!(doc.diagnostics.is_empty());
+
+// Enable features = ["full"] for apply_gui_mark & merge_leaf_for_sync`,
+    importCode: `use interleaf_core::{parse_document, Artifact};
+
+let doc = parse_document(user_leaf_text);
+for artifact in &doc.artifacts {
+    match artifact {
+        Artifact::Mark(m) => save_highlight(&m.ref_str, &m.style, m.quote.as_deref()),
+        Artifact::Note(n) => save_note(&n.ref_str, &n.text),
+        Artifact::Xref(x) => save_xref(&x.from, &x.to, &x.rel),
+        Artifact::Read(r) => save_read(&r.ref_str, &r.date),
+    }
+}`,
+  },
+  {
+    id: "python",
+    label: "Python",
+    install: "pip install interleaf-core",
+    runtimeNote: "Zero-dep universal ctypes wheels · macOS, Linux, Windows",
+    exportCode: `import interleaf_core as interleaf
+
+# Export highlights & notes into canonical UTF-8 .leaf
+updated = interleaf.apply_mutation({
+    "op": "applyGuiMark",
+    "source": base_leaf,
+    "ref": "ROM.8.1",
+    "style": "gold",
+    "actor": "human:dylan",
+})
+canonical_leaf = interleaf.format(updated)`,
+    importCode: `import interleaf_core as interleaf
+
+# Import & validate any .leaf file offline (85-book v11n: eng)
+doc = interleaf.parse(user_leaf_text)
+assert doc["diagnostics"] == []
+
+for artifact in doc["artifacts"]:
+    save_in_app(artifact["kind"], artifact.get("ref"), artifact)`,
+  },
+  {
+    id: "go",
+    label: "Go",
+    install: "go get github.com/dpshde/interleaf/cli/leaf",
+    runtimeNote: "Pure Go (CGO_ENABLED=0) over embedded WASM via wazero",
+    exportCode: `import "github.com/dpshde/interleaf/cli/leaf"
+
+// Format & validate canonical .leaf output
+canonical := leaf.FormatSource(rawLeaf)
+doc := leaf.Parse(canonical)
+
+// Resolve external disk or Git edits via 3-way semantic merge
+res, err := leaf.MergeLeafForSync(local, remote, base)`,
+    importCode: `import "github.com/dpshde/interleaf/cli/leaf"
+
+// Parse any user .leaf file with 85-book v11n: eng validation
+doc := leaf.Parse(userLeafText)
+if len(doc.Diagnostics) == 0 {
+    for _, art := range doc.Artifacts {
+        saveInApp(art.Kind, art.PrimaryRef(), art)
+    }
+}`,
+  },
+];
 
 export const ILLUSTRATIVE_LEAF_SOURCE = `by human:dylan
 v11n eng
@@ -108,9 +274,9 @@ export const DECADE_FOLDS: readonly DecadeFold[] = [
   {
     index: "04",
     year: "2026",
-    label: "Query Decades",
+    label: "AI Provenance",
     actor: "human:dylan",
-    summary: "Query decades in milliseconds; AI stays proposed.",
+    summary: "AI drafts stay proposed until a human verifies them.",
     query: "notes where ref in ROM",
     ref: "ROM.8.1-2",
     highlightLineMatch: "@ROM.8.1-2",
@@ -118,45 +284,12 @@ export const DECADE_FOLDS: readonly DecadeFold[] = [
   {
     index: "05",
     year: "2058",
-    label: "Passed to Children",
+    label: "Passed On",
     actor: "human:clara",
-    summary: "Clara opens the same file and adds her own highlights.",
+    summary: "Clara opens the same file in any app and adds her own highlights.",
     query: "artifacts where by = human:clara",
     ref: "ROM.8.38-39",
     highlightLineMatch: "by human:clara",
-  },
-];
-
-export const QUERY_PRESETS: readonly QueryPreset[] = [
-  {
-    id: "rom-notes",
-    label: "Romans notes",
-    query: "notes where ref in ROM",
-    description: "All Romans margin notes across decades.",
-  },
-  {
-    id: "rom-just",
-    label: "#justification",
-    query: "artifacts where ref in ROM and tag = #justification",
-    description: "Highlights and notes tagged #justification.",
-  },
-  {
-    id: "ai-unverified",
-    label: "Unverified AI",
-    query: "artifacts where by = ai:* and verified = none",
-    description: "AI drafts awaiting human verification.",
-  },
-  {
-    id: "clara-2058",
-    label: "Clara (2058)",
-    query: "artifacts where by = human:clara",
-    description: "Notes added by Clara in 2058.",
-  },
-  {
-    id: "reads",
-    label: "Reading log",
-    query: "reads where ref in ROM",
-    description: "Dated reading passes across Romans.",
   },
 ];
 
@@ -252,22 +385,6 @@ export const SYNTAX_ANATOMY: readonly SyntaxAnatomyItem[] = [
 
 export const IMPORT_SAMPLES: readonly ImportSample[] = [
   {
-    id: "capture",
-    label: "Capture",
-    filename: "study-notes.txt",
-    format: "markdown",
-    content: `Romans 8:1
-Forensic acquittal: no condemnation in Christ Jesus.
-cf. John 3:18
-
-1 Samuel 14:6
-Nothing can hinder the Lord from saving by many or by few.
-See 1 Samuel 17:47
-
-Psalm 23:1-3
-The LORD is my shepherd — memorized with the kids.`,
-  },
-  {
     id: "youversion",
     label: "YouVersion",
     filename: "youversion-highlights.json",
@@ -332,32 +449,20 @@ by human:dylan
     Life in the Spirit replaces fear with adoption.
   read 2026-01-14 [plan "Church 2026"]`,
   },
+  {
+    id: "capture",
+    label: "Plain text",
+    filename: "study-notes.txt",
+    format: "markdown",
+    content: `Romans 8:1
+Forensic acquittal: no condemnation in Christ Jesus.
+cf. John 3:18
+
+1 Samuel 14:6
+Nothing can hinder the Lord from saving by many or by few.
+See 1 Samuel 17:47
+
+Psalm 23:1-3
+The LORD is my shepherd — memorized with the kids.`,
+  },
 ];
-
-export const EMBED_SAMPLE_LEAF = `by human:dylan
-
-@ROM.8.1-2
-  mark blue "no condemnation" #justification
-  mark gold "law of the Spirit of life" #spirit
-  xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]
-  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
-  note: #justification
-    - Forensic acquittal into union with Christ.
-    - Answers [[ROM.5.16]].`;
-
-export const EMBED_BSB_SEED: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  "ROM.8": {
-    "1": "Therefore, there is now no condemnation for those who are in Christ Jesus.",
-    "2": "For in Christ Jesus the law of the Spirit of life set you free from the law of sin and death.",
-  },
-  "ROM.5": {
-    "1": "Therefore, since we have been justified through faith, we have peace with God through our Lord Jesus Christ,",
-    "16": "Again, the gift is not like the result of the one man’s sin: The judgment that followed one sin brought condemnation, but the gift that followed many trespasses brought justification.",
-  },
-  "JHN.3": {
-    "18": "Whoever believes in Him is not condemned, but whoever does not believe has already been condemned, because he has not believed in the name of God’s one and only Son.",
-  },
-  "ISA.53": {
-    "5": "But He was pierced for our transgressions, He was crushed for our iniquities; the punishment that brought us peace was upon Him, and by His stripes we are healed.",
-  },
-};

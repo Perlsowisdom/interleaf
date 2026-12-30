@@ -2,8 +2,8 @@
 title: "Declarative Rules"
 seoTitle: "Declarative Strong's Rules in .leaf — Non-Destructive Bible Study Layers"
 description: "Define declarative .leaf rules over Greek and Hebrew Strong's numbers, scopes, and regexes to compute non-destructive Bible highlights and auto-tags."
-section: "Rules & Queries"
-order: 8
+section: "Part II & Workflows"
+order: 16
 ---
 
 # Declarative Rules

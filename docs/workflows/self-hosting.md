@@ -2,8 +2,8 @@
 title: "Live Sync & Self-Hosting"
 seoTitle: "Self-Host Interleaf (.leaf) Live Sync, /v1/leaf API & MCP Server"
 description: "Run Interleaf's UserLeafDO SQLite Durable Object on your own Cloudflare account or open-source workerd for private .leaf sync, GitHub backups, and MCP access."
-section: "Workflows"
-order: 12
+section: "Part II & Workflows"
+order: 21
 ---
 
 # Live Sync & Self-Hosting
@@ -15,7 +15,7 @@ Interleaf runs **100% locally in the browser** (`IndexedDB`, local folder/Obsidi
 - **Single WASM engine:** `crates/interleaf-core` validates 85-book `v11n: eng` bounds, enforces human–AI provenance, evaluates `?q=` queries, and runs 3-way semantic merges inside every `UserLeafDO`.
 - **Per-user SQLite (`UserLeafDO`):** Stores `study.leaf`, revision merge ring buffer (`leaf_revs`), op log (`leaf_ops`), hashed OAuth/PAT tokens, and hibernatable `interleaf-poke-v1` WebSockets ($0 idle compute).
 - **Zero personal infra coupling:** `cloudflare.config.ts` and `capture/cloudflare.config.ts` read custom domains, D1 IDs, R2 buckets, and optional Worker bindings strictly from environment variables (see [`.env.example`](https://github.com/dpshde/interleaf/blob/main/.env.example)). On any custom domain, the web client automatically authenticates against `window.location.origin` (or `VITE_ACCOUNT_ORIGIN`).
-- **Client integration:** See [Build a Client](/docs/automate/build-a-client), [Agents & MCP](/docs/automate/agents), and [`/openapi.json`](/openapi.json).
+- **Client integration:** See [Add `.leaf` to Your App](/docs/automate/build-a-client), [Live Sync (Preview)](/docs/automate/live-sync), [Agents & MCP](/docs/automate/agents), and [`/openapi.json`](/openapi.json).
 
 ## Deploy on Your Own Cloudflare Account
 

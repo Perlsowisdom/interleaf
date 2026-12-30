@@ -1,30 +1,14 @@
 import { formatActorDisplay } from "../core/actor-display";
 import { humanRefLabel, parseRef } from "../core/bible";
-import { tokenizeScript, tokenizeScriptLine, type HighlightToken } from "../core/highlight";
-import {
-  bookDisplayName,
-  buildLibraryReaderHref,
-  formatCompactLicense,
-  formatLibraryBytes,
-  formatLibraryCounts,
-  FULL_PACK_BOOK_CODE,
-  fullWorkOptionLabel,
-  LIBRARY_CATEGORIES,
-  orderedPackBookCodes,
-  pickDefaultBookForPack,
-  resolveLibraryUrl,
-  resolvePackSelection,
-  type LibraryCatalog,
-  type LibraryCategory,
-} from "../core/leaf-library";
+import { tokenizeScriptLine, type HighlightToken } from "../core/highlight";
 import type { Artifact, ChainDef } from "../core/parser";
 import type { QueryResultItem } from "../core/query";
 import {
   DECADE_FOLDS,
   IMPORT_SAMPLES,
-  QUERY_PRESETS,
+  SDK_EXAMPLES,
   SYNTAX_ANATOMY,
-  type DecadeFold,
+  type SdkId,
   type VerseSnippet,
 } from "./sample-data";
 
@@ -95,10 +79,6 @@ export function renderCheckIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2.75 7.25 5.5 10l5.75-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
-function renderCodeIconSvg(): string {
-  return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M4.5 4.25 1.75 7 4.5 9.75M9.5 4.25 12.25 7 9.5 9.75M7.75 2.75 6.25 11.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-}
-
 export function renderArrowUpRightIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M4 10 10 4M5.25 4H10v4.75" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
@@ -117,10 +97,6 @@ export function renderArrowUpIconSvg(): string {
 
 function renderYouVersionConnectIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3 2.5h5.75A1.75 1.75 0 0 1 10.5 4.25v7.25H4.25A1.25 1.25 0 0 1 3 10.25V2.5Zm0 7.75h7.5M5.25 5.25h3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-}
-
-function renderCaptureMicIconSvg(): string {
-  return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="4.75" y="1.75" width="4.5" height="6.5" rx="2.25" stroke="currentColor" stroke-width="1.35"/><path d="M2.75 6.75a4.25 4.25 0 0 0 8.5 0M7 11v1.5M5 12.5h4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>`;
 }
 
 function renderImportSourceLogoSvg(sampleId: string): string {
@@ -142,28 +118,6 @@ function renderImportSourceLogoSvg(sampleId: string): string {
 
 export function renderChevronSvg(): string {
   return `<svg class="il-res-chevron" viewBox="0 0 10 6" fill="none" aria-hidden="true"><path d="M1.5 1.25L5 4.75l3.5-3.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-}
-
-function renderFoldDiagramSvg(stepIndex: number): string {
-  const lines: string[] = [
-    '<rect x="1.5" y="1.5" width="25" height="25" stroke="currentColor" stroke-width="1.2" opacity="0.6" />',
-  ];
-  if (stepIndex >= 0) {
-    lines.push('<line x1="14" y1="1.5" x2="14" y2="26.5" stroke="currentColor" stroke-width="1" />');
-  }
-  if (stepIndex >= 1) {
-    lines.push('<line x1="1.5" y1="14" x2="26.5" y2="14" stroke="currentColor" stroke-width="1" />');
-  }
-  if (stepIndex >= 2) {
-    lines.push('<line x1="1.5" y1="1.5" x2="26.5" y2="26.5" stroke="currentColor" stroke-width="0.9" opacity="0.7" />');
-  }
-  if (stepIndex >= 3) {
-    lines.push('<line x1="26.5" y1="1.5" x2="1.5" y2="26.5" stroke="currentColor" stroke-width="0.9" opacity="0.7" />');
-  }
-  if (stepIndex >= 4) {
-    lines.push('<polygon points="14,3 25,14 14,25 3,14" stroke="currentColor" stroke-width="1" fill="rgba(195,61,41,0.12)" />');
-  }
-  return `<svg class="il-step-crease" viewBox="0 0 28 28" fill="none" aria-hidden="true">${lines.join("")}</svg>`;
 }
 
 export function formatRichNoteText(raw: string): string {
@@ -289,35 +243,6 @@ export function renderResultDetailHtml(
   `;
 }
 
-export function renderHighlightedQueryHtml(query: string): string {
-  const tokens = query.split(/(\s+)/);
-  return tokens
-    .map((tok, idx) => {
-      if (!tok || /^\s+$/.test(tok)) return tok;
-      const lower = tok.toLowerCase();
-      if (idx === 0) {
-        return `<span class="il-ql-tok il-ql-tok--target">${escapeHtml(tok)}</span>`;
-      }
-      if (lower === "where" || lower === "and" || lower === "or" || lower === "in" || tok === "=") {
-        return `<span class="il-ql-tok il-ql-tok--op">${escapeHtml(tok)}</span>`;
-      }
-      if (lower === "ref" || lower === "tag" || lower === "by" || lower === "verified") {
-        return `<span class="il-ql-tok il-ql-tok--field">${escapeHtml(tok)}</span>`;
-      }
-      if (tok.startsWith("#") || /^[A-Z]{2,4}(\.\d+)*$/.test(tok)) {
-        return `<span class="il-ql-tok il-ql-tok--ref">${escapeHtml(tok)}</span>`;
-      }
-      if (lower.startsWith("ai:") || lower === "none") {
-        return `<span class="il-ql-tok il-ql-tok--ai">${escapeHtml(tok)}</span>`;
-      }
-      if (lower.startsWith("human:")) {
-        return `<span class="il-ql-tok il-ql-tok--human">${escapeHtml(tok)}</span>`;
-      }
-      return `<span class="il-ql-tok">${escapeHtml(tok)}</span>`;
-    })
-    .join("");
-}
-
 export function renderHighlightedTokens(tokens: readonly HighlightToken[]): string {
   if (tokens.length === 0) return " ";
   return tokens
@@ -332,6 +257,77 @@ export function renderHighlightedTokens(tokens: readonly HighlightToken[]): stri
 export function renderHighlightedLine(line: string): string {
   if (!line.trim()) return " ";
   return renderHighlightedTokens(tokenizeScriptLine(line));
+}
+
+const SDK_KEYWORDS = new Set([
+  "import", "from", "as", "use", "let", "val", "var", "const", "await", "async",
+  "for", "in", "if", "else", "guard", "return", "match", "assert", "range", "len",
+]);
+
+export function renderHighlightedSdkCode(code: string, lang: SdkId): string {
+  const hashComments = lang === "python";
+  let out = "";
+  let i = 0;
+  const n = code.length;
+  let prevSig = "";
+
+  while (i < n) {
+    const ch = code[i];
+    if (/\s/.test(ch)) {
+      const start = i;
+      while (i < n && /\s/.test(code[i])) i++;
+      out += code.slice(start, i);
+      continue;
+    }
+    if ((hashComments && ch === "#") || (!hashComments && ch === "/" && code[i + 1] === "/")) {
+      const start = i;
+      while (i < n && code[i] !== "\n") i++;
+      out += `<span class="il-tok-comment">${escapeHtml(code.slice(start, i))}</span>`;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      i++;
+      while (i < n && code[i] !== "\n") {
+        if (code[i] === "\\" && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (code[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      out += `<span class="il-tok-blame-ai">${escapeHtml(code.slice(start, i))}</span>`;
+      prevSig = "str";
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      const start = i;
+      while (i < n && /[A-Za-z0-9_]/.test(code[i])) i++;
+      const word = code.slice(start, i);
+      if (SDK_KEYWORDS.has(word) && prevSig !== ".") {
+        out += `<span class="il-tok-anchor">${escapeHtml(word)}</span>`;
+      } else if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) {
+        out += `<span class="il-tok-ref">${escapeHtml(word)}</span>`;
+      } else {
+        out += escapeHtml(word);
+      }
+      prevSig = "id";
+      continue;
+    }
+    if (/[{}()[\];,.:=]/.test(ch)) {
+      out += `<span class="il-tok-op">${escapeHtml(ch)}</span>`;
+      i++;
+      prevSig = ch;
+      continue;
+    }
+    out += escapeHtml(ch);
+    i++;
+  }
+  return out;
 }
 
 export function buildDecadeRailHtml(activeFoldIndex: number, autoVal: "true" | "false"): string {
@@ -354,39 +350,6 @@ export function buildDecadeRailHtml(activeFoldIndex: number, autoVal: "true" | "
   ).join("");
 }
 
-export function buildTimelineStepsHtml(activeFoldIndex: number): string {
-  return DECADE_FOLDS.map(
-    (fold, idx) => `
-          <button
-            type="button"
-            class="il-step-cell"
-            data-fold-index="${idx}"
-            aria-pressed="${idx === activeFoldIndex ? "true" : "false"}"
-          >
-            ${renderFoldDiagramSvg(idx)}
-            <span class="il-step-num">${fold.index}</span>
-            <span class="il-step-year">${fold.year}</span>
-            <span class="il-step-label">${escapeHtml(fold.label)}</span>
-          </button>
-        `,
-  ).join("");
-}
-
-export function buildTimelineDetailHtml(fold: DecadeFold, highlightedSnippet: string): string {
-  return `
-        <div class="il-timeline-detail-top">
-          <div class="il-timeline-detail-meta">
-            <span>${fold.index} · ${fold.year}</span>
-            <span>${escapeHtml(formatActorDisplay(fold.actor))}</span>
-            <span>${escapeHtml(humanRefLabel(fold.ref))}</span>
-          </div>
-          <button type="button" class="il-link-btn" data-action="inspect-fold-top" title="Open in workbench">Inspect ${renderArrowUpIconSvg()}</button>
-        </div>
-        <p class="il-timeline-detail-text">${escapeHtml(fold.summary)}</p>
-        ${highlightedSnippet ? `<code class="il-timeline-snippet">${highlightedSnippet}</code>` : ""}
-      `;
-}
-
 export function buildVerseStageHtml(snippet: VerseSnippet, hlActive: boolean): string {
   let verseHtml = escapeHtml(snippet.text);
   if (snippet.highlightPhrase && hlActive) {
@@ -405,20 +368,33 @@ export function buildVerseStageHtml(snippet: VerseSnippet, hlActive: boolean): s
     `;
 }
 
-export function buildGuestAccountBarHtml(): string {
+export function buildWorkbenchFooterHtml(): string {
   return `
         <div class="il-account-left">
-          <span class="il-live-pill" title="Interactive live workbench — sign in with route.bible to sync your own .leaf">
+          <span class="il-live-pill" title="Runs locally in your browser via Rust WASM — zero account required">
             <span class="il-sync-dot" data-state="connected" aria-hidden="true"></span>
-            <span>Live · route.bible</span>
+            <span>Live specimen · WASM</span>
           </span>
-          <button type="button" class="il-bar-btn" data-action="rb-oauth">Sign in</button>
-          <button type="button" class="il-bar-btn il-bar-btn--soft" data-action="open-create-guide">Create account</button>
+          <a class="il-bar-btn" href="/SPEC.md">SPEC.md</a>
+          <a class="il-bar-btn il-bar-btn--soft" href="/vectors/v0.1.json">Vectors</a>
         </div>
         <div class="il-account-actions">
           <button type="button" class="il-btn-compose" data-action="toggle-composer">+ Note</button>
         </div>
       `;
+}
+
+export function buildSdkTabsHtml(activeSdkId: SdkId): string {
+  return SDK_EXAMPLES.map(
+    (sdk) => `
+          <button
+            type="button"
+            class="il-preset-btn"
+            data-sdk-id="${sdk.id}"
+            aria-pressed="${sdk.id === activeSdkId ? "true" : "false"}"
+          >${escapeHtml(sdk.label)}</button>
+        `,
+  ).join("");
 }
 
 export function buildAnatomyListHtml(activeId: string): string {
@@ -437,28 +413,13 @@ export function buildAnatomyListHtml(activeId: string): string {
   ).join("");
 }
 
-export function buildQueryTabsHtml(activePresetId: string): string {
-  return QUERY_PRESETS.map(
-    (preset) => `
-          <button
-            type="button"
-            class="il-qtab-btn"
-            aria-pressed="${preset.id === activePresetId ? "true" : "false"}"
-            data-select-recipe="${escapeHtml(preset.id)}"
-          >${escapeHtml(preset.label)}</button>
-        `,
-  ).join("");
-}
-
 export function buildImportTabsHtml(activeSampleId: string, activeFilename: string): string {
-  return IMPORT_SAMPLES.map(
-    (sample) => {
-      const pressed =
-        sample.id === activeSampleId &&
-        (activeFilename === sample.filename ||
-          (sample.id === "capture" && activeFilename === "voice-note.txt") ||
-          (sample.id === "youversion" && activeFilename === "youversion-account.json"));
-      return `
+  return IMPORT_SAMPLES.map((sample) => {
+    const pressed =
+      sample.id === activeSampleId &&
+      (activeFilename === sample.filename ||
+        (sample.id === "youversion" && activeFilename === "youversion-account.json"));
+    return `
           <button
             type="button"
             class="il-preset-btn"
@@ -466,168 +427,7 @@ export function buildImportTabsHtml(activeSampleId: string, activeFilename: stri
             aria-pressed="${pressed ? "true" : "false"}"
           >${renderImportSourceLogoSvg(sample.id)}<span>${escapeHtml(sample.label)}</span></button>
         `;
-    },
-  ).join("");
-}
-
-export function formatEmbedHtmlSnippet(source: string): string {
-  const indented = source
-    .trimEnd()
-    .split("\n")
-    .map((ln) => (ln ? `    ${ln}` : ""))
-    .join("\n");
-  return `<interleaf-passage version="BSB" editable>\n  <pre>\n${indented}\n  </pre>\n</interleaf-passage>`;
-}
-
-function renderTokensExact(tokens: readonly HighlightToken[]): string {
-  return tokens
-    .map((tok) => {
-      const safe = escapeHtml(tok.text);
-      if (tok.kind === "plain") return safe;
-      return `<span class="il-tok-${tok.kind}">${safe}</span>`;
-    })
-    .join("");
-}
-
-export function renderHighlightedEmbedHtmlSnippet(source: string): string {
-  const trimmed = source.trimEnd();
-  const rawLines = trimmed.split("\n");
-  const tokenizedLines = tokenizeScript(trimmed);
-  const leafLines = rawLines.map((raw, i) => {
-    if (!raw) return "";
-    const toks = tokenizedLines[i];
-    return `    ${toks && toks.length > 0 ? renderTokensExact(toks) : escapeHtml(raw)}`;
-  });
-  const op = (s: string) => `<span class="il-tok-op">${escapeHtml(s)}</span>`;
-  const tag = (s: string) => `<span class="il-tok-html-tag">${escapeHtml(s)}</span>`;
-  const attr = (s: string) => `<span class="il-tok-html-attr">${escapeHtml(s)}</span>`;
-  const str = (s: string) => `<span class="il-tok-string">${escapeHtml(s)}</span>`;
-  return [
-    `${op("<")}${tag("interleaf-passage")} ${attr("version")}${op("=")}${str('"BSB"')} ${attr("editable")}${op(">")}`,
-    `  ${op("<")}${tag("pre")}${op(">")}`,
-    ...leafLines,
-    `  ${op("</")}${tag("pre")}${op(">")}`,
-    `${op("</")}${tag("interleaf-passage")}${op(">")}`,
-  ].join("\n");
-}
-
-export function buildLibraryTabsHtml(activeCategory: "all" | LibraryCategory = "all"): string {
-  return LIBRARY_CATEGORIES.map(
-    (cat) => `
-        <button
-          type="button"
-          class="il-preset-btn"
-          data-lib-cat="${cat.id}"
-          aria-pressed="${activeCategory === cat.id ? "true" : "false"}"
-        >${escapeHtml(cat.label)}</button>
-      `,
-  ).join("");
-}
-
-export function buildLibraryListHtml(
-  catalog: LibraryCatalog,
-  activeCategory: "all" | LibraryCategory = "all",
-  selectedBooks?: ReadonlyMap<string, string>,
-  busyPackId: string | null = null,
-): string {
-  const packs = catalog.packs.filter(
-    (p) => activeCategory === "all" || p.category === activeCategory,
-  );
-  if (packs.length === 0) {
-    return `<div class="il-lib-empty">No packs in this category yet.</div>`;
-  }
-  return packs
-    .map((pack) => {
-      const chosenBook =
-        pack.kind === "sharded"
-          ? (selectedBooks?.get(pack.id) ?? pickDefaultBookForPack(pack, "ROM"))
-          : null;
-      const sel = resolvePackSelection(pack, chosenBook);
-      if (!sel) return "";
-      const bookCodes = pack.kind === "sharded" ? orderedPackBookCodes(pack) : [];
-      const fullOptionHtml = pack.path
-        ? `<option value="${FULL_PACK_BOOK_CODE}"${chosenBook === FULL_PACK_BOOK_CODE ? " selected" : ""}>${escapeHtml(fullWorkOptionLabel(pack))}</option>`
-        : "";
-      const selectHtml =
-        pack.kind === "sharded" && bookCodes.length > 0
-          ? `<select class="il-lib-select" aria-label="Choose full work or Bible book for ${escapeHtml(pack.shortTitle)}" data-lib-book="${escapeHtml(pack.id)}">
-                ${fullOptionHtml}
-                ${bookCodes
-                  .map(
-                    (code) =>
-                      `<option value="${escapeHtml(code)}"${code === chosenBook ? " selected" : ""}>${escapeHtml(bookDisplayName(code))}</option>`,
-                  )
-                  .join("")}
-              </select>`
-          : "";
-      const isBusy = busyPackId === pack.id;
-      const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains, sel.rules);
-      const wireLbl = formatLibraryBytes(sel.brBytes);
-      const rawLbl = formatLibraryBytes(sel.rawBytes);
-      const downloadHref = resolveLibraryUrl(sel.path, true);
-      const openHref = buildLibraryReaderHref(pack.id, sel.isFull ? null : chosenBook);
-      return `
-          <div class="il-lib-row">
-            <div class="il-lib-main">
-              <div class="il-lib-name-line">
-                <span class="il-lib-name">${escapeHtml(pack.shortTitle)}</span>
-                <span class="il-lib-license">${escapeHtml(formatCompactLicense(pack.license))}</span>
-              </div>
-              <p class="il-lib-desc">${escapeHtml(pack.description)}</p>
-              <div class="il-lib-meta">
-                <span>${escapeHtml(counts)}</span>
-                <span aria-hidden="true">·</span>
-                <span title="Compressed wire transfer (${escapeHtml(rawLbl)} plain .leaf)">${escapeHtml(wireLbl)} br</span>
-                <span aria-hidden="true">·</span>
-                <span>${escapeHtml(pack.by)}</span>
-              </div>
-            </div>
-            <div class="il-lib-controls">
-              ${selectHtml}
-              <div class="il-lib-actions">
-                <button
-                  type="button"
-                  class="il-link-btn il-ico-btn"
-                  data-lib-preview="${escapeHtml(pack.id)}"
-                  aria-label="Preview ${escapeHtml(sel.label)} .leaf source"
-                  title="${isBusy ? "Loading preview…" : `Preview ${escapeHtml(sel.label)} .leaf source`}"
-                  ${isBusy ? 'disabled aria-busy="true"' : ""}
-                >${renderCodeIconSvg()}</button>
-                <a
-                  class="il-link-btn il-ico-btn"
-                  href="${escapeHtml(downloadHref)}"
-                  download="${escapeHtml(sel.filename)}"
-                  aria-label="Download ${escapeHtml(sel.filename)}"
-                  title="Download ${escapeHtml(sel.filename)} (${escapeHtml(wireLbl)} br → ${escapeHtml(rawLbl)} plain .leaf)"
-                >${renderDownloadIconSvg()}</a>
-                <a
-                  class="il-link-btn il-ico-btn il-lib-open-btn"
-                  href="${escapeHtml(openHref)}"
-                  data-lib-open="${escapeHtml(pack.id)}"
-                  aria-label="Open ${escapeHtml(sel.label)} in Reader"
-                  title="Open ${escapeHtml(sel.label)} in Reader"
-                >${renderArrowUpRightIconSvg()}</a>
-              </div>
-            </div>
-          </div>
-        `;
-    })
-    .join("");
-}
-
-export function buildLibraryFootHtml(catalog: LibraryCatalog): string {
-  const t = catalog.totals;
-  const savedPct = Math.round((1 - t.brBytes / Math.max(1, t.rawBytes)) * 100);
-  return `
-      <span>${t.packs} open packs · ${t.files} canonical .leaf files · ${formatLibraryBytes(t.rawBytes)} plain → ${formatLibraryBytes(t.brBytes)} Brotli-11 (-${savedPct}%)</span>
-      <span class="il-lib-mirrors">
-        <a href="https://github.com/dpshde/interleaf-library" rel="noreferrer">GitHub</a>
-        <span aria-hidden="true">·</span>
-        <a href="https://huggingface.co/datasets/dpshade22/open-bible-commentaries" rel="noreferrer">Hugging Face Parquet</a>
-        <span aria-hidden="true">·</span>
-        <a href="/library/catalog.json">catalog.json</a>
-      </span>
-    `;
+  }).join("");
 }
 
 export interface LandingSsrSlots {
@@ -646,28 +446,23 @@ export interface LandingSsrSlots {
   readonly verseStageHtml?: string;
   readonly resultsListHtml?: string;
   readonly accountBarHtml?: string;
-  readonly timelineStepsHtml?: string;
-  readonly timelineDetailHtml?: string;
+  readonly sdkTabsHtml?: string;
+  readonly sdkCodeHtml?: string;
+  readonly sdkInstallText?: string;
+  readonly sdkRuntimeNote?: string;
+  readonly provSpecimenHtml?: string;
   readonly anatomyListHtml?: string;
   readonly anatomyDetailHtml?: string;
-  readonly queryRecipesHtml?: string;
   readonly importTabsHtml?: string;
   readonly importFilename?: string;
   readonly importInputText?: string;
   readonly exportFilename?: string;
   readonly portOutputHtml?: string;
   readonly portStatsHtml?: string;
-  readonly libraryTabsHtml?: string;
-  readonly libraryListHtml?: string;
-  readonly libraryFootHtml?: string;
-  readonly embedSnippetHtml?: string;
-  readonly embedSnippetText?: string;
-  readonly embedDeclarativeShadowHtml?: string;
-  readonly embedInitialLeaf?: string;
-  readonly provSpecimenHtml?: string;
 }
 
 export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
+  const defaultSdk = SDK_EXAMPLES[0];
   return `
     <section class="il-hero" aria-label="Interleaf overview and live workbench">
       <div class="il-sheet-left il-surface-vermilion">
@@ -677,26 +472,26 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
             ${renderBrandMarkSvg("hero")}
             <span class="il-brand-name">INTERLEAF</span>
           </a>
-          <a class="il-mobile-reader-link" href="/">Open Reader</a>
+          <a class="il-mobile-reader-link" href="/docs/automate/build-a-client">Add .leaf</a>
         </header>
 
         <div class="il-left-main">
           <div class="il-hero-copy">
-            <h1 class="il-hero-title">Digital notes you can pass on.</h1>
+            <h1 class="il-hero-title">One open file for every Bible app.</h1>
             <p class="il-hero-lead">
-              The last home for your Bible annotations outside a physical Bible. One plain-text <code>.leaf</code> file—no lock-in, readable in a hundred years.
+              Interleaf (<code>.leaf</code>) is an open, plain-text format for Bible notes. Add <code>.leaf</code> import and export to your app with zero-dependency SDKs—so readers own digital notes they can pass on.
             </p>
             <div class="il-hero-actions">
-              <a class="il-btn-primary" href="/">Open Web Reader</a>
-              <a class="il-btn-outline-light" href="#portability">Import your notes</a>
+              <a class="il-btn-primary" href="#integrate">Add .leaf to your app</a>
+              <a class="il-btn-outline-light" href="/">Try Reference Reader</a>
             </div>
           </div>
         </div>
 
         <div class="il-left-footer">
-          <span>Plain UTF-8 text</span>
+          <span>Part I v1.0-rc1</span>
           <span class="il-dot-sep" aria-hidden="true">·</span>
-          <span>1,189 chapters offline</span>
+          <span>85-book v11n</span>
           <span class="il-dot-sep" aria-hidden="true">·</span>
           <span>MIT open source</span>
         </div>
@@ -705,169 +500,181 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
       <div class="il-sheet-right il-surface-washi">
         <header class="il-right-top">
           <nav class="il-nav-links" aria-label="Page sections">
-            <a class="il-nav-link" href="#one-file">One File</a>
-            <a class="il-nav-link" href="#syntax">Syntax</a>
-            <a class="il-nav-link" href="#queries">Queries</a>
-            <a class="il-nav-link" href="#library">Library</a>
-            <a class="il-nav-link" href="#embed">Embed</a>
+            <a class="il-nav-link" href="#integrate">Integrate</a>
+            <a class="il-nav-link" href="#syntax">Format</a>
+            <a class="il-nav-link" href="#portability">Import</a>
+            <a class="il-nav-link" href="#ecosystem">Ecosystem</a>
             <a class="il-nav-link" href="/docs">Docs</a>
           </nav>
-          <a class="il-btn-reader" href="/">Open Reader</a>
+          <a class="il-btn-reader" href="/">Reference Reader</a>
         </header>
 
         <div class="il-right-stage">
           <nav class="il-decade-rail" aria-label="Sixty-year study timeline" data-decade-rail>${slots.decadeRailHtml ?? ""}</nav>
 
           <div class="il-workbench" id="workbench">
-          <div class="il-script-pane" aria-label="Live synchronized .leaf plain-text file">
-            <div class="il-script-meta">
-              <div class="il-file-meta-group" data-file-meta>
-                <strong>dylan-bible.leaf</strong>
-                <span>Illustrative 60-yr file</span>
-              </div>
-              <div class="il-script-tools">
-                <button type="button" class="il-script-btn il-ico-btn" data-action="copy-leaf" aria-label="Copy .leaf" title="Copy .leaf">${renderCopyIconSvg()}</button>
-                <button type="button" class="il-script-btn il-ico-btn" data-action="download-leaf" aria-label="Download .leaf" title="Download .leaf">${renderDownloadIconSvg()}</button>
-              </div>
-            </div>
-            <div class="il-script-code" role="region" aria-label="Live .leaf source code" tabindex="0" data-script-code>${slots.scriptCodeHtml ?? ""}</div>
-          </div>
-
-          <div class="il-ui-pane" aria-label="Interactive study and query workbench">
-            <div class="il-qbuilder" aria-label="Visual query builder">
-              <div class="il-qblocks-row">
-                <div class="il-qblocks">
-                  <select class="il-qselect" aria-label="What to show" data-qb-target data-active="${slots.qbTargetActive ?? "true"}">${slots.qbTargetOptionsHtml ?? ""}</select>
-                  <select class="il-qselect" aria-label="Passage scope" data-qb-scope data-active="${slots.qbScopeActive ?? "true"}">${slots.qbScopeOptionsHtml ?? ""}</select>
-                  <select class="il-qselect" aria-label="Author filter" data-qb-author data-active="${slots.qbAuthorActive ?? "false"}">${slots.qbAuthorOptionsHtml ?? ""}</select>
-                  <select class="il-qselect" aria-label="Tag filter" data-qb-tag data-active="${slots.qbTagActive ?? "false"}">${slots.qbTagOptionsHtml ?? ""}</select>
+            <div class="il-script-pane" aria-label="Live synchronized .leaf plain-text file">
+              <div class="il-script-meta">
+                <div class="il-file-meta-group" data-file-meta>
+                  <strong>dylan-bible.leaf</strong>
+                  <span>Illustrative 60-yr file</span>
                 </div>
-                <div class="il-qmeta">
-                  <span class="il-query-count" data-query-count>${escapeHtml(slots.queryCountText ?? "")}</span>
-                  <button type="button" class="il-ql-toggle" data-action="toggle-ql-editor" aria-expanded="false" data-active="false">QL</button>
+                <div class="il-script-tools">
+                  <button type="button" class="il-script-btn il-ico-btn" data-action="copy-leaf" aria-label="Copy .leaf" title="Copy .leaf">${renderCopyIconSvg()}</button>
+                  <button type="button" class="il-script-btn il-ico-btn" data-action="download-leaf" aria-label="Download .leaf" title="Download .leaf">${renderDownloadIconSvg()}</button>
                 </div>
               </div>
-              <div class="il-ql-editor" data-ql-editor hidden>
-                <input
-                  type="text"
-                  class="il-ql-input"
-                  aria-label="Edit raw Interleaf query language expression"
-                  spellcheck="false"
-                  autocomplete="off"
-                  value="${escapeHtml(slots.qlInputValue ?? "")}"
-                  data-ql-input
-                />
-                <button type="button" class="il-ql-toggle il-ico-btn" data-action="reset-ql-editor" aria-label="Reset query" title="Reset query">${renderResetIconSvg()}</button>
-              </div>
+              <div class="il-script-code" role="region" aria-label="Live .leaf source code" tabindex="0" data-script-code>${slots.scriptCodeHtml ?? ""}</div>
             </div>
 
-            <div class="il-verse-stage" data-verse-stage>${slots.verseStageHtml ?? ""}</div>
-
-            <div class="il-results-list" role="list" aria-label="Matching study artifacts" data-results-list>${slots.resultsListHtml ?? ""}</div>
-
-            <div class="il-account-dock">
-              <div class="il-inline-panel" data-create-guide hidden>
-                <div class="il-inline-panel-head">
-                  <span>Start your personal .leaf Bible with route.bible</span>
-                  <button type="button" class="il-link-btn il-ico-btn" data-action="close-create-guide" aria-label="Close" title="Close">${renderCloseIconSvg()}</button>
+            <div class="il-ui-pane" aria-label="Interactive study and query workbench">
+              <div class="il-qbuilder" aria-label="Visual query builder">
+                <div class="il-qblocks-row">
+                  <div class="il-qblocks">
+                    <select class="il-qselect" aria-label="What to show" data-qb-target data-active="${slots.qbTargetActive ?? "true"}">${slots.qbTargetOptionsHtml ?? ""}</select>
+                    <select class="il-qselect" aria-label="Passage scope" data-qb-scope data-active="${slots.qbScopeActive ?? "true"}">${slots.qbScopeOptionsHtml ?? ""}</select>
+                    <select class="il-qselect" aria-label="Author filter" data-qb-author data-active="${slots.qbAuthorActive ?? "false"}">${slots.qbAuthorOptionsHtml ?? ""}</select>
+                    <select class="il-qselect" aria-label="Tag filter" data-qb-tag data-active="${slots.qbTagActive ?? "false"}">${slots.qbTagOptionsHtml ?? ""}</select>
+                  </div>
+                  <div class="il-qmeta">
+                    <span class="il-query-count" data-query-count>${escapeHtml(slots.queryCountText ?? "")}</span>
+                    <button type="button" class="il-ql-toggle" data-action="toggle-ql-editor" aria-expanded="false" data-active="false">QL</button>
+                  </div>
                 </div>
-                <p class="il-inline-panel-copy">
-                  On the next screen, choose <strong>New here? Create a passkey</strong> or continue with Email, Apple, or Google. Your personal <code>.leaf</code> file will sync live right here and in Interleaf Reader.
-                </p>
-                <div class="il-inline-panel-actions">
-                  <button type="button" class="il-btn-compose" data-action="rb-oauth">Continue to route.bible →</button>
-                  <button type="button" class="il-link-btn" data-action="rb-oauth">Already have an account? Sign in</button>
+                <div class="il-ql-editor" data-ql-editor hidden>
+                  <input
+                    type="text"
+                    class="il-ql-input"
+                    aria-label="Edit raw Interleaf query language expression"
+                    spellcheck="false"
+                    autocomplete="off"
+                    value="${escapeHtml(slots.qlInputValue ?? "")}"
+                    data-ql-input
+                  />
+                  <button type="button" class="il-ql-toggle il-ico-btn" data-action="reset-ql-editor" aria-label="Reset query" title="Reset query">${renderResetIconSvg()}</button>
                 </div>
               </div>
 
-              <form class="il-inline-panel" data-note-composer hidden>
-                <div class="il-inline-panel-head">
-                  <span data-composer-title>Add a margin note (saves live to .leaf)</span>
-                  <button type="button" class="il-link-btn il-ico-btn" data-action="close-composer" aria-label="Cancel" title="Cancel">${renderCloseIconSvg()}</button>
-                </div>
-                <div class="il-compose-grid">
-                  <input
-                    type="text"
-                    class="il-compose-input il-compose-input--mono"
-                    name="ref"
-                    placeholder="Romans 8:1-2 or John 3:16"
-                    aria-label="Bible verse reference"
-                    required
-                    data-compose-ref
-                  />
-                  <input
-                    type="text"
-                    class="il-compose-input il-compose-input--mono"
-                    name="tag"
-                    placeholder="#tag (optional)"
-                    aria-label="Optional tag"
-                    data-compose-tag
-                  />
-                </div>
-                <div class="il-compose-row-bottom">
-                  <input
-                    type="text"
-                    class="il-compose-input"
-                    name="body"
-                    placeholder="Write a margin note to store directly in plain text…"
-                    aria-label="Margin note text"
-                    required
-                    data-compose-body
-                  />
-                  <button type="submit" class="il-btn-compose">Save to .leaf</button>
-                </div>
-                <div class="il-inline-notice" data-composer-error data-kind="error" hidden></div>
-              </form>
+              <div class="il-verse-stage" data-verse-stage>${slots.verseStageHtml ?? ""}</div>
 
-              <div class="il-inline-notice" data-auth-notice hidden></div>
-              <div class="il-inline-notice" data-copy-status aria-live="polite" hidden></div>
+              <div class="il-results-list" role="list" aria-label="Matching study artifacts" data-results-list>${slots.resultsListHtml ?? ""}</div>
+
+              <div class="il-account-dock">
+                <form class="il-inline-panel" data-note-composer hidden>
+                  <div class="il-inline-panel-head">
+                    <span>Add a margin note (saves live to .leaf specimen)</span>
+                    <button type="button" class="il-link-btn il-ico-btn" data-action="close-composer" aria-label="Cancel" title="Cancel">${renderCloseIconSvg()}</button>
+                  </div>
+                  <div class="il-compose-grid">
+                    <input
+                      type="text"
+                      class="il-compose-input il-compose-input--mono"
+                      name="ref"
+                      placeholder="Romans 8:1-2 or John 3:16"
+                      aria-label="Bible verse reference"
+                      required
+                      data-compose-ref
+                    />
+                    <input
+                      type="text"
+                      class="il-compose-input il-compose-input--mono"
+                      name="tag"
+                      placeholder="#tag (optional)"
+                      aria-label="Optional tag"
+                      data-compose-tag
+                    />
+                  </div>
+                  <div class="il-compose-row-bottom">
+                    <input
+                      type="text"
+                      class="il-compose-input"
+                      name="body"
+                      placeholder="Write a margin note to store directly in plain text…"
+                      aria-label="Margin note text"
+                      required
+                      data-compose-body
+                    />
+                    <button type="submit" class="il-btn-compose">Save to .leaf</button>
+                  </div>
+                  <div class="il-inline-notice" data-composer-error data-kind="error" hidden></div>
+                </form>
+
+                <div class="il-inline-notice" data-copy-status aria-live="polite" hidden></div>
+              </div>
             </div>
           </div>
         </div>
-        </div>
 
-        <div class="il-right-footer il-account-bar" data-account-bar>${slots.accountBarHtml ?? ""}</div>
+        <div class="il-right-footer il-account-bar" data-account-bar>${slots.accountBarHtml ?? buildWorkbenchFooterHtml()}</div>
       </div>
     </section>
 
     <main>
-      <section class="il-section il-surface-paper" id="one-file">
+      <section class="il-section il-surface-paper" id="integrate">
         <div class="il-wrap">
           <div class="il-section-head">
-            <h2 class="il-h2">A worn paper Bible passes down. Most Bible apps do not.</h2>
+            <h2 class="il-h2">Add .leaf import &amp; export in an afternoon.</h2>
             <p class="il-sub">
-              One plain-text file you own outright—readable decades from now.
+              Embed one zero-dependency engine across iOS, Android, Web, Rust, Python, or Go—no Bible text corpus or backend required.
             </p>
           </div>
 
-          <div class="il-onefile-grid">
-            <div class="il-contrast-table" role="table" aria-label="Cloud Bible apps versus Interleaf .leaf file">
-              <div class="il-contrast-row il-contrast-row--head" role="row">
-                <span class="il-contrast-col-theirs" role="columnheader">Closed Bible Apps</span>
-                <span class="il-contrast-col-ours" role="columnheader">One .leaf File</span>
+          <div class="il-sdk-bar">
+            <div class="il-port-tabs" role="group" aria-label="SDK platform" data-sdk-tabs>${slots.sdkTabsHtml ?? buildSdkTabsHtml(defaultSdk.id)}</div>
+            <div class="il-port-tabs il-sdk-modes" role="group" aria-label="SDK operation" data-sdk-modes>
+              <button type="button" class="il-preset-btn" data-sdk-mode="export" aria-pressed="true">Export .leaf</button>
+              <button type="button" class="il-preset-btn" data-sdk-mode="import" aria-pressed="false">Import .leaf</button>
+            </div>
+          </div>
+
+          <div class="il-sdk-grid">
+            <div class="il-sdk-source">
+              <div class="il-sdk-source-head">
+                <span class="il-sdk-runtime" data-sdk-runtime>${escapeHtml(slots.sdkRuntimeNote ?? defaultSdk.runtimeNote)}</span>
+                <button type="button" class="il-script-btn il-ico-btn" data-action="copy-sdk-snippet" aria-label="Copy SDK snippet" title="Copy code">${renderCopyIconSvg()}</button>
               </div>
-              <div class="il-contrast-row" role="row">
-                <span class="il-contrast-col-theirs" role="cell">Locked behind logins &amp; cloud DBs.</span>
-                <span class="il-contrast-col-ours" role="cell">One ~1–2 MB plain-text file for decades of notes.</span>
-              </div>
-              <div class="il-contrast-row" role="row">
-                <span class="il-contrast-col-theirs" role="cell">App shuts down; notes break.</span>
-                <span class="il-contrast-col-ours" role="cell">Opens in any editor, Git, or future app.</span>
-              </div>
-              <div class="il-contrast-row" role="row">
-                <span class="il-contrast-col-theirs" role="cell">Tied to one licensed translation.</span>
-                <span class="il-contrast-col-ours" role="cell">Anchored to canonical verse coordinates.</span>
-              </div>
-              <div class="il-contrast-row" role="row">
-                <span class="il-contrast-col-theirs" role="cell">Cannot hand down to children.</span>
-                <span class="il-contrast-col-ours" role="cell">Pass one file; they add their own notes beside yours.</span>
+              <pre class="il-sdk-code" data-sdk-code>${slots.sdkCodeHtml ?? renderHighlightedSdkCode(defaultSdk.exportCode, defaultSdk.id)}</pre>
+              <div class="il-sdk-foot">
+                <code data-sdk-install>${escapeHtml(slots.sdkInstallText ?? defaultSdk.install)}</code>
+                <a class="il-sdk-doc-link" href="/docs/automate/build-a-client">Integration guide ${renderArrowUpRightIconSvg()}</a>
               </div>
             </div>
 
-            <div class="il-timeline-panel">
-              <div class="il-timeline-head">Sixty years, one file</div>
-              <div class="il-timeline-steps" role="group" aria-label="Generational timeline" data-timeline-steps>${slots.timelineStepsHtml ?? ""}</div>
-              <div class="il-timeline-detail" data-timeline-detail>${slots.timelineDetailHtml ?? ""}</div>
+            <div class="il-ladder-panel" aria-label="Bible app adoption path">
+              <div class="il-panel-head">Adoption path for Bible apps</div>
+              <div class="il-ladder-stage">
+                <div class="il-ladder-stage-head">
+                  <span class="il-ladder-num">01 · SHIP TODAY</span>
+                  <span class="il-ladder-status il-ladder-status--now">Part I v1.0-rc1</span>
+                </div>
+                <h3 class="il-ladder-title">File Import &amp; Export</h3>
+                <p class="il-ladder-copy">
+                  Read, write, format, validate (85-book <code>v11n: eng</code>), and 3-way merge <code>.leaf</code> files locally. Users trust apps they can leave—and switch cleanly into apps that import their notes.
+                </p>
+                <div class="il-ladder-links">
+                  <a href="/docs/automate/build-a-client">SDK quickstart</a>
+                  <span aria-hidden="true">·</span>
+                  <a href="/SPEC.md">SPEC.md</a>
+                  <span aria-hidden="true">·</span>
+                  <a href="/vectors/v0.1.json">Conformance vectors</a>
+                </div>
+              </div>
+
+              <div class="il-ladder-stage">
+                <div class="il-ladder-stage-head">
+                  <span class="il-ladder-num">02 · COMING NEXT</span>
+                  <span class="il-ladder-status il-ladder-status--preview">Preview</span>
+                </div>
+                <h3 class="il-ladder-title">Live Sync via OAuth 2.1 &amp; API Keys</h3>
+                <p class="il-ladder-copy">
+                  Public cross-app syncing over <code>/v1/leaf</code> with scoped API keys, OAuth 2.1 + PKCE, <code>ETag</code>/<code>If-Match</code>, and WebSocket pokes. Adopt <code>.leaf</code> import/export today—turn on live sync later with zero schema rewrite.
+                </p>
+                <div class="il-ladder-links">
+                  <a href="/docs/automate/live-sync">Live Sync preview</a>
+                  <span aria-hidden="true">·</span>
+                  <a href="/openapi.json">OpenAPI 3.1</a>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -876,9 +683,9 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
       <section class="il-provenance-band il-surface-vermilion" id="provenance" aria-label="Strict human and AI provenance">
         <div class="il-prov-grid">
           <div>
-            <h2 class="il-prov-title">Your children always know which notes were yours.</h2>
+            <h2 class="il-prov-title">Keep human study and AI drafts structurally separate.</h2>
             <p class="il-prov-copy">
-              Every line declares its author. AI drafts stay <code>proposed</code> until you stamp <code>verified</code>—preserving attribution.
+              Every line declares its author. AI drafts stay <code>proposed</code> until a human stamps <code>verified</code>—preserving original attribution for apps and future generations alike.
             </p>
           </div>
 
@@ -889,9 +696,9 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
       <section class="il-section il-surface-washi" id="syntax">
         <div class="il-wrap">
           <div class="il-section-head">
-            <h2 class="il-h2">Simple syntax anyone can read in sixty seconds.</h2>
+            <h2 class="il-h2">A Part I format simple enough to parse in a weekend.</h2>
             <p class="il-sub">
-              Plain text anyone can read in any editor.
+              Six plain-text constructs anchored to canonical USFM coordinates—edit any line below to validate live in WASM.
             </p>
           </div>
 
@@ -902,49 +709,12 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
         </div>
       </section>
 
-      <section class="il-section il-surface-paper" id="queries">
+      <section class="il-section il-surface-paper" id="portability">
         <div class="il-wrap">
           <div class="il-section-head">
-            <h2 class="il-h2">Query decades of notes without a database.</h2>
+            <h2 class="il-h2">Import users from YouVersion, Logos, and Obsidian on day one.</h2>
             <p class="il-sub">
-              Local Rust + WASM queries across highlights, notes, tags, and authors.
-            </p>
-          </div>
-
-          <div class="il-queries-layout">
-            <div class="il-facts-panel">
-              <div class="il-panel-head">Local engine</div>
-              <ul class="il-facts-list">
-                <li>
-                  <span class="il-fact-val">~100 ms</span>
-                  <span class="il-fact-desc">Parse 20,000 notes locally in WASM.</span>
-                </li>
-                <li>
-                  <span class="il-fact-val">0 databases</span>
-                  <span class="il-fact-desc">Plain UTF-8 file queried directly offline.</span>
-                </li>
-                <li>
-                  <span class="il-fact-val">0 dependencies</span>
-                  <span class="il-fact-desc">Std-only Rust core; core format rebuildable in a weekend.</span>
-                </li>
-                <li>
-                  <span class="il-fact-val">Open spec</span>
-                  <span class="il-fact-desc">Public grammar and cross-language conformance suite.</span>
-                </li>
-              </ul>
-            </div>
-
-            <div class="il-query-panel" data-query-recipes>${slots.queryRecipesHtml ?? ""}</div>
-          </div>
-        </div>
-      </section>
-
-      <section class="il-section il-surface-washi" id="portability">
-        <div class="il-wrap">
-          <div class="il-section-head">
-            <h2 class="il-h2">Convert any type of notes into .leaf.</h2>
-            <p class="il-sub">
-              Voice, rough notes, tablet pages, or exports from YouVersion and Logos—converted locally in WASM, leave anytime.
+              Powered by <code>interleaf-import</code> (Rust + WASM)—test live conversion to canonical <code>.leaf</code> or Markdown locally in your browser.
             </p>
           </div>
 
@@ -963,13 +733,6 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
               <div class="il-port-col-head">
                 <span class="il-port-filename" data-import-filename>${escapeHtml(slots.importFilename ?? "")}</span>
                 <div class="il-port-head-actions">
-                  <button
-                    type="button"
-                    class="il-mini-action"
-                    data-action="capture-mic"
-                    data-capture-mic-btn
-                    title="Dictate study notes straight into .leaf in your browser"
-                  >${renderCaptureMicIconSvg()}<span data-capture-mic-label>Mic</span></button>
                   <button
                     type="button"
                     class="il-mini-action"
@@ -994,7 +757,7 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
                 data-import-input
               >${escapeHtml(slots.importInputText ?? "")}</textarea>
               <div class="il-port-stats">
-                <span data-import-hint>Local in WASM · voice, text, or <a class="il-port-capture-link" href="https://capture.interleaf.bible">Supernote &amp; scans</a></span>
+                <span data-import-hint>Local in WASM · paste or drop YouVersion, Logos, Obsidian, or plain text</span>
                 <button type="button" class="il-link-btn il-ico-btn" data-action="reset-import-sample" aria-label="Reset sample" title="Reset sample">${renderResetIconSvg()}</button>
               </div>
             </div>
@@ -1015,44 +778,78 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
         </div>
       </section>
 
-      <section class="il-section il-surface-paper" id="library" data-library-shelf>
-        <div class="il-wrap">
-          <div class="il-lib-head">
-            <div>
-              <h2 class="il-h2">Open .leaf library</h2>
-              <p class="il-sub">
-                Open-licensed commentaries, Church Fathers, historic creeds, and 341k TSK cross-references in clean <code>.leaf</code> format—open beside any chapter, download, or mount in your own app.
-              </p>
-            </div>
-            <div class="il-lib-tabs" role="group" aria-label="Library categories" data-library-tabs>${slots.libraryTabsHtml ?? buildLibraryTabsHtml("all")}</div>
-          </div>
-          <div class="il-lib-frame">
-            <div class="il-lib-list" data-library-list>${slots.libraryListHtml ?? `<div class="il-lib-empty">Loading open .leaf library…</div>`}</div>
-            <div class="il-lib-foot" data-library-foot>${slots.libraryFootHtml ?? `<span>Open .leaf datasets · verified 0-error canonical .leaf</span>`}</div>
-          </div>
-        </div>
-      </section>
-      <section class="il-section il-embed-section il-surface-washi" id="embed" data-embed-section>
+      <section class="il-section il-surface-washi" id="ecosystem">
         <div class="il-wrap">
           <div class="il-section-head">
-            <h2 class="il-h2">Embed a .leaf passage anywhere.</h2>
+            <h2 class="il-h2">Optional tools built on the same Rust core.</h2>
             <p class="il-sub">
-              Drop plain .leaf syntax into any web page with <code>interleaf-embed</code> and <code>@faith-tools/bible-sdk</code>.
+              Start with Part I import and export—adopt the commentary library, web embed, or CLI only when you need them.
             </p>
           </div>
 
-          <div class="il-embed-split">
-            <div class="il-embed-source">
-              <button type="button" class="il-script-btn il-ico-btn il-embed-copy" data-action="copy-embed-snippet" aria-label="Copy embed HTML" title="Copy HTML">${renderCopyIconSvg()}</button>
-              <pre class="il-embed-code" data-embed-snippet>${slots.embedSnippetHtml ?? escapeHtml(slots.embedSnippetText ?? "")}</pre>
-              <div class="il-embed-foot">
-                <code>npm i interleaf-embed interleaf @faith-tools/bible-sdk</code>
-                <a class="il-embed-doc-link" href="/docs/automate/embed">Docs</a>
+          <div class="il-eco-grid">
+            <div class="il-eco-cell">
+              <div class="il-eco-head">
+                <h3 class="il-eco-title">Open .leaf Library</h3>
+                <span class="il-eco-meta">49 packs · 0 errors</span>
+              </div>
+              <p class="il-eco-copy">
+                Open-licensed commentaries, Church Fathers, historic creeds, and 341k TSK cross-references—ready to mount as read-only <code>.leaf</code> overlays or fetch via Brotli-11 CDN.
+              </p>
+              <div class="il-eco-links">
+                <a href="/docs/workflows/single-and-multi-file#open-leaf-library">Library docs</a>
+                <span aria-hidden="true">·</span>
+                <a href="https://github.com/dpshde/interleaf-library" rel="noreferrer">GitHub</a>
+                <span aria-hidden="true">·</span>
+                <a href="/library/catalog.json">catalog.json</a>
               </div>
             </div>
 
-            <div class="il-embed-live">
-              <interleaf-passage version="BSB" theme="light" editable data-embed-widget>${slots.embedDeclarativeShadowHtml ?? ""}<pre>${escapeHtml(slots.embedInitialLeaf ?? "")}</pre></interleaf-passage>
+            <div class="il-eco-cell">
+              <div class="il-eco-head">
+                <h3 class="il-eco-title">Embed Widget</h3>
+                <span class="il-eco-meta">&lt;interleaf-passage&gt;</span>
+              </div>
+              <p class="il-eco-copy">
+                Framework-agnostic Web Component rendering plain <code>.leaf</code> over live Scripture via <code>interleaf-embed</code> and <code>@faith-tools/bible-sdk</code>.
+              </p>
+              <div class="il-eco-links">
+                <a href="/docs/automate/embed">Embed docs</a>
+                <span aria-hidden="true">·</span>
+                <a href="https://github.com/dpshde/bible-app-starter" rel="noreferrer">Starter template</a>
+              </div>
+            </div>
+
+            <div class="il-eco-cell">
+              <div class="il-eco-head">
+                <h3 class="il-eco-title">Part II Queries &amp; Rules</h3>
+                <span class="il-eco-meta">~100 ms / 20k notes</span>
+              </div>
+              <p class="il-eco-copy">
+                Optional local WASM <code>where</code> queries and Strong's marking rules across decades of notes without a database—never required for Part I import/export.
+              </p>
+              <div class="il-eco-links">
+                <a href="/docs/query/queries">Query language</a>
+                <span aria-hidden="true">·</span>
+                <a href="/docs/query/rules">Declarative rules</a>
+              </div>
+            </div>
+
+            <div class="il-eco-cell">
+              <div class="il-eco-head">
+                <h3 class="il-eco-title">Reference Reader, CLI &amp; MCP</h3>
+                <span class="il-eco-meta">MIT · local-first</span>
+              </div>
+              <p class="il-eco-copy">
+                Calm Web and iOS reference readers proving the format end-to-end, plus one zero-CGo Go CLI/TUI, Capture, and local stdio or HTTP MCP server.
+              </p>
+              <div class="il-eco-links">
+                <a href="/">Reference Reader</a>
+                <span aria-hidden="true">·</span>
+                <a href="/docs/automate/cli">CLI &amp; TUI</a>
+                <span aria-hidden="true">·</span>
+                <a href="/docs/automate/agents">Agents &amp; MCP</a>
+              </div>
             </div>
           </div>
         </div>
@@ -1072,12 +869,13 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
         </div>
 
         <div class="il-footer-actions">
-          <a class="il-btn-vermilion" href="/">Open Web Reader</a>
+          <a class="il-btn-vermilion" href="/docs/automate/build-a-client">Add .leaf to your app</a>
           <nav class="il-footer-links" aria-label="Project links">
+            <a href="/">Reference Reader</a>
             <a href="/docs/what-is-interleaf">.leaf Format</a>
             <a href="/docs">Docs</a>
+            <a href="/docs/automate/live-sync">Live Sync Preview</a>
             <a href="/SPEC.md">SPEC.md</a>
-            <a href="https://capture.interleaf.bible">Capture</a>
             <a href="/about">About</a>
             <a href="https://github.com/dpshde/interleaf" rel="noreferrer">GitHub</a>
           </nav>

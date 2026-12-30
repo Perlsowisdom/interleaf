@@ -1,12 +1,4 @@
 import { autocompletePassage, findAnyPassage } from "grab-bcv";
-import {
-  exchangeAccountOAuthCode,
-  liveAccountClient,
-  loadSavedAccountGrant,
-  startAccountOAuthSignIn,
-  type AccountGrant,
-  type AccountSyncStatus,
-} from "../core/account-sync";
 import { formatActorDisplay } from "../core/actor-display";
 import { humanRefLabel, parseRef } from "../core/bible";
 import { exportToMarkdown } from "../core/exporters";
@@ -22,17 +14,9 @@ import {
 } from "../core/parser";
 import { evaluateQuery, type QueryResult, type QueryResultItem } from "../core/query";
 import { mergeLeafForSync } from "../core/sync-merge";
-import { engMaxVerse, findPhraseSpan, initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
-import { extractLeafFromContainer } from "../engrave/png-meta";
+import { findPhraseSpan, initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
 import { hasSemanticLeafChanges, normalizeTag } from "../core/workspace";
-import {
-  fetchLibraryCatalog,
-  fetchLibraryLeafSource,
-  formatLibraryBytes,
-  resolvePackSelection,
-  type LibraryCatalog,
-  type LibraryCategory,
-} from "../core/leaf-library";
+import { extractLeafFromContainer } from "../engrave/png-meta";
 import { saveSeparateLeafLayerToIdb } from "../storage";
 import {
   completeYouVersionImport,
@@ -47,17 +31,11 @@ import {
 import {
   buildAnatomyListHtml,
   buildDecadeRailHtml,
-  buildGuestAccountBarHtml,
   buildImportTabsHtml,
-  buildLibraryFootHtml,
-  buildLibraryListHtml,
-  buildLibraryTabsHtml,
-  buildQueryTabsHtml,
-  buildTimelineDetailHtml,
-  buildTimelineStepsHtml,
+  buildSdkTabsHtml,
   buildVerseStageHtml,
+  buildWorkbenchFooterHtml,
   escapeHtml,
-  formatEmbedHtmlSnippet,
   formatRichNoteText,
   renderArrowUpIconSvg,
   renderArrowUpRightIconSvg,
@@ -66,9 +44,8 @@ import {
   renderCloseIconSvg,
   renderCopyIconSvg,
   renderDownloadIconSvg,
-  renderHighlightedEmbedHtmlSnippet,
   renderHighlightedLine,
-  renderHighlightedQueryHtml,
+  renderHighlightedSdkCode,
   renderHighlightedTokens,
   renderInlineArrowSvg,
   renderLandingShellHtml,
@@ -78,16 +55,16 @@ import {
 } from "./landing-markup";
 import {
   DECADE_FOLDS,
-  EMBED_BSB_SEED,
-  EMBED_SAMPLE_LEAF,
   ILLUSTRATIVE_LEAF_SOURCE,
   IMPORT_SAMPLES,
-  QUERY_PRESETS,
+  SDK_EXAMPLES,
   SYNTAX_ANATOMY,
   VERSE_SNIPPETS,
   type ImportSample,
+  type SdkId,
 } from "./sample-data";
-import { lookupSeededBsbPassage } from "../../scripts/docs-bsb.mjs";
+
+const LANDING_TITLE = "Interleaf (.leaf) | Open Plain-Text Bible Notes Format & App SDKs";
 
 function downloadTextFile(filename: string, content: string): void {
   const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
@@ -101,33 +78,8 @@ function downloadTextFile(filename: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
-const PENDING_NOTE_STORAGE_KEY = "interleaf.landing.pending_note.v1";
-const PENDING_IMPORT_STORAGE_KEY = "interleaf.landing.pending_import.v1";
-
-interface PendingDraftNote {
-  readonly ref: string;
-  readonly body: string;
-  readonly tag: string;
-}
-
-interface PendingImportPayload {
-  readonly leafSource: string;
-  readonly filename: string;
-}
-
-function userHandleFor(grant: AccountGrant | null): string {
-  if (!grant) return "human:dylan";
-  const slug = grant.userName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "") || "reader";
-  return `human:${slug}`;
-}
-
 function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
-}
-
-function makeStarterPersonalLeaf(userName: string): string {
-  const slug = userName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "") || "reader";
-  return `title "${userName}'s Study Bible"\nv11n eng\nby human:${slug}\ndate ${todayIsoDate()}\n`;
 }
 
 function formatNoteStatement(body: string, tag: string): string {
@@ -162,7 +114,7 @@ export interface LandingHandle {
 }
 
 export function mountLandingPage(root: HTMLElement, options: LandingMountOptions = {}): LandingHandle {
-  document.title = "Interleaf | Digital notes you can pass on";
+  document.title = LANDING_TITLE;
   document.documentElement.classList.remove("theme-ink");
 
   const withWasm = (fn: () => void): void => {
@@ -177,41 +129,16 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   const isLandingVisible = () => (options.isActive ? options.isActive() : !root.hidden);
 
   let demoSource = ILLUSTRATIVE_LEAF_SOURCE;
-  let personalSource: string | null = null;
-  let accountGrant: AccountGrant | null = loadSavedAccountGrant();
-  let accountStatus: AccountSyncStatus = accountGrant ? "connecting" : "disconnected";
-  let sourceMode: "demo" | "personal" = accountGrant ? "personal" : "demo";
-  let authError: string | null = null;
-  let createGuideOpen = false;
   let composerOpen = false;
   let composerError: string | null = null;
-  let guestSavedNotice = false;
-
-  const getActiveSource = (): string => {
-    if (sourceMode === "personal" && accountGrant) {
-      return personalSource ?? makeStarterPersonalLeaf(accountGrant.userName);
-    }
-    return demoSource;
-  };
-
-  const setActiveSource = (next: string, syncRemote = false): void => {
-    if (sourceMode === "personal" && accountGrant) {
-      personalSource = next;
-      if (syncRemote) {
-        liveAccountClient.sendEdit(next);
-      }
-    } else {
-      demoSource = next;
-    }
-  };
 
   let activeFoldIndex = 3; // 04 · 2026
-  let autoCycleEnabled = !prefersReducedMotion && !accountGrant;
+  let autoCycleEnabled = !prefersReducedMotion;
   let autoCycleTimer: number | null = null;
 
-  // Building-block query state (zero syntax errors possible) + optional expandable raw QL override
+  // Visual query builder state + optional raw QL override
   let qbTarget: "notes" | "marks" | "artifacts" | "chains" | "reads" = "notes";
-  let qbScope: string = accountGrant ? "" : "ROM";
+  let qbScope: string = "ROM";
   let qbAuthor: string = "";
   let qbTag: string = "";
   let qlEditorOpen = false;
@@ -256,15 +183,18 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   let activeRef = "ROM.8.1-2";
   let activeSourceLine: number | null = 6;
   let expandedResultKey: string | null = null;
+
+  // SDK integration switcher state (#integrate)
+  let activeSdkId: SdkId = SDK_EXAMPLES[0].id;
+  let activeSdkMode: "export" | "import" = "export";
+
+  // Provenance & syntax anatomy state
+  let provDemoVerified = false;
   let activeAnatomyId = SYNTAX_ANATOMY[0].id;
   let anatomyDraftText = SYNTAX_ANATOMY[0].sampleLine;
-  let activeRecipeId: string = QUERY_PRESETS[0].id;
-  let provDemoVerified = false;
 
+  // Portability converter state (#portability)
   let activeImportSample: ImportSample = IMPORT_SAMPLES[0];
-  let embedLeafSource = EMBED_SAMPLE_LEAF;
-  let embedHydrated = false;
-  let embedHydrating = false;
   let importFilename = activeImportSample.filename;
   let importInputText = activeImportSample.content;
   let exportViewMode: "leaf" | "markdown" = "leaf";
@@ -274,28 +204,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   let importFeedbackActionHref: string | null = null;
   let importFeedbackActionLabel: string | null = null;
 
-  interface BrowserSpeechRecognitionEvent {
-    readonly results: {
-      readonly length: number;
-      [index: number]: {
-        readonly isFinal: boolean;
-        readonly 0?: { readonly transcript?: string };
-      };
-    };
-  }
-  interface BrowserSpeechRecognition {
-    continuous: boolean;
-    interimResults: boolean;
-    lang: string;
-    onresult: ((ev: BrowserSpeechRecognitionEvent) => void) | null;
-    onerror: ((ev: { readonly error?: string }) => void) | null;
-    onend: (() => void) | null;
-    start(): void;
-    stop(): void;
-  }
-  let captureRec: BrowserSpeechRecognition | null = null;
-  let captureRecording = false;
-  let captureBaseText = "";
   let youversionConfig: YouVersionServerConfig = {
     enabled: false,
     appKey: null,
@@ -318,12 +226,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     (window.location.hostname.toLowerCase() === "localhost" ||
       window.location.hostname === "127.0.0.1" ||
       window.location.hostname === "[::1]");
-  let copyFeedback = "";
-  let libraryCatalog: LibraryCatalog | null = null;
-  let libraryError: string | null = null;
-  let libraryCategory: "all" | LibraryCategory = "all";
-  let libraryBusyKey: string | null = null;
-  const librarySelectedBook = new Map<string, string>();
 
   const existingSsr = root.querySelector<HTMLElement>('.il-landing[data-il-ssr="1"]');
   const hydratedFromSsr = existingSsr !== null;
@@ -338,18 +240,13 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     container.innerHTML = renderLandingShellHtml();
   }
 
-
   const railEl = container.querySelector<HTMLElement>("[data-decade-rail]")!;
   const accountBarEl = container.querySelector<HTMLElement>("[data-account-bar]")!;
-  const createGuideEl = container.querySelector<HTMLElement>("[data-create-guide]")!;
   const composerEl = container.querySelector<HTMLFormElement>("[data-note-composer]")!;
-  const composerTitleEl = container.querySelector<HTMLElement>("[data-composer-title]")!;
   const composeRefEl = container.querySelector<HTMLInputElement>("[data-compose-ref]")!;
   const composeTagEl = container.querySelector<HTMLInputElement>("[data-compose-tag]")!;
   const composeBodyEl = container.querySelector<HTMLInputElement>("[data-compose-body]")!;
   const composerErrorEl = container.querySelector<HTMLElement>("[data-composer-error]")!;
-  const authNoticeEl = container.querySelector<HTMLElement>("[data-auth-notice]")!;
-  const fileMetaEl = container.querySelector<HTMLElement>("[data-file-meta]")!;
   const qbTargetEl = container.querySelector<HTMLSelectElement>("[data-qb-target]")!;
   const qbScopeEl = container.querySelector<HTMLSelectElement>("[data-qb-scope]")!;
   const qbAuthorEl = container.querySelector<HTMLSelectElement>("[data-qb-author]")!;
@@ -362,16 +259,19 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   const resultsListEl = container.querySelector<HTMLElement>("[data-results-list]")!;
   const scriptCodeEl = container.querySelector<HTMLElement>("[data-script-code]")!;
   const copyStatusEl = container.querySelector<HTMLElement>("[data-copy-status]")!;
-  const timelineStepsEl = container.querySelector<HTMLElement>("[data-timeline-steps]")!;
-  const timelineDetailEl = container.querySelector<HTMLElement>("[data-timeline-detail]")!;
+
+  const sdkTabsEl = container.querySelector<HTMLElement>("[data-sdk-tabs]")!;
+  const sdkCodeEl = container.querySelector<HTMLElement>("[data-sdk-code]")!;
+  const sdkInstallEl = container.querySelector<HTMLElement>("[data-sdk-install]")!;
+  const sdkRuntimeEl = container.querySelector<HTMLElement>("[data-sdk-runtime]")!;
+  const sdkCopyBtnEl = container.querySelector<HTMLButtonElement>('[data-action="copy-sdk-snippet"]');
+
+  const provSpecimenEl = container.querySelector<HTMLElement>("[data-prov-specimen]")!;
   const anatomyListEl = container.querySelector<HTMLElement>("[data-anatomy-list]")!;
   const anatomyDetailEl = container.querySelector<HTMLElement>("[data-anatomy-detail]")!;
-  const queryRecipesEl = container.querySelector<HTMLElement>("[data-query-recipes]")!;
+
   const importTabsEl = container.querySelector<HTMLElement>("[data-import-tabs]")!;
   const importFilenameEl = container.querySelector<HTMLElement>("[data-import-filename]")!;
-  const captureMicBtnEl = container.querySelector<HTMLButtonElement>("[data-capture-mic-btn]")!;
-  const captureMicLabelEl = container.querySelector<HTMLElement>("[data-capture-mic-label]")!;
-  const importHintEl = container.querySelector<HTMLElement>("[data-import-hint]");
   const yvConnectBtnEl = container.querySelector<HTMLButtonElement>("[data-yv-connect-btn]")!;
   const yvConnectLabelEl = container.querySelector<HTMLElement>("[data-yv-connect-label]")!;
   const importFileInputEl = container.querySelector<HTMLInputElement>("[data-import-file-input]")!;
@@ -379,18 +279,10 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   const exportFilenameEl = container.querySelector<HTMLElement>("[data-export-filename]")!;
   const portOutputEl = container.querySelector<HTMLElement>("[data-port-output]")!;
   const portStatsEl = container.querySelector<HTMLElement>("[data-port-stats]")!;
-  const embedSectionEl = container.querySelector<HTMLElement>("[data-embed-section]");
-  const embedSnippetEl = container.querySelector<HTMLElement>("[data-embed-snippet]");
-  const embedCopyBtnEl = container.querySelector<HTMLButtonElement>('[data-action="copy-embed-snippet"]');
-  const embedWidgetEl = container.querySelector<HTMLElement & { leafSource?: string; editable?: boolean }>("[data-embed-widget]");
   const portNoticeEl = container.querySelector<HTMLElement>("[data-port-notice]")!;
   const yvReviewEl = container.querySelector<HTMLElement>("[data-yv-review]")!;
-  const libraryTabsEl = container.querySelector<HTMLElement>("[data-library-tabs]");
-  const libraryListEl = container.querySelector<HTMLElement>("[data-library-list]");
-  const libraryFootEl = container.querySelector<HTMLElement>("[data-library-foot]");
-  const provSpecimenEl = container.querySelector<HTMLElement>("[data-prov-specimen]")!;
 
-  // --- Hot-path caches & surgical DOM handles (< 1ms renders) ---
+  // --- Hot-path caches & surgical DOM handles ---
   let cachedDocSource: string | null = null;
   let cachedDoc: ParsedDocument | null = null;
   const cachedQueryMap = new Map<string, QueryResult>();
@@ -413,27 +305,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     return res;
   }
 
-  const demoLines = ILLUSTRATIVE_LEAF_SOURCE.split("\n");
-  let demoLineByMatch: Map<string, string> | null = null;
-  function getDemoLineHtml(match: string): string {
-    if (!demoLineByMatch) {
-      demoLineByMatch = new Map<string, string>();
-      for (const fold of DECADE_FOLDS) {
-        const line = demoLines.find((l) => l.includes(fold.highlightLineMatch));
-        if (line) demoLineByMatch.set(fold.highlightLineMatch, renderHighlightedLine(line.trim()));
-      }
-    }
-    return demoLineByMatch.get(match) ?? "";
-  }
-
-  let lastAccountIdentity = "";
   let railBtnEls: HTMLButtonElement[] = hydratedFromSsr
     ? Array.from(railEl.querySelectorAll<HTMLButtonElement>(".il-decade-btn"))
     : [];
-  let stepCellEls: HTMLButtonElement[] = hydratedFromSsr
-    ? Array.from(timelineStepsEl.querySelectorAll<HTMLButtonElement>(".il-step-cell"))
-    : [];
-  let lastDetailFoldIndex = hydratedFromSsr ? activeFoldIndex : -1;
   let lastRenderedVerseKey = hydratedFromSsr ? "ROM.8.1-2|1" : "";
   let lastOptionsSource: string | null = hydratedFromSsr ? ILLUSTRATIVE_LEAF_SOURCE : null;
   let lastRenderedScriptSource: string | null = hydratedFromSsr ? ILLUSTRATIVE_LEAF_SOURCE : null;
@@ -447,6 +321,11 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   );
   let prevFocusLines = new Set<number>();
   let scriptScrollRaf: number | null = null;
+
+  let sdkTabEls: HTMLButtonElement[] = hydratedFromSsr
+    ? Array.from(sdkTabsEl.querySelectorAll<HTMLButtonElement>(".il-preset-btn"))
+    : [];
+  const sdkModeEls = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-sdk-mode]"));
 
   let anatomyRowEls: HTMLButtonElement[] = hydratedFromSsr
     ? Array.from(anatomyListEl.querySelectorAll<HTMLButtonElement>(".il-anatomy-row"))
@@ -465,26 +344,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     ? (SYNTAX_ANATOMY[0].sampleLine.includes("\n") ? "multi" : "single")
     : null;
 
-  let queryPanelInitialized = hydratedFromSsr;
-  let queryTabEls: HTMLButtonElement[] = hydratedFromSsr
-    ? Array.from(queryRecipesEl.querySelectorAll<HTMLButtonElement>(".il-qtab-btn"))
-    : [];
-  let queryMetaEl: HTMLElement | null = hydratedFromSsr
-    ? queryRecipesEl.querySelector<HTMLElement>("[data-qpanel-meta]")
-    : null;
-  let queryExprCodeEl: HTMLElement | null = hydratedFromSsr
-    ? queryRecipesEl.querySelector<HTMLElement>("[data-qpanel-expr]")
-    : null;
-  let queryOpenBtnEl: HTMLButtonElement | null = hydratedFromSsr
-    ? queryRecipesEl.querySelector<HTMLButtonElement>("[data-qpanel-open]")
-    : null;
-  let queryCaptionEl: HTMLElement | null = hydratedFromSsr
-    ? queryRecipesEl.querySelector<HTMLElement>("[data-qpanel-caption]")
-    : null;
-  let queryHitsEl: HTMLElement | null = hydratedFromSsr
-    ? queryRecipesEl.querySelector<HTMLElement>("[data-qpanel-hits]")
-    : null;
-
   let importTabEls: HTMLButtonElement[] = hydratedFromSsr
     ? Array.from(importTabsEl.querySelectorAll<HTMLButtonElement>(".il-preset-btn"))
     : [];
@@ -495,9 +354,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   >();
 
   function setStatus(msg: string): void {
-    copyFeedback = msg;
-    copyStatusEl.textContent = copyFeedback;
-    copyStatusEl.hidden = !copyFeedback;
+    copyStatusEl.textContent = msg;
+    copyStatusEl.hidden = !msg;
     if (msg) {
       window.setTimeout(() => {
         if (copyStatusEl.textContent === msg) {
@@ -509,34 +367,13 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   }
 
   function findLineMatching(needle: string): number | null {
-    const lines = getActiveSource().split("\n");
+    const lines = demoSource.split("\n");
     const idx = lines.findIndex((l) => l.includes(needle));
     return idx >= 0 ? idx + 1 : null;
   }
 
   function hasHighlightOnRom81(): boolean {
-    return getActiveSource().includes('mark blue "no condemnation"');
-  }
-
-  function toggleRom81Highlight(): void {
-    const current = getActiveSource();
-    if (hasHighlightOnRom81()) {
-      setActiveSource(
-        current.replace(/^  mark blue "no condemnation" #justification \[date 1998-04-12, tr BSB\]\n/m, ""),
-        true,
-      );
-      activeSourceLine = findLineMatching("@ROM.8.1-2");
-    } else {
-      setActiveSource(
-        current.replace(
-          "@ROM.8.1-2\n",
-          '@ROM.8.1-2\n  mark blue "no condemnation" #justification [date 1998-04-12, tr BSB]\n',
-        ),
-        true,
-      );
-      activeSourceLine = findLineMatching('mark blue "no condemnation"');
-    }
-    renderWorkbench(true);
+    return demoSource.includes('mark blue "no condemnation"');
   }
 
   function verifyAiArtifact(doc: ParsedDocument, targetLine?: number | null): void {
@@ -545,241 +382,23 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         ? doc.artifacts.find((a) => a.line === targetLine && a.blame.actorKind === "ai" && a.blame.status === "proposed")
         : null) ?? doc.artifacts.find((a) => a.blame.actorKind === "ai" && a.blame.status === "proposed");
     if (!aiArt) return;
-    const verifier = accountGrant
-      ? `human:${accountGrant.userName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-") || "reader"}`
-      : "human:dylan";
-    setActiveSource(verifyLineInSource(getActiveSource(), aiArt.line, verifier), true);
+    demoSource = verifyLineInSource(demoSource, aiArt.line, "human:dylan");
     activeSourceLine = aiArt.line;
-    setStatus(`Stamped verified ${verifier} — AI attribution preserved.`);
+    setStatus("Stamped verified human:dylan — AI attribution preserved.");
     renderWorkbench(true);
   }
 
-  function renderAccountUi(): void {
-    if (accountGrant) {
-      const statusText =
-        accountStatus === "connected"
-          ? "Live sync"
-          : accountStatus === "reconnecting"
-            ? "Reconnecting"
-            : "Connecting";
-      accountBarEl.innerHTML = `
-        <div class="il-account-left">
-          <span class="il-sync-pill">
-            <span class="il-sync-dot" data-state="${accountStatus}" aria-hidden="true"></span>
-            <span>${escapeHtml(accountGrant.userName)}</span>
-          </span>
-          <span class="il-account-status-lbl">${statusText}</span>
-          <button type="button" class="il-bar-btn" data-action="mode-personal" data-active="${sourceMode === "personal" ? "true" : "false"}">My .leaf</button>
-          <button type="button" class="il-bar-btn" data-action="mode-demo" data-active="${sourceMode === "demo" ? "true" : "false"}">Demo</button>
-        </div>
-        <div class="il-account-actions">
-          <button type="button" class="il-bar-btn il-bar-btn--ghost" data-action="rb-signout">Sign out</button>
-          <button type="button" class="il-btn-compose" data-action="toggle-composer">+ Note</button>
-        </div>
-      `;
-    } else {
-      accountBarEl.innerHTML = buildGuestAccountBarHtml();
+  function renderComposerUi(): void {
+    if (!accountBarEl.innerHTML.trim()) {
+      accountBarEl.innerHTML = buildWorkbenchFooterHtml();
     }
-
-    createGuideEl.hidden = !createGuideOpen || Boolean(accountGrant);
     composerEl.hidden = !composerOpen;
-    composerTitleEl.textContent =
-      accountGrant && sourceMode === "personal"
-        ? `Add a live note to ${accountGrant.userName}'s .leaf`
-        : "Add a margin note (saves live to .leaf)";
-
     if (composerError) {
       composerErrorEl.hidden = false;
       composerErrorEl.textContent = composerError;
     } else {
       composerErrorEl.hidden = true;
       composerErrorEl.textContent = "";
-    }
-
-    if (authError) {
-      authNoticeEl.hidden = false;
-      authNoticeEl.dataset.kind = "error";
-      authNoticeEl.innerHTML = `<span>${escapeHtml(authError)}</span><button type="button" class="il-link-btn il-ico-btn" data-action="dismiss-notice" aria-label="Dismiss" title="Dismiss">${renderCloseIconSvg()}</button>`;
-    } else if (guestSavedNotice && !accountGrant) {
-      authNoticeEl.hidden = false;
-      authNoticeEl.dataset.kind = "info";
-      authNoticeEl.innerHTML = `
-        <span>Added to your local .leaf preview. Sign in or create a route.bible account to sync it live.</span>
-        <span class="il-account-actions">
-          <button type="button" class="il-link-btn" data-action="open-create-guide">Create account</button>
-          <button type="button" class="il-link-btn" data-action="rb-oauth">Sign in</button>
-        </span>
-      `;
-    } else {
-      authNoticeEl.hidden = true;
-      authNoticeEl.innerHTML = "";
-    }
-
-    if (accountGrant && sourceMode === "personal") {
-      fileMetaEl.innerHTML = `<strong>personal.leaf</strong><span>${escapeHtml(accountGrant.userName)} · live sync</span>`;
-    } else {
-      fileMetaEl.innerHTML = `<strong>dylan-bible.leaf</strong><span>Illustrative 60-yr file</span>`;
-    }
-    const nextIdentity = accountGrant ? `${accountGrant.userName}` : "";
-    if (nextIdentity !== lastAccountIdentity) {
-      lastAccountIdentity = nextIdentity;
-      renderPortability();
-      renderProvenanceDemo();
-    }
-  }
-
-  function applyPendingDraftIfAny(): void {
-    if (!accountGrant) return;
-    let rawNote: string | null = null;
-    let rawImport: string | null = null;
-    try {
-      rawNote = window.sessionStorage.getItem(PENDING_NOTE_STORAGE_KEY);
-      if (rawNote) window.sessionStorage.removeItem(PENDING_NOTE_STORAGE_KEY);
-      rawImport = window.sessionStorage.getItem(PENDING_IMPORT_STORAGE_KEY);
-      if (rawImport) window.sessionStorage.removeItem(PENDING_IMPORT_STORAGE_KEY);
-    } catch {
-      rawNote = null;
-      rawImport = null;
-    }
-
-    if (rawNote) {
-      try {
-        const draft = JSON.parse(rawNote) as Partial<PendingDraftNote>;
-        if (draft.ref && draft.body) {
-          const stmt = formatNoteStatement(draft.body, draft.tag ?? "");
-          const current = personalSource ?? makeStarterPersonalLeaf(accountGrant.userName);
-          const next = insertIntoRefBlock(current, draft.ref, stmt);
-          personalSource = next;
-          sourceMode = "personal";
-          activeRef = draft.ref;
-          qbTarget = "notes";
-          qbScope = "";
-          qbAuthor = "";
-          qbTag = "";
-          activeSourceLine = findLineMatching(stmt.trim());
-          liveAccountClient.sendEdit(next);
-          setStatus(`Synced your note on ${humanRefLabel(draft.ref)} to route.bible.`);
-          renderAccountUi();
-          renderWorkbench(true);
-        }
-      } catch {
-        // Ignore malformed draft
-      }
-    }
-
-    if (rawImport) {
-      try {
-        const pending = JSON.parse(rawImport) as Partial<PendingImportPayload>;
-        if (pending.leafSource) {
-          const current = personalSource ?? makeStarterPersonalLeaf(accountGrant.userName);
-          const merged = mergeLeafForSync(current, pending.leafSource, null);
-          const added = merged.stats.keptRemote;
-          const hasChanges = added > 0 || hasSemanticLeafChanges(current, merged.merged);
-          personalSource = hasChanges ? merged.merged : current;
-          sourceMode = "personal";
-          qbTarget = "artifacts";
-          qbScope = "";
-          qbAuthor = "";
-          qbTag = "";
-          if (hasChanges) {
-            liveAccountClient.sendEdit(merged.merged);
-          }
-          importFeedbackKind = "info";
-          importFeedbackShowWorkbench = true;
-          importFeedback =
-            added > 0
-              ? `Imported ${added} ${added === 1 ? "artifact" : "artifacts"} from ${pending.filename || "export"} into ${accountGrant.userName}'s route.bible .leaf.`
-              : hasChanges
-                ? `Updated existing entries from ${pending.filename || "export"} in ${accountGrant.userName}'s route.bible .leaf.`
-                : `Those entries are already in ${accountGrant.userName}'s .leaf.`;
-          setStatus(importFeedback);
-          renderAccountUi();
-          renderWorkbench(true);
-          renderPortability();
-        }
-      } catch {
-        // Ignore malformed import
-      }
-    }
-  }
-
-  function connectAccount(grant: AccountGrant): void {
-    accountGrant = grant;
-    sourceMode = "personal";
-    createGuideOpen = false;
-    guestSavedNotice = false;
-    stopAutoCycle();
-    renderAccountUi();
-    liveAccountClient.connect(grant, personalSource);
-  }
-
-  liveAccountClient.subscribe((ev) => {
-    if (ev.type === "status" && ev.status) {
-      accountStatus = ev.status;
-      if (accountGrant && ev.userName && ev.userName !== accountGrant.userName) {
-        accountGrant = { ...accountGrant, userName: ev.userName };
-      }
-      renderAccountUi();
-    } else if ((ev.type === "snapshot" || ev.type === "sync_update") && typeof ev.source === "string") {
-      personalSource = ev.source;
-      if (accountGrant && ev.userName && ev.userName !== accountGrant.userName) {
-        accountGrant = { ...accountGrant, userName: ev.userName };
-      }
-      if (ev.type === "snapshot") {
-        applyPendingDraftIfAny();
-      }
-      renderAccountUi();
-      renderWorkbench(false);
-    } else if (ev.type === "error" && ev.error) {
-      authError = ev.error;
-      renderAccountUi();
-    }
-  });
-
-  async function initAccountSession(): Promise<void> {
-    const params = new URLSearchParams(window.location.search);
-    const isRbAuth = params.get("rb_auth") === "1";
-    const code = params.get("code");
-    const state = params.get("state");
-    const err = params.get("error");
-    const errDesc = params.get("error_description");
-
-    if (isRbAuth && (code || err)) {
-      params.delete("rb_auth");
-      params.delete("code");
-      params.delete("state");
-      params.delete("error");
-      params.delete("error_description");
-      const nextSearch = params.toString();
-      const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
-      try {
-        window.history.replaceState(null, "", cleanUrl);
-      } catch {
-        // Ignore history restrictions
-      }
-
-      if (err) {
-        authError = errDesc || "route.bible sign-in was cancelled.";
-        renderAccountUi();
-        return;
-      }
-      if (code) {
-        const exchanged = await exchangeAccountOAuthCode(code, state);
-        if (exchanged.ok && exchanged.grant) {
-          authError = null;
-          setStatus(`Signed in as ${exchanged.grant.userName}.`);
-          connectAccount(exchanged.grant);
-          renderWorkbench(false);
-        } else {
-          authError = exchanged.error || "Could not complete route.bible sign-in.";
-          renderAccountUi();
-        }
-        return;
-      }
-    }
-
-    if (accountGrant) {
-      connectAccount(accountGrant);
     }
   }
 
@@ -794,10 +413,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   function selectFold(idx: number, scrollScript = true): void {
     const fold = DECADE_FOLDS[idx];
     if (!fold) return;
-    if (sourceMode !== "demo") {
-      sourceMode = "demo";
-      renderAccountUi();
-    }
     activeFoldIndex = idx;
     customQlQuery = null;
     expandedResultKey = null;
@@ -832,9 +447,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   }
 
   function renderDecades(): void {
-    const current = DECADE_FOLDS[activeFoldIndex] ?? DECADE_FOLDS[3];
     const autoVal = autoCycleEnabled ? "true" : "false";
-
     if (railBtnEls.length === 0) {
       railEl.innerHTML = buildDecadeRailHtml(activeFoldIndex, autoVal);
       railBtnEls = Array.from(railEl.querySelectorAll<HTMLButtonElement>(".il-decade-btn"));
@@ -846,23 +459,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         if (btn.dataset.auto !== autoVal) btn.dataset.auto = autoVal;
       }
     }
-
-    if (stepCellEls.length === 0) {
-      timelineStepsEl.innerHTML = buildTimelineStepsHtml(activeFoldIndex);
-      stepCellEls = Array.from(timelineStepsEl.querySelectorAll<HTMLButtonElement>(".il-step-cell"));
-    } else {
-      for (let i = 0; i < stepCellEls.length; i++) {
-        const btn = stepCellEls[i];
-        const pressed = i === activeFoldIndex ? "true" : "false";
-        if (btn.getAttribute("aria-pressed") !== pressed) btn.setAttribute("aria-pressed", pressed);
-      }
-    }
-
-    if (lastDetailFoldIndex !== activeFoldIndex) {
-      lastDetailFoldIndex = activeFoldIndex;
-      const highlightedSnippet = getDemoLineHtml(current.highlightLineMatch);
-      timelineDetailEl.innerHTML = buildTimelineDetailHtml(current, highlightedSnippet);
-    }
   }
 
   function renderVerseStage(_doc: ParsedDocument, items: readonly QueryResultItem[]): void {
@@ -873,7 +469,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     lastRenderedVerseKey = verseKey;
 
     verseStageEl.innerHTML = buildVerseStageHtml(snippet, hlActive);
-
     void items;
   }
 
@@ -975,7 +570,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   }
 
   function renderWorkbench(shouldScrollScript = false): void {
-    const activeSource = getActiveSource();
+    const activeSource = demoSource;
     const activeQuery = customQlQuery !== null ? customQlQuery : composeQueryFromBlocks();
     const doc = getCachedDoc(activeSource);
     const result = getCachedQuery(activeSource, activeQuery);
@@ -994,11 +589,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     if (!result.ok) {
       resultsListEl.innerHTML = `<div class="il-query-error">${escapeHtml(result.error ?? "Finish typing a query like: notes where ref in ROM and tag = #justification")}</div>`;
     } else if (result.items.length === 0) {
-      resultsListEl.innerHTML = `<div class="il-query-error">${
-        sourceMode === "personal"
-          ? "No notes match these filters yet—click + Note below or switch a block to Anywhere."
-          : "No entries match this exact combination—try switching Passage to Anywhere or Tag to Any tag."
-      }</div>`;
+      resultsListEl.innerHTML = `<div class="il-query-error">No entries match this exact combination—try switching Passage to Anywhere or Tag to Any tag.</div>`;
     } else {
       const visible = result.items.slice(0, 12);
       resultsListEl.innerHTML = visible
@@ -1067,7 +658,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       }
     }
 
-    // Surgical .leaf code update: rebuild tokenized DOM only when source text actually changes
     if (lastRenderedScriptSource !== activeSource) {
       lastRenderedScriptSource = activeSource;
       const tokenizedLines = tokenizeScript(activeSource);
@@ -1130,6 +720,29 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         });
       });
     }
+  }
+
+  function renderSdkPanel(): void {
+    const sdk = SDK_EXAMPLES.find((item) => item.id === activeSdkId) ?? SDK_EXAMPLES[0];
+    if (sdkTabEls.length === 0) {
+      sdkTabsEl.innerHTML = buildSdkTabsHtml(sdk.id);
+      sdkTabEls = Array.from(sdkTabsEl.querySelectorAll<HTMLButtonElement>(".il-preset-btn"));
+    } else {
+      for (let i = 0; i < sdkTabEls.length; i++) {
+        const btn = sdkTabEls[i];
+        const pressed = btn.dataset.sdkId === sdk.id ? "true" : "false";
+        if (btn.getAttribute("aria-pressed") !== pressed) btn.setAttribute("aria-pressed", pressed);
+      }
+    }
+    for (let i = 0; i < sdkModeEls.length; i++) {
+      const btn = sdkModeEls[i];
+      const pressed = btn.dataset.sdkMode === activeSdkMode ? "true" : "false";
+      if (btn.getAttribute("aria-pressed") !== pressed) btn.setAttribute("aria-pressed", pressed);
+    }
+    const rawCode = activeSdkMode === "import" ? sdk.importCode : sdk.exportCode;
+    sdkCodeEl.innerHTML = renderHighlightedSdkCode(rawCode, sdk.id);
+    if (sdkInstallEl.textContent !== sdk.install) sdkInstallEl.textContent = sdk.install;
+    if (sdkRuntimeEl.textContent !== sdk.runtimeNote) sdkRuntimeEl.textContent = sdk.runtimeNote;
   }
 
   function gentleSyntaxNudge(raw: string, activeId: string): string {
@@ -1346,7 +959,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
               <span class="il-after-ref">${escapeHtml(humanRefLabel(ref.canonical))} <span class="il-verse-tr">${escapeHtml(ref.canonical)}</span></span>
               <span class="il-after-kind">canonical anchor</span>
             </div>
-            ${snippet ? `<p class="il-after-verse">${escapeHtml(snippet.text)}</p>` : `<p class="il-after-meta">Validated offline across 1,189 chapters (v11n eng).</p>`}
+            ${snippet ? `<p class="il-after-verse">${escapeHtml(snippet.text)}</p>` : `<p class="il-after-meta">Validated offline across 85 books (v11n: eng).</p>`}
           `,
         };
       }
@@ -1422,103 +1035,26 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     updateAnatomyPreview();
   }
 
-  function renderQueryRecipes(): void {
-    const activeSource = getActiveSource();
-    const activePreset = QUERY_PRESETS.find((p) => p.id === activeRecipeId) ?? QUERY_PRESETS[0];
-    const res = getCachedQuery(activeSource, activePreset.query);
-
-    if (!queryPanelInitialized) {
-      queryPanelInitialized = true;
-      const tabsHtml = buildQueryTabsHtml(activePreset.id);
-
-      queryRecipesEl.innerHTML = `
-        <div class="il-panel-head il-panel-head--between">
-          <span>Live query recipes</span>
-          <span class="il-recipe-meta" data-qpanel-meta></span>
-        </div>
-        <div class="il-qtab-strip" role="group" aria-label="Live query presets">${tabsHtml}</div>
-        <div class="il-qexpr-bar">
-          <code class="il-qexpr-code" data-qpanel-expr></code>
-          <button type="button" class="il-script-btn" data-run-recipe="" data-qpanel-open title="Run in workbench">Try ${renderArrowUpIconSvg()}</button>
-        </div>
-        <div class="il-recipe-preview">
-          <div class="il-recipe-caption" data-qpanel-caption></div>
-          <div class="il-recipe-hits" data-qpanel-hits></div>
-        </div>
-      `;
-      queryTabEls = Array.from(queryRecipesEl.querySelectorAll<HTMLButtonElement>(".il-qtab-btn"));
-      queryMetaEl = queryRecipesEl.querySelector<HTMLElement>("[data-qpanel-meta]");
-      queryExprCodeEl = queryRecipesEl.querySelector<HTMLElement>("[data-qpanel-expr]");
-      queryOpenBtnEl = queryRecipesEl.querySelector<HTMLButtonElement>("[data-qpanel-open]");
-      queryCaptionEl = queryRecipesEl.querySelector<HTMLElement>("[data-qpanel-caption]");
-      queryHitsEl = queryRecipesEl.querySelector<HTMLElement>("[data-qpanel-hits]");
-    } else {
-      for (let i = 0; i < queryTabEls.length; i++) {
-        const btn = queryTabEls[i];
-        const pressed = btn.dataset.selectRecipe === activePreset.id ? "true" : "false";
-        if (btn.getAttribute("aria-pressed") !== pressed) btn.setAttribute("aria-pressed", pressed);
-      }
-    }
-
-    if (queryMetaEl) {
-      queryMetaEl.textContent = res.ok
-        ? `${res.items.length} ${res.items.length === 1 ? "match" : "matches"} · local WASM`
-        : "";
-    }
-    if (queryExprCodeEl) queryExprCodeEl.innerHTML = renderHighlightedQueryHtml(activePreset.query);
-    if (queryOpenBtnEl) queryOpenBtnEl.dataset.runRecipe = activePreset.query;
-    if (queryCaptionEl) queryCaptionEl.textContent = activePreset.description;
-    if (queryHitsEl) {
-      queryHitsEl.innerHTML = res.ok
-        ? res.items
-            .slice(0, 4)
-            .map((item) => {
-              const isAi = item.blame?.actorKind === "ai";
-              const isVerified = isAi && item.blame?.status === "verified";
-              const aiLabel = formatActorDisplay(item.blame?.by, { compactAi: true }) || "ai";
-              const provInner = isAi
-                ? isVerified
-                  ? `<span class="il-ai-pill is-verified">${escapeHtml(aiLabel)} ✓</span>`
-                  : `<span class="il-ai-pill">${escapeHtml(aiLabel)} · proposed</span>`
-                : escapeHtml(formatActorDisplay(item.blame?.by));
-              return `
-                <div class="il-recipe-hit">
-                  <span class="il-res-ref">${escapeHtml(humanRefLabel(item.ref))}</span>
-                  <span class="il-recipe-hit-text">${renderResultSummaryHtml(item)}</span>
-                  <span class="il-recipe-hit-by" data-ai="${isAi && !isVerified ? "true" : "false"}" data-verified="${isVerified ? "true" : "false"}">${provInner}</span>
-                </div>
-              `;
-            })
-            .join("")
-        : `<div class="il-after-nudge"><div class="il-nudge-text">No matches in this sample.</div></div>`;
-    }
-  }
-
   function renderProvenanceDemo(): void {
     const baseDoc = `by human:dylan\nv11n eng\n@ROM.8.15-17\n  xref <-> GAL.4.6 [rel quotes, by ai:gemini-4-neon, date 2026-02-18]\n`;
-    const handle = userHandleFor(accountGrant);
-    const displayHandle = formatActorDisplay(handle);
-    const activeDoc = provDemoVerified ? verifyLineInSource(baseDoc, 4, handle) : baseDoc;
+    const activeDoc = provDemoVerified ? verifyLineInSource(baseDoc, 4, "human:dylan") : baseDoc;
     const activeLine = activeDoc.split("\n")[3]?.trim() ?? "";
     const parsed = parseDocument(activeDoc);
     const art = parsed.artifacts[0];
     const verified = art?.blame.status === "verified";
 
-    const buildProvLineHtml = (line: string): string => {
-      const parts = line.split(/(by ai:[a-z0-9._-]+|verified human:[a-z0-9._-]+\s+\d{4}-\d{2}-\d{2})/i);
-      return parts
-        .map((part) => {
-          if (/^by ai:/i.test(part)) {
-            return `<mark class="il-prov-chip il-prov-chip--ai">${escapeHtml(part)}</mark>`;
-          }
-          if (/^verified human:/i.test(part)) {
-            return `<mark class="il-prov-chip il-prov-chip--ok">${escapeHtml(part)}</mark>`;
-          }
-          return renderHighlightedLine(part);
-        })
-        .join("");
-    };
-    const renderedLineHtml = buildProvLineHtml(activeLine);
+    const renderedLineHtml = activeLine
+      .split(/(by ai:[a-z0-9._-]+|verified human:[a-z0-9._-]+\s+\d{4}-\d{2}-\d{2})/i)
+      .map((part) => {
+        if (/^by ai:/i.test(part)) {
+          return `<mark class="il-prov-chip il-prov-chip--ai">${escapeHtml(part)}</mark>`;
+        }
+        if (/^verified human:/i.test(part)) {
+          return `<mark class="il-prov-chip il-prov-chip--ok">${escapeHtml(part)}</mark>`;
+        }
+        return renderHighlightedLine(part);
+      })
+      .join("");
 
     const checkSvg = `<svg class="il-prov-check" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.25 6.25L4.75 8.75L9.75 3.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
@@ -1526,15 +1062,15 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       <div class="il-prov-state">
         <div class="il-prov-state-head">
           <span class="il-prov-label ${verified ? "il-prov-label--ok" : "il-prov-label--ai"}">
-            ${verified ? `${checkSvg}Verified by ${escapeHtml(displayHandle)} · AI Attribution Preserved` : "Proposed · AI Draft"}
+            ${verified ? `${checkSvg}Verified by dylan · AI Attribution Preserved` : "Proposed · AI Draft"}
           </span>
           <button
             type="button"
             class="${verified ? "il-mini-action il-ico-btn" : "il-mini-action"}"
             data-action="toggle-prov-demo"
             data-active="${verified ? "true" : "false"}"
-            aria-label="${verified ? "Reset to proposed" : `Verify as ${escapeHtml(displayHandle)}`}"
-            title="${verified ? "Reset to proposed" : `Verify as ${escapeHtml(displayHandle)}`}"
+            aria-label="${verified ? "Reset to proposed" : "Verify as dylan"}"
+            title="${verified ? "Reset to proposed" : "Verify as dylan"}"
           >
             ${verified ? renderResetIconSvg() : `${checkSvg}Verify`}
           </button>
@@ -1552,7 +1088,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     const isSampleActive = (sample: ImportSample): boolean =>
       sample.id === activeImportSample.id &&
       (importFilename === sample.filename ||
-        (sample.id === "capture" && importFilename === "voice-note.txt") ||
         (sample.id === "youversion" && importFilename === "youversion-account.json"));
 
     if (importTabEls.length === 0) {
@@ -1565,18 +1100,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         const pressed = sample && isSampleActive(sample) ? "true" : "false";
         if (btn.getAttribute("aria-pressed") !== pressed) btn.setAttribute("aria-pressed", pressed);
       }
-    }
-
-    const isCaptureTab = activeImportSample.id === "capture";
-    captureMicBtnEl.hidden = !isCaptureTab;
-    captureMicBtnEl.dataset.recording = captureRecording ? "true" : "false";
-    const nextMicLabel = captureRecording ? "Stop" : "Mic";
-    if (captureMicLabelEl.textContent !== nextMicLabel) captureMicLabelEl.textContent = nextMicLabel;
-    if (importHintEl) {
-      const wantHtml = isCaptureTab
-        ? `Local in WASM · voice, text, or <a class="il-port-capture-link" href="https://capture.interleaf.bible">Supernote &amp; scans</a>`
-        : `Local in WASM · paste or drop any export`;
-      if (importHintEl.innerHTML !== wantHtml) importHintEl.innerHTML = wantHtml;
     }
 
     const showYouVersionBtn =
@@ -1598,15 +1121,14 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       if (btn.getAttribute("aria-pressed") !== pressed) btn.setAttribute("aria-pressed", pressed);
     }
 
-    const handle = userHandleFor(accountGrant);
-    const cacheKey = `${exportViewMode}|${handle}|${importFilename}|${importInputText}`;
+    const cacheKey = `${exportViewMode}|${importFilename}|${importInputText}`;
     let cached = portCache.get(cacheKey);
     if (!cached) {
       try {
         const converted = importToLeaf(importInputText, {
           format: "auto",
           filename: importFilename,
-          by: handle,
+          by: "human:dylan",
         });
         const isMd = exportViewMode === "markdown";
         cached = {
@@ -1640,15 +1162,12 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       if (exportFilenameEl.textContent !== cached.filename) exportFilenameEl.textContent = cached.filename;
       if (cached.isHtml) portOutputEl.innerHTML = cached.output;
       else portOutputEl.textContent = cached.output;
-      const importCta = accountGrant
-        ? `<button type="button" class="il-btn-compose" data-action="import-to-account">Import to my .leaf</button>`
-        : `<button type="button" class="il-btn-compose" data-action="signin-and-import">Sign in to import</button>`;
       const marksLbl = `${cached.marks} ${cached.marks === 1 ? "highlight" : "highlights"}`;
       const notesLbl = `${cached.notes} ${cached.notes === 1 ? "note" : "notes"}`;
       const xrefsPart = cached.xrefs > 0 ? ` · ${cached.xrefs} ${cached.xrefs === 1 ? "xref" : "xrefs"}` : "";
       portStatsEl.innerHTML = `
         <span>${escapeHtml(cached.format)} · ${marksLbl} · ${notesLbl}${xrefsPart}</span>
-        ${importCta}
+        <button type="button" class="il-btn-compose" data-action="merge-into-demo">Merge into demo .leaf</button>
       `;
     } else {
       exportFilenameEl.textContent = "conversion-note";
@@ -1680,7 +1199,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         .join("");
       const tagRowHtml = youversionReview.hasArtifacts
         ? `
-          <div class="il-yv-tag-row" role="group" aria-label="Optional tag when merging into primary .leaf">
+          <div class="il-yv-tag-row" role="group" aria-label="Optional tag when merging into demo .leaf">
             <span class="il-yv-tag-lbl">Merge tag:</span>
             <button type="button" class="il-yv-tag-chip" data-yv-tag-mode="none" aria-pressed="${yvMergeTagMode === "none" ? "true" : "false"}">No tags</button>
             <button type="button" class="il-yv-tag-chip" data-yv-tag-mode="youversion" aria-pressed="${yvMergeTagMode === "youversion" ? "true" : "false"}">#youversion</button>
@@ -1694,15 +1213,12 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         `
         : "";
       const primaryBtn = youversionReview.hasArtifacts
-        ? accountGrant
-          ? `<button type="button" class="il-btn-compose" data-action="import-to-account">Merge into my .leaf</button>`
-          : `<button type="button" class="il-btn-compose" data-action="signin-and-import">Sign in &amp; merge</button>`
+        ? `<a class="il-btn-compose il-yv-open-reader" href="/" data-full-nav="1">Open in Reader ${renderArrowUpRightIconSvg()}</a>`
         : youversionReview.kind !== "busy"
           ? `<button type="button" class="il-mini-action" data-action="connect-youversion">Retry YouVersion</button>`
           : "";
       const secondaryBtns = youversionReview.hasArtifacts
         ? `
-          <a class="il-mini-action il-ico-btn il-yv-open-reader" href="/" data-full-nav="1" aria-label="Open in Reader" title="Open in Reader">${renderArrowUpRightIconSvg()}</a>
           <button type="button" class="il-mini-action il-ico-btn" data-action="download-converted" aria-label="Download ${escapeHtml(youversionReview.savedLeafName ?? "youversion.leaf")}" title="Download ${escapeHtml(youversionReview.savedLeafName ?? "youversion.leaf")}">${renderDownloadIconSvg()}</button>
           <button type="button" class="il-link-btn il-ico-btn" data-action="copy-converted" aria-label="Copy .leaf" title="Copy .leaf">${renderCopyIconSvg()}</button>
         `
@@ -1756,38 +1272,15 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     }
   }
 
-  function renderLibraryShelf(): void {
-    if (!libraryTabsEl || !libraryListEl || !libraryFootEl) return;
-
-    libraryTabsEl.innerHTML = buildLibraryTabsHtml(libraryCategory);
-
-    if (libraryError) {
-      libraryListEl.innerHTML = `<div class="il-lib-empty">${escapeHtml(libraryError)}</div>`;
-      return;
+  function resolveLandingMergeTags(): string[] {
+    if (!youversionReview || yvMergeTagMode === "none") return [];
+    if (yvMergeTagMode === "youversion") return ["#youversion"];
+    const out: string[] = [];
+    for (const part of yvMergeCustomTag.split(/[\s,]+/)) {
+      const t = normalizeTag(part);
+      if (t && !out.includes(t)) out.push(t);
     }
-    if (!libraryCatalog) {
-      return;
-    }
-
-    libraryListEl.innerHTML = buildLibraryListHtml(
-      libraryCatalog,
-      libraryCategory,
-      librarySelectedBook,
-      libraryBusyKey,
-    );
-    libraryFootEl.innerHTML = buildLibraryFootHtml(libraryCatalog);
-  }
-
-  async function initLibraryShelf(): Promise<void> {
-    if (!libraryListEl) return;
-    try {
-      libraryCatalog = await fetchLibraryCatalog();
-      libraryError = null;
-    } catch (err) {
-      libraryError =
-        err instanceof Error ? err.message : "Open .leaf library could not be loaded right now.";
-    }
-    renderLibraryShelf();
+    return out;
   }
 
   // Event delegation
@@ -1821,24 +1314,20 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       return;
     }
 
-    const recipeBtn = target.closest<HTMLElement>("[data-run-recipe]");
-    if (recipeBtn?.dataset.runRecipe) {
-      const recipe = recipeBtn.dataset.runRecipe;
-      stopAutoCycle();
-      withWasm(() => {
-        applyQueryPresetToBlocks(recipe);
-        const res = getCachedQuery(getActiveSource(), composeQueryFromBlocks());
-        if (res.ok && res.items[0]) {
-          activeRef = res.items[0].ref;
-          activeSourceLine = res.items[0].sourceLine ?? null;
-        }
-        renderDecades();
-        renderWorkbench(true);
-        document
-          .getElementById("workbench")
-          ?.scrollIntoView({ behavior: prefersReducedMotion ? "auto" : "smooth", block: "start" });
-        qbTargetEl.focus();
-      });
+    const sdkTab = target.closest<HTMLElement>("[data-sdk-id]");
+    if (sdkTab?.dataset.sdkId) {
+      const nextId = sdkTab.dataset.sdkId as SdkId;
+      if (SDK_EXAMPLES.some((s) => s.id === nextId)) {
+        activeSdkId = nextId;
+        renderSdkPanel();
+      }
+      return;
+    }
+
+    const sdkModeBtn = target.closest<HTMLElement>("[data-sdk-mode]");
+    if (sdkModeBtn?.dataset.sdkMode === "export" || sdkModeBtn?.dataset.sdkMode === "import") {
+      activeSdkMode = sdkModeBtn.dataset.sdkMode;
+      renderSdkPanel();
       return;
     }
 
@@ -1862,59 +1351,11 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         customQlQuery = null;
         qlEditorOpen = false;
         withWasm(() => renderWorkbench(false));
-      } else if (action === "rb-oauth") {
-        stopAutoCycle();
-        authError = null;
-        void startAccountOAuthSignIn(undefined, "/landing").then(({ error }) => {
-          if (error) {
-            authError = error;
-            renderAccountUi();
-          }
-        });
-      } else if (action === "open-create-guide") {
-        stopAutoCycle();
-        createGuideOpen = !createGuideOpen;
-        composerOpen = false;
-        renderAccountUi();
-      } else if (action === "close-create-guide") {
-        createGuideOpen = false;
-        renderAccountUi();
-      } else if (action === "rb-signout") {
-        void liveAccountClient.signOut().then(() => {
-          withWasm(() => {
-            accountGrant = null;
-            personalSource = null;
-            accountStatus = "disconnected";
-            sourceMode = "demo";
-            applyQueryPresetToBlocks(QUERY_PRESETS[0].query);
-            renderAccountUi();
-            renderWorkbench(false);
-            setStatus("Signed out of route.bible.");
-          });
-        });
-      } else if (action === "mode-personal") {
-        withWasm(() => {
-          sourceMode = "personal";
-          qbTarget = "notes";
-          qbScope = "";
-          qbAuthor = "";
-          qbTag = "";
-          renderAccountUi();
-          renderWorkbench(false);
-        });
-      } else if (action === "mode-demo") {
-        withWasm(() => {
-          sourceMode = "demo";
-          applyQueryPresetToBlocks(QUERY_PRESETS[0].query);
-          renderAccountUi();
-          renderWorkbench(false);
-        });
       } else if (action === "toggle-composer") {
         stopAutoCycle();
         composerOpen = !composerOpen;
-        createGuideOpen = false;
         composerError = null;
-        renderAccountUi();
+        renderComposerUi();
         if (composerOpen) {
           withWasm(() => {
             composeRefEl.value = humanRefLabel(activeRef);
@@ -1924,24 +1365,15 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       } else if (action === "close-composer") {
         composerOpen = false;
         composerError = null;
-        renderAccountUi();
-      } else if (action === "dismiss-notice") {
-        authError = null;
-        guestSavedNotice = false;
-        renderAccountUi();
-      } else if (action === "toggle-hl") {
-        stopAutoCycle();
-        withWasm(() => toggleRom81Highlight());
+        renderComposerUi();
       } else if (action === "verify-ai") {
         stopAutoCycle();
         const ln = Number(actionEl?.dataset.verifyLine);
-        withWasm(() => verifyAiArtifact(parseDocument(getActiveSource()), Number.isFinite(ln) && ln > 0 ? ln : null));
+        withWasm(() => verifyAiArtifact(parseDocument(demoSource), Number.isFinite(ln) && ln > 0 ? ln : null));
       } else if (action === "copy-leaf") {
-        const src = getActiveSource();
-        const name = sourceMode === "personal" ? "personal.leaf" : "dylan-bible.leaf";
         const btn = actionEl as HTMLButtonElement | null;
-        void navigator.clipboard?.writeText(src).then(() => {
-          setStatus(`Copied ${name} to clipboard.`);
+        void navigator.clipboard?.writeText(demoSource).then(() => {
+          setStatus("Copied dylan-bible.leaf to clipboard.");
           if (btn) {
             btn.innerHTML = renderCheckIconSvg();
             window.setTimeout(() => {
@@ -1950,16 +1382,25 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           }
         });
       } else if (action === "download-leaf") {
-        const src = getActiveSource();
-        const name = sourceMode === "personal" ? "personal.leaf" : "dylan-bible.leaf";
-        downloadTextFile(name, src);
-        setStatus(`Downloaded ${name}.`);
+        downloadTextFile("dylan-bible.leaf", demoSource);
+        setStatus("Downloaded dylan-bible.leaf.");
+      } else if (action === "copy-sdk-snippet") {
+        const sdk = SDK_EXAMPLES.find((item) => item.id === activeSdkId) ?? SDK_EXAMPLES[0];
+        const text = activeSdkMode === "import" ? sdk.importCode : sdk.exportCode;
+        void navigator.clipboard?.writeText(text).then(() => {
+          if (sdkCopyBtnEl) {
+            sdkCopyBtnEl.innerHTML = renderCheckIconSvg();
+            window.setTimeout(() => {
+              if (sdkCopyBtnEl.isConnected) sdkCopyBtnEl.innerHTML = renderCopyIconSvg();
+            }, 1400);
+          }
+        });
       } else if (action === "download-converted") {
         withWasm(() => {
           const converted = importToLeaf(importInputText, {
             format: "auto",
             filename: importFilename,
-            by: userHandleFor(accountGrant),
+            by: "human:dylan",
           });
           if (exportViewMode === "markdown") {
             downloadTextFile("converted-study.md", exportToMarkdown(converted.source));
@@ -1974,7 +1415,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             const converted = importToLeaf(importInputText, {
               format: "auto",
               filename: importFilename,
-              by: userHandleFor(accountGrant),
+              by: "human:dylan",
             });
             const payload = exportViewMode === "markdown" ? exportToMarkdown(converted.source) : converted.source;
             void navigator.clipboard?.writeText(payload).then(() => {
@@ -1993,82 +1434,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             // Ignore invalid input
           }
         });
-      } else if (action === "capture-mic") {
-        stopAutoCycle();
-        if (captureRecording && captureRec) {
-          captureRec.stop();
-          return;
-        }
-        const win = window as unknown as {
-          SpeechRecognition?: new () => BrowserSpeechRecognition;
-          webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
-        };
-        const SpeechRecCtor = win.SpeechRecognition ?? win.webkitSpeechRecognition;
-        if (!SpeechRecCtor) {
-          importFeedbackKind = "info";
-          importFeedbackShowWorkbench = false;
-          importFeedbackActionHref = "https://capture.interleaf.bible";
-          importFeedbackActionLabel = "Open Capture";
-          importFeedback = "Live browser voice dictation isn't supported here — open Capture for voice, Supernote, and scans.";
-          withWasm(() => renderPortability());
-          return;
-        }
-        try {
-          const rec = new SpeechRecCtor();
-          rec.continuous = true;
-          rec.interimResults = true;
-          rec.lang = navigator.language || "en-US";
-          const isDefaultSample = importInputText.trim() === activeImportSample.content.trim();
-          captureBaseText = isDefaultSample ? "" : importInputText.trimEnd();
-          if (isDefaultSample) {
-            importFilename = "voice-note.txt";
-            importInputText = "";
-          }
-          rec.onresult = (ev) => {
-            const parts: string[] = [];
-            for (let i = 0; i < ev.results.length; i++) {
-              const t = ev.results[i]?.[0]?.transcript?.trim();
-              if (t) parts.push(t);
-            }
-            const spoken = parts.join("\n");
-            importInputText = captureBaseText && spoken ? `${captureBaseText}\n${spoken}` : spoken || captureBaseText;
-            withWasm(() => renderPortability());
-          };
-          rec.onerror = (ev) => {
-            captureRecording = false;
-            captureRec = null;
-            importFeedbackKind = "error";
-            importFeedbackShowWorkbench = false;
-            importFeedbackActionHref = null;
-            importFeedbackActionLabel = null;
-            importFeedback =
-              ev.error === "not-allowed"
-                ? "Microphone permission was denied."
-                : `Voice dictation stopped (${ev.error ?? "unavailable"}).`;
-            withWasm(() => renderPortability());
-          };
-          rec.onend = () => {
-            captureRecording = false;
-            captureRec = null;
-            withWasm(() => renderPortability());
-          };
-          captureRec = rec;
-          captureRecording = true;
-          importFeedback = "";
-          importFeedbackActionHref = null;
-          importFeedbackActionLabel = null;
-          rec.start();
-          withWasm(() => renderPortability());
-        } catch {
-          captureRecording = false;
-          captureRec = null;
-          importFeedbackKind = "error";
-          importFeedbackShowWorkbench = false;
-          importFeedbackActionHref = "https://capture.interleaf.bible";
-          importFeedbackActionLabel = "Open Capture";
-          importFeedback = "Could not start browser voice dictation — try Interleaf Capture instead.";
-          withWasm(() => renderPortability());
-        }
       } else if (action === "connect-youversion") {
         stopAutoCycle();
         if (youversionBusy) return;
@@ -2102,7 +1467,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       } else if (action === "upload-import-file") {
         importFileInputEl.click();
       } else if (action === "reset-import-sample") {
-        if (captureRecording && captureRec) captureRec.stop();
         importFilename = activeImportSample.filename;
         importInputText = activeImportSample.content;
         importFeedback = "";
@@ -2111,52 +1475,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         importFeedbackActionHref = null;
         importFeedbackActionLabel = null;
         withWasm(() => renderPortability());
-      } else if (action === "import-to-account") {
-        if (!accountGrant) return;
-        withWasm(() => {
-          if (!accountGrant) return;
-          try {
-            const extraTags = resolveLandingMergeTags();
-            const converted = importToLeaf(importInputText, {
-              format: "auto",
-              filename: importFilename,
-              by: userHandleFor(accountGrant),
-              ...(extraTags.length > 0 ? { extraTags } : {}),
-            });
-            const current = personalSource ?? makeStarterPersonalLeaf(accountGrant.userName);
-            const merged = mergeLeafForSync(current, converted.source, null);
-            const added = merged.stats.keptRemote;
-            const hasChanges = added > 0 || hasSemanticLeafChanges(current, merged.merged);
-            personalSource = hasChanges ? merged.merged : current;
-            sourceMode = "personal";
-            qbTarget = "artifacts";
-            qbScope = "";
-            qbAuthor = "";
-            qbTag = "";
-            if (hasChanges) {
-              liveAccountClient.sendEdit(merged.merged);
-            }
-            importFeedbackKind = "info";
-            importFeedbackShowWorkbench = true;
-            const tagNote = extraTags.length > 0 ? ` (${extraTags.join(" ")})` : " (no added tags)";
-            importFeedback =
-              added > 0
-                ? `Merged ${added} ${added === 1 ? "artifact" : "artifacts"}${tagNote} into ${accountGrant.userName}'s route.bible .leaf.`
-                : hasChanges
-                  ? `Updated existing entries in ${accountGrant.userName}'s route.bible .leaf.`
-                  : `Those entries are already in ${accountGrant.userName}'s .leaf.`;
-            setStatus(importFeedback);
-            renderAccountUi();
-            renderWorkbench(true);
-            renderPortability();
-          } catch (err) {
-            importFeedbackKind = "error";
-            importFeedbackShowWorkbench = false;
-            importFeedback = err instanceof Error ? err.message : "Could not import this file.";
-            renderPortability();
-          }
-        });
-      } else if (action === "signin-and-import") {
+      } else if (action === "merge-into-demo") {
         stopAutoCycle();
         withWasm(() => {
           try {
@@ -2164,26 +1483,38 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             const converted = importToLeaf(importInputText, {
               format: "auto",
               filename: importFilename,
-              by: "human:reader",
+              by: "human:dylan",
               ...(extraTags.length > 0 ? { extraTags } : {}),
             });
-            window.sessionStorage.setItem(
-              PENDING_IMPORT_STORAGE_KEY,
-              JSON.stringify({ leafSource: converted.source, filename: importFilename } satisfies PendingImportPayload),
-            );
-          } catch {
-            // Proceed to sign in even if storage or draft fails
-          }
-          void startAccountOAuthSignIn(undefined, "/landing").then(({ error }) => {
-            if (error) {
-              importFeedbackKind = "error";
-              importFeedbackShowWorkbench = false;
-              importFeedback = error;
-              renderPortability();
+            const merged = mergeLeafForSync(demoSource, converted.source, null);
+            const added = merged.stats.keptRemote;
+            const hasChanges = added > 0 || hasSemanticLeafChanges(demoSource, merged.merged);
+            if (hasChanges) {
+              demoSource = merged.merged;
             }
-          });
+            qbTarget = "artifacts";
+            qbScope = "";
+            qbAuthor = "";
+            qbTag = "";
+            importFeedbackKind = "info";
+            importFeedbackShowWorkbench = true;
+            importFeedback =
+              added > 0
+                ? `Merged ${added} ${added === 1 ? "artifact" : "artifacts"} from ${importFilename} into dylan-bible.leaf via Rust WASM mergeForSync.`
+                : hasChanges
+                  ? `Updated existing entries from ${importFilename} in dylan-bible.leaf.`
+                  : "Those entries are already present in dylan-bible.leaf (zero duplicates added).";
+            setStatus(importFeedback);
+            renderWorkbench(true);
+            renderPortability();
+          } catch (err) {
+            importFeedbackKind = "error";
+            importFeedbackShowWorkbench = false;
+            importFeedback = err instanceof Error ? err.message : "Could not convert this snippet.";
+            renderPortability();
+          }
         });
-      } else if (action === "view-imported-top" || action === "inspect-fold-top") {
+      } else if (action === "view-imported-top") {
         document
           .getElementById("workbench")
           ?.scrollIntoView({ behavior: prefersReducedMotion ? "auto" : "smooth", block: "start" });
@@ -2203,16 +1534,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       } else if (action === "toggle-prov-demo") {
         provDemoVerified = !provDemoVerified;
         withWasm(() => renderProvenanceDemo());
-      } else if (action === "copy-embed-snippet") {
-        const text = formatEmbedHtmlSnippet(embedLeafSource);
-        void navigator.clipboard?.writeText(text).then(() => {
-          if (embedCopyBtnEl) {
-            embedCopyBtnEl.innerHTML = renderCheckIconSvg();
-            window.setTimeout(() => {
-              if (embedCopyBtnEl) embedCopyBtnEl.innerHTML = renderCopyIconSvg();
-            }, 1400);
-          }
-        });
       }
       return;
     }
@@ -2226,13 +1547,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         inp.focus();
       }
       withWasm(() => updateAnatomyPreview());
-      return;
-    }
-
-    const selectRecipeEl = target.closest<HTMLElement>("[data-select-recipe]");
-    if (selectRecipeEl?.dataset.selectRecipe) {
-      activeRecipeId = selectRecipeEl.dataset.selectRecipe;
-      withWasm(() => renderQueryRecipes());
       return;
     }
 
@@ -2272,7 +1586,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     if (importTab?.dataset.importSample) {
       const sample = IMPORT_SAMPLES.find((s) => s.id === importTab.dataset.importSample);
       if (sample) {
-        if (captureRecording && captureRec) captureRec.stop();
         activeImportSample = sample;
         importFilename = sample.filename;
         importInputText = sample.content;
@@ -2290,64 +1603,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       withWasm(() => renderPortability());
       return;
     }
-
-    const libCatBtn = target.closest<HTMLElement>("[data-lib-cat]");
-    if (libCatBtn?.dataset.libCat) {
-      libraryCategory = libCatBtn.dataset.libCat as "all" | LibraryCategory;
-      renderLibraryShelf();
-      return;
-    }
-
-    const libPreviewBtn = target.closest<HTMLElement>("[data-lib-preview]");
-    if (libPreviewBtn?.dataset.libPreview && libraryCatalog) {
-      const packId = libPreviewBtn.dataset.libPreview;
-      const pack = libraryCatalog.packs.find((p) => p.id === packId);
-      const sel = pack ? resolvePackSelection(pack, librarySelectedBook.get(packId)) : null;
-      if (pack && sel) {
-        libraryBusyKey = packId;
-        renderLibraryShelf();
-        void fetchLibraryLeafSource(sel.path)
-          .then((src) => {
-            libraryBusyKey = null;
-            importFilename = sel.filename;
-            const maxPreviewChars = 120_000;
-            const isTruncated = src.length > maxPreviewChars;
-            if (isTruncated) {
-              const cutAt = src.lastIndexOf("\n@", maxPreviewChars);
-              const excerpt = src.slice(0, cutAt > 2000 ? cutAt : maxPreviewChars).trimEnd();
-              importInputText = `${excerpt}\n`;
-            } else {
-              importInputText = src;
-            }
-            exportViewMode = "leaf";
-            importFeedback = isTruncated
-              ? `Previewing opening excerpt of ${sel.label} (${formatLibraryBytes(sel.brBytes)} br → ${formatLibraryBytes(sel.rawBytes)} full .leaf). Use Download or Open in Reader for the complete file.`
-              : `Loaded ${sel.label} (${formatLibraryBytes(sel.brBytes)} compressed → ${formatLibraryBytes(sel.rawBytes)} plain .leaf).`;
-            importFeedbackKind = "info";
-            importFeedbackShowWorkbench = false;
-            withWasm(() => renderPortability());
-            renderLibraryShelf();
-            focusPortabilitySection();
-          })
-          .catch((err) => {
-            libraryBusyKey = null;
-            importFeedback = err instanceof Error ? err.message : "Could not load library .leaf file.";
-            importFeedbackKind = "error";
-            importFeedbackShowWorkbench = false;
-            renderPortability();
-            renderLibraryShelf();
-          });
-      }
-      return;
-    }
-  });
-
-  container.addEventListener("change", (ev) => {
-    const sel = (ev.target as HTMLElement | null)?.closest<HTMLSelectElement>("[data-lib-book]");
-    if (sel?.dataset.libBook) {
-      librarySelectedBook.set(sel.dataset.libBook, sel.value);
-      renderLibraryShelf();
-    }
   });
 
   container.addEventListener("keydown", (ev) => {
@@ -2363,13 +1618,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       const ln = Number(resRow.dataset.resLine);
       activeSourceLine = Number.isFinite(ln) && ln > 0 ? ln : null;
       withWasm(() => renderWorkbench(true));
-      return;
-    }
-    const selectRecipeEl = target?.closest<HTMLElement>("[data-select-recipe]");
-    if (selectRecipeEl?.dataset.selectRecipe) {
-      ev.preventDefault();
-      activeRecipeId = selectRecipeEl.dataset.selectRecipe;
-      withWasm(() => renderQueryRecipes());
     }
   });
 
@@ -2382,7 +1630,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     qbAuthor = qbAuthorEl.value;
     qbTag = qbTagEl.value;
     withWasm(() => {
-      const res = getCachedQuery(getActiveSource(), composeQueryFromBlocks());
+      const res = getCachedQuery(demoSource, composeQueryFromBlocks());
       if (res.ok && res.items[0]) {
         activeRef = res.items[0].ref;
         activeSourceLine = res.items[0].sourceLine ?? null;
@@ -2492,7 +1740,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     loadUploadedFile(file);
   });
 
-  // Smooth in-page anchor links (#one-file, #syntax, #queries, #portability, #library, #embed)
+  // Smooth in-page anchor links (#integrate, #provenance, #syntax, #portability, #ecosystem)
   container.addEventListener("click", (ev) => {
     const link = (ev.target as HTMLElement | null)?.closest<HTMLAnchorElement>('a[href^="#"]');
     if (!link) return;
@@ -2513,20 +1761,19 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       const tag = composeTagEl.value.trim();
       if (!canonicalRef) {
         composerError = "Could not recognize that verse reference. Try Romans 8:1-2 or John 3:16.";
-        renderAccountUi();
+        renderComposerUi();
         composeRefEl.focus();
         return;
       }
       if (!body) {
         composerError = "Enter a margin note before saving.";
-        renderAccountUi();
+        renderComposerUi();
         composeBodyEl.focus();
         return;
       }
 
       const stmt = formatNoteStatement(body, tag);
-      const next = insertIntoRefBlock(getActiveSource(), canonicalRef, stmt);
-      setActiveSource(next, true);
+      demoSource = insertIntoRefBlock(demoSource, canonicalRef, stmt);
       activeRef = canonicalRef;
       qbTarget = "notes";
       qbScope = "";
@@ -2539,36 +1786,11 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       composeBodyEl.value = "";
       composeTagEl.value = "";
 
-      if (accountGrant && sourceMode === "personal") {
-        setStatus(`Saved & synced note on ${humanRefLabel(canonicalRef)} to route.bible.`);
-      } else {
-        guestSavedNotice = true;
-        try {
-          window.sessionStorage.setItem(
-            PENDING_NOTE_STORAGE_KEY,
-            JSON.stringify({ ref: canonicalRef, body, tag } satisfies PendingDraftNote),
-          );
-        } catch {
-          // Ignore restricted session storage
-        }
-        setStatus(`Added note on ${humanRefLabel(canonicalRef)} to local .leaf preview.`);
-      }
-
-      renderAccountUi();
+      setStatus(`Added note on ${humanRefLabel(canonicalRef)} to local .leaf specimen.`);
+      renderComposerUi();
       renderWorkbench(true);
     });
   });
-
-  function resolveLandingMergeTags(): string[] {
-    if (!youversionReview || yvMergeTagMode === "none") return [];
-    if (yvMergeTagMode === "youversion") return ["#youversion"];
-    const out: string[] = [];
-    for (const part of yvMergeCustomTag.split(/[\s,]+/)) {
-      const t = normalizeTag(part);
-      if (t && !out.includes(t)) out.push(t);
-    }
-    return out;
-  }
 
   yvReviewEl.addEventListener("input", (ev) => {
     const inp = (ev.target as HTMLElement | null)?.closest<HTMLInputElement>("[data-yv-custom-tag]");
@@ -2670,7 +1892,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
               const converted = importToLeaf(importInputText, {
                 format: "auto",
                 filename: importFilename,
-                by: userHandleFor(accountGrant),
+                by: "human:dylan",
               });
               const total =
                 converted.importedMarks +
@@ -2689,7 +1911,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
               const notesLbl = `${converted.importedNotes} ${converted.importedNotes === 1 ? "note" : "notes"}`;
               const skippedPart = converted.skipped > 0 ? ` · ${converted.skipped} skipped` : "";
               parsedSummary = hasArtifacts
-                ? `Saved automatically as a separate ${savedLeafName ?? "youversion.leaf"} file (${marksLbl} · ${notesLbl}${skippedPart}). Open it in Reader as-is, or optionally merge into your primary .leaf below.`
+                ? `Saved locally as ${savedLeafName ?? "youversion.leaf"} (${marksLbl} · ${notesLbl}${skippedPart}). Open it in the Reference Reader or download below.`
                 : `Parsed into .leaf: ${marksLbl} · ${notesLbl}${skippedPart}.`;
             } catch {
               parsedSummary = "Fetched YouVersion JSON into the converter below.";
@@ -2726,90 +1948,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     renderPortability();
   }
 
-  function renderEmbedControls(): void {
-    if (embedSnippetEl) {
-      embedSnippetEl.innerHTML = renderHighlightedEmbedHtmlSnippet(embedLeafSource);
-    }
-    if (embedWidgetEl && !embedHydrated) {
-      const pre = embedWidgetEl.querySelector("pre");
-      if (pre) pre.textContent = embedLeafSource;
-    }
-  }
-
-  async function ensureEmbedHydrated(): Promise<void> {
-    if (embedHydrated || embedHydrating || !embedWidgetEl) return;
-    embedHydrating = true;
-    try {
-      if (!isWasmReady()) {
-        await initInterleafWasm();
-      }
-      const mod = await import("../../packages/interleaf-embed/core.js");
-      const embedEngine = {
-        parse: parseDocument,
-        parseRef,
-        humanRefLabel,
-        engMaxVerse,
-        findPhraseSpan,
-        tokenizeScript: (src: string) =>
-          tokenizeScript(src) as ReadonlyArray<readonly { readonly kind: string; readonly text: string }[]>,
-      };
-      const fallbackSource = mod.createBibleSdkSource(embedEngine);
-      mod.defineInterleafPassage({
-        engine: embedEngine,
-        source: {
-          id: fallbackSource.id,
-          defaultVersionId: "BSB",
-          bibleProvider: fallbackSource.bibleProvider,
-          peek(canonRef, versionId) {
-            return (
-              lookupSeededBsbPassage(embedEngine, EMBED_BSB_SEED, canonRef, versionId) ??
-              fallbackSource.peek?.(canonRef, versionId)
-            );
-          },
-          async getPassage(canonRef, versionId) {
-            return (
-              lookupSeededBsbPassage(embedEngine, EMBED_BSB_SEED, canonRef, versionId) ??
-              fallbackSource.getPassage(canonRef, versionId)
-            );
-          },
-        },
-      });
-      embedHydrated = true;
-    } catch {
-      // Keep light-DOM .leaf fallback intact if dynamic import fails
-    } finally {
-      embedHydrating = false;
-    }
-  }
-
-  if (embedWidgetEl) {
-    embedWidgetEl.addEventListener("interleaf-change", (ev) => {
-      const detail = (ev as CustomEvent<{ source?: string }>).detail;
-      if (typeof detail?.source === "string" && detail.source !== embedLeafSource) {
-        embedLeafSource = detail.source;
-        if (embedSnippetEl) {
-          embedSnippetEl.innerHTML = renderHighlightedEmbedHtmlSnippet(embedLeafSource);
-        }
-      }
-    });
-  }
-
-  let embedObserver: IntersectionObserver | null = null;
-  if (embedSectionEl && typeof IntersectionObserver !== "undefined") {
-    embedObserver = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          embedObserver?.disconnect();
-          embedObserver = null;
-          void ensureEmbedHydrated();
-        }
-      },
-      { rootMargin: "320px 0px" },
-    );
-    embedObserver.observe(embedSectionEl);
-  }
-
-  const hasAuthCallback = new URLSearchParams(window.location.search).get("rb_auth") === "1";
   if (hydratedFromSsr) {
     if (prefersReducedMotion) {
       for (let i = 0; i < railBtnEls.length; i++) {
@@ -2819,43 +1957,28 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     startAutoCycle();
     withWasm(() => {
       void initYouVersionImport();
-      void initLibraryShelf();
     });
-    if (accountGrant || hasAuthCallback) {
-      withWasm(() => {
-        void initAccountSession();
-      });
-    }
   } else {
-    renderAccountUi();
+    renderComposerUi();
     renderDecades();
     renderWorkbench();
-    renderSyntaxAnatomy();
-    renderQueryRecipes();
-    renderPortability();
-    renderEmbedControls();
+    renderSdkPanel();
     renderProvenanceDemo();
+    renderSyntaxAnatomy();
+    renderPortability();
     startAutoCycle();
     void initYouVersionImport();
-    void initLibraryShelf();
-    void initAccountSession();
   }
-
 
   return {
     pause() {
-      if (captureRecording && captureRec) {
-        captureRec.stop();
-      }
-      embedObserver?.disconnect();
-      embedObserver = null;
       if (autoCycleTimer !== null) {
         window.clearInterval(autoCycleTimer);
         autoCycleTimer = null;
       }
     },
     resume() {
-      document.title = "Interleaf | Digital notes you can pass on";
+      document.title = LANDING_TITLE;
       document.documentElement.classList.remove("theme-ink");
       startAutoCycle();
     },

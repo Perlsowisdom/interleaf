@@ -161,10 +161,11 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 
 ## Documentation & Spec
 
-- [Interleaf Overview (/landing)](/landing): Interactive \`.leaf\` workbench, 60-year study timeline, syntax anatomy, live YouVersion/Logos/Obsidian converter, and 24-pack Open Library shelf
-- [Interleaf Docs](/docs): Complete language, rules, query, CLI, and workflow documentation (append \`.md\` to any page or send \`Accept: text/markdown\`)
-- [Build a .leaf Client (/docs/automate/build-a-client)](/docs/automate/build-a-client): Single-read implementation playbook for humans & AI agents covering offline/local files (\`interleaf\` npm/WASM, SwiftPM \`InterleafCore\`, Python \`interleaf-core\`, Android \`interleaf-android.aar\`, Go \`cli/leaf\`, Rust \`interleaf-core\`, pure-Blood \`dpshde/leaf-blood\`), \`.leaf\` Git repos, and the optional reference Remote Sync API (\`/v1/leaf\`)
-- [Learn Interleaf in Y Minutes](/docs/learn-in-y-minutes): Interactive one-minute tour of \`.leaf\` with a live editable \`<interleaf-passage>\` and everyday capability table
+- [Interleaf Overview (/landing)](/landing): Open plain-text \`.leaf\` format overview, live interactive workbench, zero-dependency Bible app SDKs (Swift, Kotlin, JS/WASM, Rust, Python, Go), Live Sync preview roadmap, Part I syntax anatomy, and live YouVersion/Logos/Obsidian converter
+- [Interleaf Docs](/docs): Complete language, SDK, import/export, live sync preview, rules, query, CLI, and workflow documentation (append \`.md\` to any page or send \`Accept: text/markdown\`)
+- [Add .leaf to Your App (/docs/automate/build-a-client)](/docs/automate/build-a-client): Primary Bible-app integration guide covering Part I (\`v1.0-rc1\`) \`.leaf\` import & export across SwiftPM \`InterleafCore\`, Android \`interleaf-android\`, npm \`interleaf\` WASM, Rust \`interleaf-core\`, Python \`interleaf-core\`, Go \`cli/leaf\`, pure-Blood \`dpshde/leaf-blood\`, and Git repos
+- [Live Sync Preview (/docs/automate/live-sync)](/docs/automate/live-sync): Upcoming public cross-app live \`.leaf\` sync over \`/v1/leaf\` using OAuth 2.1 + PKCE or scoped user API keys (\`ETag\`/\`If-Match\`, \`interleaf-poke-v1\` WebSocket pokes)
+- [Interactive Tour (/docs/learn-in-y-minutes)](/docs/learn-in-y-minutes): Interactive tour of \`.leaf\` with a live editable \`<interleaf-passage>\`, Part I summary, and optional Part II query runner
 - [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt): Every documentation page concatenated into one plain-text Markdown file
 - [Docs Search Index (search.json)](/docs/search.json): Structured section index (supports \`?q=<terms>\` filtering)
 - [Homepage (Markdown mirror)](/index.md): Overview, quickstart, syntax example, and CLI usage
@@ -304,9 +305,11 @@ interleaf bench
 ## Canonical Resources
 
 * [Interleaf Overview (/landing)](/landing)
+* [Add \`.leaf\` to Your App (SDKs)](/docs/automate/build-a-client)
+* [Live Sync Preview (OAuth & API Keys)](/docs/automate/live-sync)
 * [The \`.leaf\` File Format](/docs/what-is-interleaf)
 * [Interleaf Documentation](/docs)
-* [Learn Interleaf in Y Minutes](/docs/learn-in-y-minutes)
+* [Interactive Tour](/docs/learn-in-y-minutes)
 * [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt)
 * [OpenAPI 3.1 Specification (/openapi.json)](/openapi.json)
 * [Formal Specification (SPEC.md)](/SPEC.md)

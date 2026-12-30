@@ -8,23 +8,24 @@ web
 
 ## Users
 
-- **Primary users:** Serious Bible readers who mark, annotate, and cross-reference Scripture over years and decades—and want a digital Bible study they actually own and can pass on to their children, family, or another tool without losing it to a shut-down app or subscription.
-- **Secondary users:** Plain-text, Obsidian/PKM, and technical readers (plus AI study agents) who want a durable, git-friendly, queryable format for lifelong Scripture study.
+- **Primary users:** Developers and founders building Bible apps, study tools, and reading plugins who want to offer portable `.leaf` import and export today (using zero-dependency native/WASM SDKs across Swift, Kotlin, JS/TS, Rust, Python, Go, and Blood) and prepare for live cross-app `.leaf` sync via OAuth 2.1 + API keys next.
+- **Co-primary beneficiaries (end readers):** Serious Bible readers who mark, annotate, and cross-reference Scripture over years and decades—and want digital notes they own outright, can move freely between Bible apps, and can pass on to their children without losing them to a shut-down app or subscription.
 
 ## Product Purpose
 
-Interleaf is an open-source plain-text Bible study format (`.leaf`), zero-dependency Rust core (`interleaf-core`), CLI, and book-style web reader. It lets a person store an entire 50-year Bible study—highlights (`mark`), margin notes and outlines (`note` / `note:`), cross-references (`xref`), reading logs (`read`), topical chains (`chain`), and Strong's inductive rules (`rule`)—in **one readable UTF-8 text file** (~2–3 MB) that outlives every app and can be handed down like a worn paper Bible.
+Interleaf is an open-source plain-text Bible study format (`.leaf`), a single-source zero-dependency Rust core (`interleaf-core`, published across SwiftPM, Android/Kotlin Maven Central, npm/WASM, crates.io, PyPI, Go, and Blood), and MIT open-source reference readers (Web, iOS, CLI/TUI). It lets a person store an entire 50-year Bible study—highlights (`mark`), margin notes and outlines (`note:`), cross-references (`xref`), reading logs (`read`), topical chains (`chain`), and optional Strong's inductive rules (`rule`)—in **one readable UTF-8 text file** (~2–3 MB) that works across any supporting Bible app and outlives every app.
 
-Success on the landing page means a first-time visitor immediately grasps *why* a single plain-text file changes digital Bible study, sees how approachable the `.leaf` syntax is even for non-programmers, feels the power of querying decades of notes, and takes action (trying/inspecting a `.leaf` file & query, importing existing notes from another app, or opening the web reader).
+Success on `/landing` and `/docs` means a Bible app developer immediately grasps: (1) how simple Part I `.leaf` is to support for import and export with zero backend or Bible corpus, (2) which single-source SDK drops straight into their stack in an afternoon, (3) how adopting `.leaf` import/export today puts them one step away from upcoming public OAuth 2.1 + API-key live sync, and (4) why readers trust apps that let them own and carry their notes.
 
 ## Positioning
 
-A digital Bible you can actually pass on:
-- **No lock-in:** Your study never lives behind a proprietary database, account wall, or cloud subscription. Move freely between Interleaf, Obsidian, Markdown, Git, other Bible apps, or plain text. Import from YouVersion, Logos, `route.bible` (`.jsonl`), Obsidian/Markdown, CSV/Readwise, TSK/OpenBible, and JSON; export to `.leaf`, clean Markdown, Obsidian vaults, or Git `.bundle`.
-- **One readable file:** 50 years of notes, highlights, reading logs, and cross-reference chains live in a single UTF-8 `.leaf` file that any text editor can open decades from now.
-- **Simple, human-readable syntax:** Designed to be immediately legible even to everyday readers, not just developers—the `.leaf` file itself is the hero artifact, more distinctive than any reader UI alone.
-- **Powerful query language:** Sort through decades of notes, highlights, Strong's numbers, tags, reading dates, and authors instantly without a database (`where ref in ...`, `strongs = G4151`, `by = human:...`, `group by ...`).
-- **Strict human–AI provenance (supporting trust pillar):** Every file declares `by <actor>` (with optional `via <actor>` mediation). AI- or tool-authored and mediated artifacts (`by ai:*`, `by tool:*`, `via ai:*`, `via tool:*`) remain `proposed` until a human stamps `verified human:<id> YYYY-MM-DD`, never erasing original attribution—so children and future readers always know what was written by a parent versus drafted or transcribed by software.
+One open plain-text file for every Bible app—and digital notes you can pass on:
+- **Drop-in `.leaf` import & export today:** Bible apps embed one zero-dependency engine (Swift, Kotlin, JS/TS, Rust, Python, Go, Blood) to read, write, format, validate (85-book `v11n: eng`), and 3-way merge `.leaf` files with zero Bible text corpus and zero server requirement.
+- **Free user migration via `interleaf-import`:** Supporting `.leaf` immediately gives any app tested import/export converters for YouVersion, Logos, Obsidian/Markdown, `route.bible`, Olive Tree, Readwise, TSK/OpenBible, CSV, HTML, and JSON—plus 49 open-licensed `.leaf` commentaries and cross-reference packs.
+- **Path to live cross-app sync (Preview):** File-based `.leaf` import/export is Stage 1; public third-party live sync over `/v1/leaf` via OAuth 2.1 + PKCE and scoped user API keys is Stage 2 (currently in preview), built on the exact same canonical `.leaf` document and 3-way merge semantics.
+- **Simple, human-readable heirloom syntax:** 50 years of study fit in one plain UTF-8 file any person can read in a text editor sixty years from now or pass down to their children.
+- **Strict human–AI provenance (supporting trust pillar):** Every file declares `by <actor>` (with optional `via <actor>` mediation). AI- or tool-authored and mediated artifacts (`by ai:*`, `by tool:*`, `via ai:*`, `via tool:*`) remain `proposed` until a human stamps `verified human:<id> YYYY-MM-DD`, never erasing original attribution—giving Bible apps shipping AI features a clean, auditable boundary out of the box.
+- **MIT Reference Readers, not a walled garden:** The Web (`interleaf.bible/`) and iOS readers prove the format works end-to-end and give users a calm local-first home, rather than competing against participating Bible apps.
 
 ## Operating Context
 

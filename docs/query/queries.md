@@ -2,8 +2,8 @@
 title: "Query Language"
 seoTitle: "Interleaf Query Language — Search Plain-Text .leaf Bible Notes Without a Database"
 description: "Query highlights, margin notes, Strong's numbers, cross-references, unread chapters, and AI drafts across .leaf Bible study files in WASM with zero database."
-section: "Rules & Queries"
-order: 9
+section: "Part II & Workflows"
+order: 15
 ---
 
 # Query Language
