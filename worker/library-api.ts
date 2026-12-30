@@ -376,15 +376,19 @@ export async function readCachedGzipR2Text(
     if (!opts.skipL1) putShardInL1(gzKey, text);
 
     if (cache && cacheKey) {
-      const resp = new Response(text, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Cache-Control": "public, max-age=3600",
-        },
-      });
-      const putP = cache.put(cacheKey, resp).catch(() => {});
-      if (opts.waitUntil) opts.waitUntil(putP);
+      try {
+        const resp = new Response(text, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cache-Control": "public, max-age=3600",
+          },
+        });
+        const putP = cache.put(cacheKey, resp).catch(() => {});
+        if (opts.waitUntil) opts.waitUntil(putP);
+      } catch {
+        // Never fail a live query due to opportunistic L2 cache write errors
+      }
     }
     return { text, r2Read: true, cacheLayer: "r2" };
   })();
@@ -1619,6 +1623,8 @@ export async function handlePublicLibraryApiRoute(
   const reqStart = Date.now();
   const src = normalizeLibrarySource(request);
   const originHost = normalizeOriginHost(request);
+  // Bind ExecutionContext.waitUntil to `ctx` so workerd never throws `Illegal invocation`
+  const waitUntil = ctx?.waitUntil ? (p: Promise<unknown>) => ctx.waitUntil!(p) : undefined;
 
   // 0. POST /v1/library/event — zero-PII `/ql` UI conversion beacon (returns 204)
   if (pathname === "/v1/library/event") {
@@ -1725,7 +1731,7 @@ export async function handlePublicLibraryApiRoute(
       origin: url.origin,
       category,
       q,
-      waitUntil: ctx?.waitUntil,
+      waitUntil,
     });
     const resp = jsonResponse(
       catOut.body,
@@ -1851,7 +1857,7 @@ export async function handlePublicLibraryApiRoute(
       lang,
       limit,
       cacheOrigin: url.origin,
-      waitUntil: ctx?.waitUntil,
+      waitUntil,
     });
     const resp = jsonResponse(out.body, out.status, {
       "Cache-Control":
@@ -1996,7 +2002,7 @@ export async function handlePublicLibraryApiRoute(
 
     const out = await executeInterlinearPassage(env.LIBRARY_BUCKET, rawRef, {
       cacheOrigin: url.origin,
-      waitUntil: ctx?.waitUntil,
+      waitUntil,
     });
     const resp = jsonResponse(out.body, out.status, {
       "Cache-Control":
@@ -2183,7 +2189,7 @@ export async function handlePublicLibraryApiRoute(
       limit,
       includeSourceFiles: format === "leaf",
       cacheOrigin: url.origin,
-      waitUntil: ctx?.waitUntil,
+      waitUntil,
     });
     const resp = buildExecutionResponse(
       exec,
@@ -2306,7 +2312,7 @@ export async function handlePublicLibraryApiRoute(
         limit,
         includeSourceFiles: format === "leaf",
         cacheOrigin: url.origin,
-        waitUntil: ctx?.waitUntil,
+        waitUntil,
       });
       const resp = buildExecutionResponse(
         exec,
@@ -2481,7 +2487,7 @@ export async function handlePublicLibraryApiRoute(
         limit,
         includeSourceFiles: format === "leaf",
         cacheOrigin: url.origin,
-        waitUntil: ctx?.waitUntil,
+        waitUntil,
       });
       const resp = buildExecutionResponse(exec, format, "no-store", { "X-RateLimit-Limit": String(rl.limit) });
       emitLibraryTelemetry({

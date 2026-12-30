@@ -4786,10 +4786,17 @@ async function run() {
       LIBRARY_POST_RL: { async limit() { return { success: !blockPostRl }; } },
     };
 
-    // 22a. GET /v1/library/catalog (+ category filter)
+    // 22a. GET /v1/library/catalog (+ category filter) — pass strict `this`-bound ExecutionContext like workerd
+    const strictCtx = {
+      waitUntil(this: unknown, p: Promise<unknown>) {
+        if (this !== strictCtx) throw new TypeError("Illegal invocation: ExecutionContext.waitUntil called unbound");
+        void p.catch(() => {});
+      },
+    };
     const catRes = await workerDefault.fetch(
       new Request("https://interleaf.bible/v1/library/catalog?category=creeds"),
       mockEnv,
+      strictCtx,
     );
     assert(catRes.status === 200, "GET /v1/library/catalog must return 200");
     const catJson = (await catRes.json()) as { chaptersIndexed: number; packs: { id: string }[] };
@@ -4803,6 +4810,7 @@ async function run() {
     const passRes = await workerDefault.fetch(
       new Request("https://interleaf.bible/v1/library/passage/Romans%208:28"),
       mockEnv,
+      strictCtx,
     );
     assert(passRes.status === 200, "GET /v1/library/passage/Romans%208:28 must return 200");
     const passJson = (await passRes.json()) as { ok: boolean; items: { kind: string; blame?: { by: string } }[]; meta: { mode: string; r2Reads: number } };
@@ -4830,6 +4838,7 @@ async function run() {
         `https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where ref in ROM.8 and text contains "adoption" group by by')}`,
       ),
       mockEnv,
+      strictCtx,
     );
     assert(qlRes.status === 200, "GET /v1/library/query adoption must return 200");
     const qlServerTiming = qlRes.headers.get("server-timing") ?? "";
