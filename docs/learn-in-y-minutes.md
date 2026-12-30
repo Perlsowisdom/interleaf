@@ -1,6 +1,6 @@
 ---
 title: "Interactive Tour"
-seoTitle: "Interleaf (.leaf) Docs — Digital Notes You Can Pass On"
+seoTitle: "Interleaf (.leaf) Docs | Digital Notes You Can Pass On"
 description: "Learn Interleaf (.leaf), an open plain-text Bible study format for readers and Bible apps: live interactive passage, SDKs for Swift/Kotlin/JS/Rust/Python/Go, and Live Sync preview."
 section: ""
 order: 1

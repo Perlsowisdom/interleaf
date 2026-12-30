@@ -237,7 +237,7 @@ fs.writeFileSync(path.join(PUBLIC, "llms.txt"), llmsTxt);
 
 // 6. Emit full Markdown mirror of homepage (/index.md)
 const indexMd = `---
-title: "Interleaf — Plain-Text Bible Study Language & Reader"
+title: "Interleaf | Plain-Text Bible Study Language & Reader"
 description: "Open-source, human-editable plain-text Bible study language (.leaf) with a zero-dependency Rust core, Strong's rules, strict human/AI attribution, and a calm book-style reader."
 spec: "/SPEC.md"
 skill: "/skills/interleaf/SKILL.md"
@@ -359,7 +359,7 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
     <title>${title} | Interleaf (.leaf)</title>
     <meta name="description" content="${description}" />
     <meta property="og:site_name" content="Interleaf" />
-    <meta property="og:title" content="${title} — Interleaf (.leaf)" />
+    <meta property="og:title" content="${title} | Interleaf (.leaf)" />
     <meta property="og:description" content="${description}" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="${canonical}" />
@@ -369,7 +369,7 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="Interleaf — Digital notes you can pass on. Plain-text .leaf Bible study format." />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="${title} — Interleaf (.leaf)" />
+    <meta name="twitter:title" content="${title} | Interleaf (.leaf)" />
     <meta name="twitter:description" content="${description}" />
     <meta name="twitter:image" content="${SITE_ORIGIN}/og.png" />
     <meta name="twitter:image:alt" content="Interleaf — Digital notes you can pass on. Plain-text .leaf Bible study format." />

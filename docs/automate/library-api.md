@@ -1,6 +1,6 @@
 ---
 title: "Open Library & QL API"
-seoTitle: "Interleaf Open Library, Strong's Lexicon, Interlinear & QL API — Zero-Auth HTTP & MCP"
+seoTitle: "Interleaf Open Library, Strong's Lexicon, Interlinear & QL API | Zero-Auth HTTP & MCP"
 description: "Query 54 open-licensed Bible commentaries, Church Fathers, creeds, TSK cross-references, 31,086 BSB/KJV+Strong's verses, and 13,282 Greek/Hebrew lexicon entries via zero-auth REST, Interleaf QL, or /mcp/public."
 section: "For Bible Apps"
 order: 6

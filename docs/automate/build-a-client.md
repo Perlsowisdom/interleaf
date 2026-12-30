@@ -1,6 +1,6 @@
 ---
 title: "Add .leaf to Your App"
-seoTitle: "Add .leaf Import & Export to Your Bible App — Swift, Kotlin, JS/WASM, Rust, Python, Go & Blood SDKs"
+seoTitle: "Add .leaf Import & Export to Your Bible App | Swift, Kotlin, JS/WASM, Rust, Python, Go & Blood SDKs"
 description: "Ship .leaf plain-text Bible note import and export in your Bible app today with zero-dependency SDKs (SwiftPM, Android AAR, npm/WASM, Rust, Python, Go, Blood), 85-book v11n, and 3-way merge."
 section: "For Bible Apps"
 order: 3

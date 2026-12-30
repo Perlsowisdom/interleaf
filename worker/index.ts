@@ -428,7 +428,7 @@ async function rewriteGraphSocialHtml(html: string, url: URL, env: Env): Promise
 
   const fullTitle =
     presetId || packId
-      ? `${baseTitle}${scopeParts.length > 0 ? ` · ${scopeParts.join(" · ")}` : ""} — Interleaf Graph`
+      ? `${baseTitle}${scopeParts.length > 0 ? ` · ${scopeParts.join(" · ")}` : ""} | Interleaf Graph`
       : "Interleaf | Graph View";
 
   const safeTitle = escapeHtml(fullTitle);

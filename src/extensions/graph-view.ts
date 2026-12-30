@@ -1350,8 +1350,8 @@ export function mountGraphView(root: HTMLElement): void {
               ? bookDisplayName(state.bookScope)
               : null;
       document.title = scopePart
-        ? `${data.label} · ${scopePart} — Interleaf Graph`
-        : `${data.label} — Interleaf Graph`;
+        ? `${data.label} · ${scopePart} | Interleaf Graph`
+        : `${data.label} | Interleaf Graph`;
     } else {
       document.title = "Interleaf | Graph View";
     }

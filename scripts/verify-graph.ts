@@ -651,8 +651,8 @@ const calvinOgRes = await worker.fetch(
 );
 const calvinOgHtml = await calvinOgRes.text();
 assert(
-  calvinOgHtml.includes("<title>Calvin&#39;s Commentaries · Romans 8 — Interleaf Graph</title>") &&
-    calvinOgHtml.includes('property="og:title" content="Calvin&#39;s Commentaries · Romans 8 — Interleaf Graph"') &&
+  calvinOgHtml.includes("<title>Calvin&#39;s Commentaries · Romans 8 | Interleaf Graph</title>") &&
+    calvinOgHtml.includes('property="og:title" content="Calvin&#39;s Commentaries · Romans 8 | Interleaf Graph"') &&
     calvinOgHtml.includes('rel="canonical" href="https://interleaf.bible/graph?pack=john-calvin&amp;book=ROM&amp;chapter=ROM.8"'),
   "Worker rewrites <title>, og:title, and canonical URL for shared sharded commentary graph links",
 );
@@ -665,7 +665,7 @@ const wcfOgRes = await worker.fetch(
 );
 const wcfOgHtml = await wcfOgRes.text();
 assert(
-  wcfOgHtml.includes("<title>Westminster Confession · Westminster Confession of Faith 2.3 [1] — Interleaf Graph</title>") &&
+  wcfOgHtml.includes("<title>Westminster Confession · Westminster Confession of Faith 2.3 [1] | Interleaf Graph</title>") &&
     wcfOgHtml.includes('property="og:description" content="Westminster Confession — Confession proof-texts"'),
   "Worker rewrites creed chain share preview title and catalog description",
 );
@@ -676,7 +676,7 @@ const presetOgRes = await worker.fetch(
 );
 const presetOgHtml = await presetOgRes.text();
 assert(
-  presetOgHtml.includes("<title>Romans 8 · Human + AI + TSK · Romans 8:1–2 — Interleaf Graph</title>"),
+  presetOgHtml.includes("<title>Romans 8 · Human + AI + TSK · Romans 8:1–2 | Interleaf Graph</title>"),
   "Worker rewrites preset share preview title with Rust-formatted human passage label",
 );
 
