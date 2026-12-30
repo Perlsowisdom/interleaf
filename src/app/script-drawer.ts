@@ -1128,7 +1128,7 @@ function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal
     isEditableRaw: true,
     scope: nextScope,
     orderMode: mode,
-    activeTextLength: activeText.length,
+    activeText,
     savedCanonicalCursor,
     focus: true,
   });
@@ -1439,19 +1439,19 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       isEditableRaw;
     const fullSource = editTarget?.source ?? $.model.source;
     const rawChapter = effectiveRawChapter($.model);
-    const activeTextLength =
+    const activeText =
       !isEditableRaw
-        ? 0
+        ? ""
         : effectiveScope === "all"
-          ? fullSource.length
+          ? fullSource
           : $.model.orderMode === "recent"
-            ? extractScopedScript(fullSource, effectiveScope, rawChapter, viewQuery, $.model.translation).text.length
-            : 0;
+            ? extractScopedScript(fullSource, effectiveScope, rawChapter, viewQuery, $.model.translation).text
+            : "";
     const landing = resolveRawLanding({
       isEditableRaw,
       scope: effectiveScope,
       orderMode: $.model.orderMode,
-      activeTextLength,
+      activeText,
       savedCanonicalCursor,
       focus: effectiveScope === "all",
     });

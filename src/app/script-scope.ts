@@ -10,6 +10,7 @@ import {
   extractChapterScript,
   extractQueryScript,
   extractRefScript,
+  recentAnchor,
   spliceBookScript,
   spliceChapterScript,
   spliceQueryScript,
@@ -752,16 +753,16 @@ export function nextCanonicalCursor(
 
 /**
  * Resolves the default landing cursor and scroll command when opening or switching into Raw `.leaf`:
- * - `all` + `recent`: bottom of the recent page (`activeTextLength`)
- * - `all` + `canonical`: last saved canonical cursor placement (clamped to `[0, activeTextLength]`, default `0`)
+ * - `recent`: just beneath the last valid artifact (above any trailing draft blocks; or bottom of file when none)
+ * - `all` + `canonical`: last saved canonical cursor placement (clamped to `[0, activeText.length]`, default `0`)
  * - `all` + `chronological`: top of file (`0`)
- * - scoped (`chapter` / `book` / `view`): bottom for `recent`, top (`0`) otherwise
+ * - scoped (`chapter` / `book` / `view`): recent anchor for `recent`, top (`0`) otherwise
  */
 export function resolveRawLanding(opts: {
   readonly isEditableRaw: boolean;
   readonly scope: ScriptScope;
   readonly orderMode: OrderModeVal;
-  readonly activeTextLength: number;
+  readonly activeText: string;
   readonly savedCanonicalCursor: number | null;
   readonly focus: boolean;
 }): {
@@ -772,15 +773,26 @@ export function resolveRawLanding(opts: {
     return { cursor: 0, scrollCmd: HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()) };
   }
   if (opts.orderMode === "recent") {
+    const anchor = recentAnchor(opts.activeText);
+    if (anchor.hasTrailingDrafts) {
+      return {
+        cursor: anchor.utf16Offset,
+        scrollCmd: ScrollRawToCursor.make({
+          cursor: anchor.utf16Offset,
+          focus: opts.focus,
+          viewportRatio: 0.62,
+        }),
+      };
+    }
     return {
-      cursor: Math.max(0, opts.activeTextLength),
+      cursor: anchor.utf16Offset,
       scrollCmd: ScrollRawToBottom.make({ smooth: false, focus: opts.focus }),
     };
   }
   if (opts.scope === "all" && opts.orderMode === "canonical") {
     const clamped =
       opts.savedCanonicalCursor !== null
-        ? Math.max(0, Math.min(Math.floor(opts.savedCanonicalCursor), Math.max(0, opts.activeTextLength)))
+        ? Math.max(0, Math.min(Math.floor(opts.savedCanonicalCursor), opts.activeText.length))
         : 0;
     return {
       cursor: clamped,

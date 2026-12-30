@@ -881,7 +881,12 @@ fn render_buckets_to_source(
         }
     }
 
+    if !chains_before_refs {
+        push_chains_and_rules(&mut lines, &chains, &rules);
+    }
+
     // Emit any `@REF` block that currently holds ONLY indented `  :::` draft block(s)
+    // strictly beneath all valid artifacts, chains, and rules.
     if let Some(cm) = comments {
         for (rkey, rdrafts) in &cm.ref_draft_blocks {
             if !rendered_refs.contains(rkey.as_str()) {
@@ -894,10 +899,6 @@ fn render_buckets_to_source(
                 }
             }
         }
-    }
-
-    if !chains_before_refs {
-        push_chains_and_rules(&mut lines, &chains, &rules);
     }
 
     if let Some(cm) = comments {

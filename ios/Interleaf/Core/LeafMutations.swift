@@ -615,6 +615,29 @@ enum LeafMutations {
         return res
     }
 
+    struct RecentAnchor: Codable, Sendable, Equatable {
+        let utf16Offset: Int
+        let line: Int
+        let hasTrailingDrafts: Bool
+    }
+
+    nonisolated static func recentAnchor(in source: String) -> RecentAnchor {
+        let json = InterleafFFI.applyMutation([
+            "op": "recentAnchor",
+            "source": source,
+        ])
+        let maxLen = (source as NSString).length
+        if let data = json.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(RecentAnchor.self, from: data) {
+            return RecentAnchor(
+                utf16Offset: max(0, min(decoded.utf16Offset, maxLen)),
+                line: max(1, decoded.line),
+                hasTrailingDrafts: decoded.hasTrailingDrafts
+            )
+        }
+        return RecentAnchor(utf16Offset: maxLen, line: 1, hasTrailingDrafts: false)
+    }
+
     // MARK: - Touch History & Chains
 
     static func passageTouchHistory(doc: ParsedDocument, ref: String) -> [TouchDateSummary] {

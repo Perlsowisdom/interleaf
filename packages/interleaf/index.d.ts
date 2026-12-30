@@ -600,6 +600,10 @@ export type MutationPayload =
       readonly sliceText: string;
       readonly mode?: OrderMode;
     }
+  | {
+      readonly op: "recentAnchor";
+      readonly source: string;
+    }
   | { readonly op: "passageTouchHistory"; readonly ref: string; readonly doc?: ParsedDocument; readonly source?: string }
   | { readonly op: "chainsContainingVerse"; readonly ref: string; readonly doc?: ParsedDocument; readonly source?: string }
   | {
@@ -826,11 +830,18 @@ export interface ProposalValidation {
   readonly diagnostics: readonly Diagnostic[];
 }
 
+export interface RecentAnchor {
+  readonly utf16Offset: number;
+  readonly line: number;
+  readonly hasTrailingDrafts: boolean;
+}
+
 export interface InterleafEngine {
   parse(source: string): ParsedDocument;
   mergeDocuments(files: readonly LeafSourceFile[]): ParsedDocument;
   format(source: string): string;
   formatScoped(fullSource: string, sliceText: string, mode?: OrderMode): ScopedFormatResult;
+  recentAnchor(source: string): RecentAnchor;
   canonicalize(source: string): string;
   safeCanonicalize(source: string): string;
   serialize(doc: ParsedDocument): string;

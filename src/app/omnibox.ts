@@ -1,6 +1,6 @@
 import { Command, type View } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
-import { LoadFullBsb, LoadSearchPack, LoadStudyTools, ScrollRawToBottom, supportsLocalFolderSync } from "../storage";
+import { LoadFullBsb, LoadSearchPack, LoadStudyTools, supportsLocalFolderSync } from "../storage";
 import { formatShortcutCombo, resolveShortcutCombo } from "../core/shortcuts";
 import { findPhraseSpan } from "../core/wasm-bridge";
 import { formatActorDisplay } from "../core/actor-display";
@@ -82,7 +82,6 @@ import {
   persistCmd,
   persistSourceCmds,
   pushOmniHistory,
-  RawTopRef,
   renderRefLink,
   SaveViewNameRef,
   smartCaretAfterInsert,
@@ -91,7 +90,7 @@ import {
   type ViewMode,
   withActiveActor,
 } from "./def";
-import { extractScopedScript, patchForTargetSource, resolveGuiWriteTarget, snapshotCanonicalCursor } from "./script-scope";
+import { extractScopedScript, patchForTargetSource, resolveGuiWriteTarget, resolveRawLanding, snapshotCanonicalCursor } from "./script-scope";
 import { collectPrimaryProposals } from "./triage-modal";
 import { SCRIPTURE_LABEL_TITLE } from "../engrave/scripture-label-wasm";
 
@@ -3121,13 +3120,22 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
     if (openInRaw) {
       const savedCanonicalCursor = snapshotCanonicalCursor($.model);
       const slice = extractScopedScript($.model.source, "view", $.model.currentChapter, cleanQuery, $.model.translation);
-      const jumpBottom = $.model.orderMode === "recent";
+      const landing = resolveRawLanding({
+        isEditableRaw: true,
+        scope: "view",
+        orderMode: $.model.orderMode,
+        activeText: slice.text,
+        savedCanonicalCursor,
+        focus: false,
+      });
       const nextModel = {
         ...$.model,
         savedViews: nextViews,
         omniHistory: nextHistory,
         rawCanonicalCursor: savedCanonicalCursor,
       };
+      const cmds: AppCmd[] = [persistCmd(nextModel)];
+      if (landing.scrollCmd) cmds.push(landing.scrollCmd);
       return $.evolve({
         savedViews: nextViews,
         activeViewId: savedId,
@@ -3137,7 +3145,7 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
         openPanel: "none" as const,
         pillHidden: false,
         chapterEditorDraft: null,
-        editorCursor: jumpBottom ? slice.text.length : 0,
+        editorCursor: landing.cursor,
         rawCanonicalCursor: savedCanonicalCursor,
         editorCursors: [],
         omniInput: "",
@@ -3148,12 +3156,7 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
         omniHistory: nextHistory,
         filterPickerOpen: false,
         filterSearch: "",
-      }).run(
-        persistCmd(nextModel),
-        jumpBottom
-          ? ScrollRawToBottom.make({ smooth: false, focus: false })
-          : HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
-      );
+      }).run(...cmds);
     }
     return $.evolve({
       savedViews: nextViews,
@@ -3182,8 +3185,15 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
     if (!view) return $.model;
     const savedCanonicalCursor = snapshotCanonicalCursor($.model);
     const slice = extractScopedScript($.model.source, "view", $.model.currentChapter, view.query, $.model.translation);
-    const jumpBottom = $.model.orderMode === "recent";
-    return $.evolve({
+    const landing = resolveRawLanding({
+      isEditableRaw: true,
+      scope: "view",
+      orderMode: $.model.orderMode,
+      activeText: slice.text,
+      savedCanonicalCursor,
+      focus: false,
+    });
+    const step = $.evolve({
       viewMode: ($.model.viewMode === "split" ? "split" : "raw") as ViewMode,
       splitCompactPane: "raw" as const,
       scriptScope: "view" as const,
@@ -3192,7 +3202,7 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
       pillHidden: false,
       chapterEditorDraft: null,
       rawWindowStart: 0,
-      editorCursor: jumpBottom ? slice.text.length : 0,
+      editorCursor: landing.cursor,
       rawCanonicalCursor: savedCanonicalCursor,
       editorCursors: [],
       multiBatchNotice: null,
@@ -3203,11 +3213,8 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
       omniSaveViewName: "",
       filterPickerOpen: false,
       filterSearch: "",
-    }).run(
-      jumpBottom
-        ? ScrollRawToBottom.make({ smooth: false, focus: false })
-        : HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
-    );
+    });
+    return landing.scrollCmd ? step.run(landing.scrollCmd) : step;
   },
   };
 }

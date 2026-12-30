@@ -425,34 +425,356 @@ pub fn insert_into_ref_block(source: &str, ref_str: &str, stmt: &str) -> String 
     for i in 0..lines.len() {
         if lines[i].trim() == block_header {
             let mut j = i + 1;
+            let mut first_trailing_draft_idx: Option<usize> = None;
+            let mut in_draft: Option<(usize, usize)> = None;
+            let mut in_note_indent: Option<usize> = None;
             while j < lines.len() {
                 let cur = &lines[j];
+                if let Some((open_ind, min_c)) = in_draft {
+                    if crate::parser::is_draft_fence_close_with(cur, open_ind, min_c) {
+                        in_draft = None;
+                    }
+                    j += 1;
+                    continue;
+                }
                 if cur.trim().is_empty() {
                     let mut peek = j + 1;
                     while peek < lines.len() && lines[peek].trim().is_empty() {
                         peek += 1;
                     }
                     if peek < lines.len() && (lines[peek].starts_with(' ') || lines[peek].starts_with('\t')) {
+                        if let Some(ni) = in_note_indent {
+                            let peek_ind = lines[peek].len() - lines[peek].trim_start().len();
+                            if peek_ind <= ni {
+                                in_note_indent = None;
+                            }
+                        }
                         j = peek;
                         continue;
                     }
                     break;
                 }
                 if cur.starts_with(' ') || cur.starts_with('\t') {
+                    let ind = cur.len() - cur.trim_start().len();
+                    let trimmed = cur.trim();
+                    if let Some(ni) = in_note_indent {
+                        if ind > ni {
+                            first_trailing_draft_idx = None;
+                            j += 1;
+                            continue;
+                        }
+                        in_note_indent = None;
+                    }
+                    if let Some((oi, colons, _)) = crate::parser::draft_fence_open(cur) {
+                        if first_trailing_draft_idx.is_none() {
+                            first_trailing_draft_idx = Some(j);
+                        }
+                        in_draft = Some((oi, colons));
+                        j += 1;
+                        continue;
+                    }
+                    first_trailing_draft_idx = None;
+                    if trimmed.starts_with("note:") {
+                        in_note_indent = Some(ind);
+                    }
                     j += 1;
                 } else {
                     break;
                 }
             }
-            lines.insert(j, stmt.to_string());
+            if let Some(draft_idx) = first_trailing_draft_idx {
+                let mut insert_at = draft_idx;
+                while insert_at > i + 1 && lines[insert_at - 1].trim().is_empty() {
+                    insert_at -= 1;
+                }
+                lines.insert(insert_at, stmt.to_string());
+            } else {
+                lines.insert(j, stmt.to_string());
+            }
             return lines.join("\n");
         }
     }
-    let base = source.trim_end();
-    if base.is_empty() {
-        format!("{block_header}\n{stmt}\n")
+    let new_block = format!("{block_header}\n{stmt}");
+    append_top_level_block_above_trailing_drafts(source, &new_block)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DraftSpan {
+    open_line: usize,
+    open_indent: usize,
+}
+
+fn scan_draft_blocks(lines: &[&str]) -> Vec<DraftSpan> {
+    let mut out = Vec::new();
+    let mut draft_fence: Option<(usize, usize, usize)> = None;
+    let mut in_note: Option<usize> = None;
+
+    for (idx, raw) in lines.iter().enumerate() {
+        let line_num = idx + 1;
+        if let Some((open_line, open_indent, min_colons)) = draft_fence {
+            if crate::parser::is_draft_fence_close_with(raw, open_indent, min_colons) {
+                out.push(DraftSpan { open_line, open_indent });
+                draft_fence = None;
+            }
+            continue;
+        }
+        let trimmed = raw.trim();
+        let indent = raw.len() - raw.trim_start().len();
+
+        if let Some(note_indent) = in_note {
+            if trimmed.is_empty() {
+                let next_indent = lines[idx + 1..]
+                    .iter()
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| l.len() - l.trim_start().len())
+                    .unwrap_or(0);
+                if next_indent > note_indent {
+                    continue;
+                }
+                in_note = None;
+                continue;
+            }
+            if indent > note_indent {
+                continue;
+            }
+            in_note = None;
+        }
+
+        if let Some((open_indent, colons, _)) = crate::parser::draft_fence_open(raw) {
+            draft_fence = Some((line_num, open_indent, colons));
+            continue;
+        }
+
+        if indent > 0 && trimmed.starts_with("note:") {
+            in_note = Some(indent);
+        }
+    }
+
+    if let Some((open_line, open_indent, _)) = draft_fence {
+        out.push(DraftSpan { open_line, open_indent });
+    }
+    out
+}
+
+fn last_valid_artifact_end_line(doc: &ParsedDocument) -> Option<usize> {
+    let mut max_line: Option<usize> = None;
+    let mut bump = |ln: usize| {
+        if ln > 0 {
+            max_line = Some(max_line.map_or(ln, |cur| cur.max(ln)));
+        }
+    };
+    for a in &doc.artifacts {
+        match a {
+            Artifact::Note { end_line, .. } => bump(*end_line),
+            Artifact::Mark { line, .. }
+            | Artifact::Xref { line, .. }
+            | Artifact::Read { line, .. } => bump(*line),
+        }
+    }
+    for c in &doc.chains {
+        bump(c.end_line);
+    }
+    for r in &doc.rules {
+        bump(r.end_line);
+    }
+    max_line
+}
+
+fn is_header_directive_line(trimmed: &str) -> bool {
+    let low = trimmed.to_ascii_lowercase();
+    low.starts_with("title ")
+        || low.starts_with("v11n ")
+        || low.starts_with("by ")
+        || low.starts_with("date ")
+        || low.starts_with("translation ")
+        || low.starts_with("status ")
+}
+
+fn trailing_top_level_draft_start_idx(source: &str, lines: &[String]) -> Option<usize> {
+    let doc = parse_document(source);
+    let last_valid = last_valid_artifact_end_line(&doc).unwrap_or(0);
+    let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let drafts = scan_draft_blocks(&line_refs);
+
+    let mut split_idx: Option<usize> = None;
+    for d in drafts {
+        if d.open_line <= last_valid {
+            continue;
+        }
+        let open_idx = d.open_line - 1;
+        if d.open_indent == 0 {
+            split_idx = Some(open_idx);
+            break;
+        }
+        let mut up = open_idx;
+        let mut owner_ref_idx: Option<usize> = None;
+        while up > 0 {
+            up -= 1;
+            let ln = &lines[up];
+            if !ln.starts_with(' ') && !ln.starts_with('\t') && !ln.trim().is_empty() {
+                if ln.starts_with('@') {
+                    owner_ref_idx = Some(up);
+                }
+                break;
+            }
+        }
+        if let Some(ref_idx) = owner_ref_idx {
+            if ref_idx + 1 > last_valid {
+                split_idx = Some(ref_idx);
+                break;
+            }
+        }
+    }
+
+    let mut idx = split_idx?;
+    while idx > last_valid {
+        let prev = lines[idx - 1].trim();
+        if prev.starts_with('#') {
+            idx -= 1;
+        } else {
+            break;
+        }
+    }
+    Some(idx)
+}
+
+fn append_top_level_block_above_trailing_drafts(source: &str, new_block: &str) -> String {
+    let lines = split_lines_owned(source);
+    let block_trimmed = new_block.trim_end_matches('\n');
+    if let Some(split_idx) = trailing_top_level_draft_start_idx(source, &lines) {
+        let mut before_end = split_idx;
+        while before_end > 0 && lines[before_end - 1].trim().is_empty() {
+            before_end -= 1;
+        }
+        let mut after_end = lines.len();
+        while after_end > split_idx && lines[after_end - 1].trim().is_empty() {
+            after_end -= 1;
+        }
+        let after_part = lines[split_idx..after_end].join("\n");
+        if before_end == 0 {
+            format!("{block_trimmed}\n\n{after_part}\n")
+        } else {
+            let before_part = lines[..before_end].join("\n");
+            format!("{before_part}\n\n{block_trimmed}\n\n{after_part}\n")
+        }
     } else {
-        format!("{base}\n\n{block_header}\n{stmt}\n")
+        let base = source.trim_end();
+        if base.is_empty() {
+            format!("{block_trimmed}\n")
+        } else {
+            format!("{base}\n\n{block_trimmed}\n")
+        }
+    }
+}
+
+/// Target cursor & line anchor when jumping to the most recent note in a `.leaf` buffer.
+/// When trailing draft block(s) (`::: ... :::` or draft-only `@REF` blocks) sit at the bottom,
+/// anchors just beneath the last valid artifact (and strictly above the trailing draft(s)) so
+/// drafts stay beneath while Recent lands directly below the latest valid study entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecentAnchor {
+    pub utf16_offset: usize,
+    pub line: usize,
+    pub has_trailing_drafts: bool,
+}
+
+impl RecentAnchor {
+    pub fn to_json(&self) -> String {
+        let mut out = String::with_capacity(64);
+        out.push_str("{\"utf16Offset\":");
+        push_json_usize(&mut out, self.utf16_offset);
+        out.push_str(",\"line\":");
+        push_json_usize(&mut out, self.line);
+        out.push_str(",\"hasTrailingDrafts\":");
+        out.push_str(if self.has_trailing_drafts { "true" } else { "false" });
+        out.push('}');
+        out
+    }
+}
+
+pub fn recent_anchor(source: &str) -> RecentAnchor {
+    if source.is_empty() {
+        return RecentAnchor {
+            utf16_offset: 0,
+            line: 1,
+            has_trailing_drafts: false,
+        };
+    }
+
+    let mut raw_lines: Vec<&str> = Vec::new();
+    let mut line_starts_utf16: Vec<usize> = Vec::new();
+    let mut line_ends_utf16: Vec<usize> = Vec::new();
+    let mut utf16_pos = 0usize;
+    for seg in source.split('\n') {
+        let trimmed_cr = seg.strip_suffix('\r').unwrap_or(seg);
+        let seg_len = trimmed_cr.encode_utf16().count();
+        line_starts_utf16.push(utf16_pos);
+        line_ends_utf16.push(utf16_pos + seg_len);
+        raw_lines.push(trimmed_cr);
+        utf16_pos += seg.encode_utf16().count() + 1;
+    }
+    let total_utf16 = source.encode_utf16().count();
+
+    let doc = parse_document(source);
+    let last_valid = last_valid_artifact_end_line(&doc);
+    let drafts = scan_draft_blocks(&raw_lines);
+    let min_after = last_valid.unwrap_or(0);
+    let first_trailing = drafts.iter().find(|d| d.open_line > min_after);
+
+    let Some(first_draft) = first_trailing else {
+        return RecentAnchor {
+            utf16_offset: total_utf16,
+            line: raw_lines.len().max(1),
+            has_trailing_drafts: false,
+        };
+    };
+
+    if let Some(valid_line) = last_valid {
+        if raw_lines.get(valid_line).is_some_and(|l| l.trim().is_empty()) {
+            return RecentAnchor {
+                utf16_offset: line_starts_utf16[valid_line],
+                line: valid_line + 1,
+                has_trailing_drafts: true,
+            };
+        }
+        return RecentAnchor {
+            utf16_offset: line_ends_utf16[valid_line - 1],
+            line: valid_line,
+            has_trailing_drafts: true,
+        };
+    }
+
+    // No valid artifacts/chains/rules anywhere in the buffer: land just beneath the header
+    // (or at offset 0 if there is no header before the first draft).
+    let mut last_header_line: Option<usize> = None;
+    for idx in 0..first_draft.open_line.saturating_sub(1) {
+        let trimmed = raw_lines[idx].trim();
+        if !raw_lines[idx].starts_with(' ')
+            && !raw_lines[idx].starts_with('\t')
+            && is_header_directive_line(trimmed)
+        {
+            last_header_line = Some(idx + 1);
+        }
+    }
+    if let Some(hdr_line) = last_header_line {
+        if raw_lines.get(hdr_line).is_some_and(|l| l.trim().is_empty()) {
+            return RecentAnchor {
+                utf16_offset: line_starts_utf16[hdr_line],
+                line: hdr_line + 1,
+                has_trailing_drafts: true,
+            };
+        }
+        return RecentAnchor {
+            utf16_offset: line_ends_utf16[hdr_line - 1],
+            line: hdr_line,
+            has_trailing_drafts: true,
+        };
+    }
+
+    RecentAnchor {
+        utf16_offset: 0,
+        line: 1,
+        has_trailing_drafts: true,
     }
 }
 
@@ -2187,10 +2509,8 @@ pub fn apply_rule(
     } else {
         String::new()
     };
-    format!(
-        "{}\n\nrule \"{final_name}\"{meta}\n  where {clean_where}\n  mark {style}{tag_suffix}\n",
-        source.trim_end()
-    )
+    let rule_block = format!("rule \"{final_name}\"{meta}\n  where {clean_where}\n  mark {style}{tag_suffix}");
+    append_top_level_block_above_trailing_drafts(source, &rule_block)
 }
 
 pub fn append_ref_to_chain(source: &str, chain_name: &str, ref_str: &str, actor: &str) -> String {
@@ -2231,10 +2551,8 @@ pub fn append_ref_to_chain(source: &str, chain_name: &str, ref_str: &str, actor:
     } else {
         String::new()
     };
-    format!(
-        "{}\n\nchain \"{clean_name}\"{meta}\n  {ref_str}\n",
-        source.trim_end()
-    )
+    let chain_block = format!("chain \"{clean_name}\"{meta}\n  {ref_str}");
+    append_top_level_block_above_trailing_drafts(source, &chain_block)
 }
 
 pub fn apply_diagnostic_fix(source: &str, code: &str, line_num: usize, default_actor: &str) -> String {
@@ -4082,9 +4400,11 @@ pub fn splice_scoped_script_with_corpus(
                     .collect(),
             )
         } else {
+            let doc = parse_document(full_source);
+            let last_valid = last_valid_artifact_end_line(&doc).unwrap_or(0);
             let last_anchor = segments
                 .iter()
-                .rposition(|s| s.kind == SegmentKind::Anchor);
+                .rposition(|s| s.kind == SegmentKind::Anchor && s.start_line < last_valid);
             let insert_idx = if let Some(idx) = last_anchor {
                 idx + 1
             } else if segments.first().is_some_and(|s| s.kind == SegmentKind::Header) {
@@ -6657,6 +6977,7 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
             let mode = OrderMode::parse(mode_str).unwrap_or(OrderMode::Recent);
             format_scoped_slice(source, slice_text, mode).to_json()
         }
+        "recentAnchor" => recent_anchor(source).to_json(),
         "passageTouchHistory" => {
             let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
             let doc = if let Some(d) = val.get("doc") {

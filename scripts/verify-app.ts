@@ -5200,6 +5200,36 @@ date 2026-12-18
     "Saved canonical cursor beyond document length clamps safely to end of document",
   );
 
+  // Recent landing with trailing drafts places cursor just beneath the last valid artifact (above drafts)
+  const leafWithTrailingDrafts =
+    'by human:dylan\n\n@GEN.1.1\n  note: [date 2026-01-01]\n    In the beginning.\n\n@ROM.8.1\n  note: [date 2026-03-01]\n    No condemnation.\n\n:::\nRough sermon draft\n:::\n\n:::\nSecond trailing draft\n:::\n';
+  const openedRecentWithDrafts = step(
+    {
+      ...booted.model,
+      source: leafWithTrailingDrafts,
+      viewMode: "reader" as const,
+      scriptScope: "all" as const,
+      orderMode: "recent" as const,
+      rawCanonicalCursor: null,
+    },
+    { _tag: "SetViewMode", mode: "raw", scope: "all" },
+  ).model;
+  const expectedRecentPrefix =
+    'by human:dylan\n\n@GEN.1.1\n  note: [date 2026-01-01]\n    In the beginning.\n\n@ROM.8.1\n  note: [date 2026-03-01]\n    No condemnation.\n';
+  assert(
+    openedRecentWithDrafts.editorCursor === expectedRecentPrefix.length &&
+      openedRecentWithDrafts.source.slice(openedRecentWithDrafts.editorCursor).startsWith("\n:::\nRough sermon draft"),
+    "Opening Raw in Recent with trailing drafts lands just beneath the last valid artifact and above trailing drafts",
+  );
+  // Switching Canonical -> Recent when trailing drafts exist also lands just beneath the last valid artifact
+  const canonWithDrafts = step(openedRecentWithDrafts, { _tag: "ApplyOrder", mode: "canonical" }).model;
+  const backToRecentWithDrafts = step(canonWithDrafts, { _tag: "ApplyOrder", mode: "recent" }).model;
+  assert(
+    backToRecentWithDrafts.editorCursor < backToRecentWithDrafts.source.indexOf(":::") &&
+      backToRecentWithDrafts.source.slice(0, backToRecentWithDrafts.editorCursor).endsWith("No condemnation.\n"),
+    "ApplyOrder(recent) lands just beneath the last valid artifact and keeps drafts beneath",
+  );
+
   // Worker stale-while-revalidate keeps inline Scripture search pinned between consecutive keystrokes
   const mkSearchRes = (ref: string): WasmSearchResponse => ({
     ok: true,

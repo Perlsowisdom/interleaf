@@ -362,6 +362,19 @@ function buildEngine(instance) {
         ? JSON.parse(out)
         : { text: slice, changed: false, preserveLines: false, hasConvertDrafts: false };
     },
+    recentAnchor(source) {
+      const src = String(source ?? "");
+      const out = call(
+        "wasm_apply_mutation",
+        JSON.stringify({
+          op: "recentAnchor",
+          source: src,
+        }),
+      );
+      return out
+        ? JSON.parse(out)
+        : { utf16Offset: src.length, line: 1, hasTrailingDrafts: false };
+    },
     normalizeTag(raw) {
       const out = call("wasm_normalize_tag", String(raw ?? ""));
       return out ? out : null;

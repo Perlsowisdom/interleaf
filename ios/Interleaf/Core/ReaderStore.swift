@@ -848,19 +848,21 @@ final class ReaderStore {
 
     enum RawLandingTarget: Equatable {
         case bottom(Int)
+        case recent(Int)
         case cursor(Int)
         case top
     }
 
     /// Resolves the default Raw `.leaf` landing cursor & scroll target:
-    /// - `all` + `recent` (or scoped `recent`): bottom of the page (`activeUTF16Length`)
-    /// - `all` + `canonical`: last saved canonical cursor placement clamped to `[0, activeUTF16Length]`
+    /// - `recent`: just beneath the last valid artifact (above any trailing draft blocks; or bottom of file when none)
+    /// - `all` + `canonical`: last saved canonical cursor placement clamped to `[0, activeText.utf16.count]`
     /// - otherwise (`chronological` or scoped non-`recent`): top of file (`0`)
-    func resolveRawLanding(scope: RawScope, mode: OrderMode, activeUTF16Length: Int) -> RawLandingTarget {
+    func resolveRawLanding(scope: RawScope, mode: OrderMode, activeText: String) -> RawLandingTarget {
         guard isRawEditable else { return .top }
-        let safeLen = max(0, activeUTF16Length)
+        let safeLen = (activeText as NSString).length
         if mode == .recent {
-            return .bottom(safeLen)
+            let anchor = LeafMutations.recentAnchor(in: activeText)
+            return anchor.hasTrailingDrafts ? .recent(anchor.utf16Offset) : .bottom(anchor.utf16Offset)
         }
         if scope == .all && mode == .canonical {
             let clamped = max(0, min(rawCanonicalCursor ?? 0, safeLen))

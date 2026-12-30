@@ -212,19 +212,19 @@ function enterRawOrSplit(
     $.model.scriptScope === "all" &&
     $.model.orderMode === "canonical" &&
     isEditableRaw;
-  const activeTextLength =
+  const activeText =
     !isEditableRaw
-      ? 0
+      ? ""
       : effectiveScope === "all"
-        ? nextTargetSource.length
+        ? nextTargetSource
         : $.model.orderMode === "recent"
-          ? extractScopedScript(nextTargetSource, effectiveScope, rawChap, viewQuery, $.model.translation).text.length
-          : 0;
+          ? extractScopedScript(nextTargetSource, effectiveScope, rawChap, viewQuery, $.model.translation).text
+          : "";
   const landing = resolveRawLanding({
     isEditableRaw,
     scope: effectiveScope,
     orderMode: $.model.orderMode,
-    activeTextLength,
+    activeText,
     savedCanonicalCursor,
     focus: targetMode === "raw",
   });

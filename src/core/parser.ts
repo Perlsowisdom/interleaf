@@ -1,5 +1,5 @@
 import { type Versification } from "./bible";
-import { callWasm } from "./wasm-bridge";
+import { callWasm, isWasmReady } from "./wasm-bridge";
 
 export type ActorKind = "human" | "source" | "ai" | "group" | "rule" | "tool";
 export type BlameStatus = "verified" | "proposed";
@@ -817,6 +817,38 @@ export function formatScopedScript(
     return { text: sliceText, changed: false, preserveLines: false, hasConvertDrafts: false };
   }
   return JSON.parse(json) as ScopedFormatResult;
+}
+
+export interface RecentAnchor {
+  readonly utf16Offset: number;
+  readonly line: number;
+  readonly hasTrailingDrafts: boolean;
+}
+
+export function recentAnchor(source: string): RecentAnchor {
+  if (!isWasmReady()) {
+    let line = 1;
+    for (let i = 0; i < source.length; i++) {
+      if (source.charCodeAt(i) === 10) line++;
+    }
+    return { utf16Offset: source.length, line, hasTrailingDrafts: false };
+  }
+  const json = callMutation({
+    op: "recentAnchor",
+    source,
+  });
+  if (!json) {
+    return { utf16Offset: source.length, line: 1, hasTrailingDrafts: false };
+  }
+  const parsed = JSON.parse(json) as Partial<RecentAnchor>;
+  if (typeof parsed.utf16Offset === "number" && typeof parsed.line === "number") {
+    return {
+      utf16Offset: Math.max(0, Math.min(parsed.utf16Offset, source.length)),
+      line: Math.max(1, parsed.line),
+      hasTrailingDrafts: Boolean(parsed.hasTrailingDrafts),
+    };
+  }
+  return { utf16Offset: source.length, line: 1, hasTrailingDrafts: false };
 }
 
 // ---------------------------------------------------------------------------

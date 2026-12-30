@@ -4366,37 +4366,72 @@ by human:dylan
         store.orderMode = .recent
         store.rawCanonicalCursor = nil
 
-        // Recent in ALL jumps to bottom
+        let plainText = """
+        by human:dylan
+
+        @GEN.1.1
+          note "In the beginning." [date 2026-01-01]
+
+        @ROM.8.1
+          note "No condemnation." [date 2026-03-01]
+        """
+        let plainLen = (plainText as NSString).length
+
+        // Recent in ALL with no trailing drafts jumps to bottom
         XCTAssertEqual(
-            store.resolveRawLanding(scope: .all, mode: .recent, activeUTF16Length: 420),
-            .bottom(420)
+            store.resolveRawLanding(scope: .all, mode: .recent, activeText: plainText),
+            .bottom(plainLen)
+        )
+
+        // Recent in ALL with trailing drafts lands just beneath the last valid artifact, above drafts
+        let withDrafts = """
+        by human:dylan
+
+        @GEN.1.1
+          note "In the beginning." [date 2026-01-01]
+
+        @ROM.8.1
+          note "No condemnation." [date 2026-03-01]
+
+        :::
+        Rough sermon thoughts
+        :::
+
+        :::
+        Second trailing draft
+        :::
+        """
+        let expectedRecentPrefix = "by human:dylan\n\n@GEN.1.1\n  note \"In the beginning.\" [date 2026-01-01]\n\n@ROM.8.1\n  note \"No condemnation.\" [date 2026-03-01]\n"
+        XCTAssertEqual(
+            store.resolveRawLanding(scope: .all, mode: .recent, activeText: withDrafts),
+            .recent((expectedRecentPrefix as NSString).length)
         )
 
         // Canonical in ALL defaults to top before any canonical cursor is recorded
         XCTAssertEqual(
-            store.resolveRawLanding(scope: .all, mode: .canonical, activeUTF16Length: 420),
+            store.resolveRawLanding(scope: .all, mode: .canonical, activeText: plainText),
             .top
         )
 
         // Recording cursor in Recent does not overwrite canonical cursor
-        store.recordCanonicalCursorIfActive(180)
+        store.recordCanonicalCursorIfActive(48)
         XCTAssertNil(store.rawCanonicalCursor)
 
         // Recording cursor in ALL + Canonical saves placement
         store.orderMode = .canonical
-        store.recordCanonicalCursorIfActive(215)
-        XCTAssertEqual(store.rawCanonicalCursor, 215)
+        store.recordCanonicalCursorIfActive(72)
+        XCTAssertEqual(store.rawCanonicalCursor, 72)
         XCTAssertEqual(
-            store.resolveRawLanding(scope: .all, mode: .canonical, activeUTF16Length: 420),
-            .cursor(215)
+            store.resolveRawLanding(scope: .all, mode: .canonical, activeText: plainText),
+            .cursor(72)
         )
 
         // Recording cursor in Chapter scope does not clobber ALL canonical cursor
         store.rawScope = .chapter
         store.recordCanonicalCursorIfActive(12)
-        XCTAssertEqual(store.rawCanonicalCursor, 215)
+        XCTAssertEqual(store.rawCanonicalCursor, 72)
         XCTAssertEqual(
-            store.resolveRawLanding(scope: .chapter, mode: .canonical, activeUTF16Length: 120),
+            store.resolveRawLanding(scope: .chapter, mode: .canonical, activeText: "@ROM.8.1\n  mark gold\n"),
             .top
         )
 
@@ -4404,24 +4439,25 @@ by human:dylan
         store.rawScope = .all
         store.orderMode = .recent
         XCTAssertEqual(
-            store.resolveRawLanding(scope: .all, mode: .recent, activeUTF16Length: 420),
-            .bottom(420)
+            store.resolveRawLanding(scope: .all, mode: .recent, activeText: plainText),
+            .bottom(plainLen)
         )
         store.orderMode = .canonical
         XCTAssertEqual(
-            store.resolveRawLanding(scope: .all, mode: .canonical, activeUTF16Length: 420),
-            .cursor(215)
+            store.resolveRawLanding(scope: .all, mode: .canonical, activeText: plainText),
+            .cursor(72)
         )
 
         // Clamps safely if document shrinks shorter than saved canonical cursor
+        let shortText = "by human:dylan\n\n@GEN.1.1\n  mark gold\n"
         XCTAssertEqual(
-            store.resolveRawLanding(scope: .all, mode: .canonical, activeUTF16Length: 80),
-            .cursor(80)
+            store.resolveRawLanding(scope: .all, mode: .canonical, activeText: shortText),
+            .cursor((shortText as NSString).length)
         )
 
         // Chronological ("Oldest") lands at top
         XCTAssertEqual(
-            store.resolveRawLanding(scope: .all, mode: .chronological, activeUTF16Length: 420),
+            store.resolveRawLanding(scope: .all, mode: .chronological, activeText: plainText),
             .top
         )
     }

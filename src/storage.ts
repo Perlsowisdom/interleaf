@@ -2164,8 +2164,14 @@ export const ScrollRawToBottom = Command.make(
 
 export const ScrollRawToCursor = Command.make(
   "ScrollRawToCursor",
-  { args: { cursor: Schema.Number, focus: Schema.Boolean } },
-  ({ cursor, focus }) =>
+  {
+    args: {
+      cursor: Schema.Number,
+      focus: Schema.Boolean,
+      viewportRatio: Schema.optional(Schema.Number),
+    },
+  },
+  ({ cursor, focus, viewportRatio }) =>
     Effect.sync(() => {
       if (typeof window !== "undefined" && typeof document !== "undefined" && isReaderViewActive()) {
         const applySelection = (ta: HTMLTextAreaElement, clamped: number) => {
@@ -2177,7 +2183,11 @@ export const ScrollRawToCursor = Command.make(
             ta.setSelectionRange(clamped, clamped);
           }
         };
-        const jumpToCursor = (): boolean => {
+        const ratio =
+          typeof viewportRatio === "number" && Number.isFinite(viewportRatio)
+            ? Math.max(0.1, Math.min(0.85, viewportRatio))
+            : 0.35;
+        const jumpToCursor = (isFallback: boolean): boolean => {
           if (!isReaderViewActive()) return true;
           const scrollEl = document.querySelector<HTMLElement>(".raw-editor-host .code-scroll");
           const ta = document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer");
@@ -2198,8 +2208,10 @@ export const ScrollRawToCursor = Command.make(
                 const scrollRect = scrollEl.getBoundingClientRect();
                 const lineRect = target.getBoundingClientRect();
                 const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-                const desiredTop = scrollEl.scrollTop + (lineRect.top - scrollRect.top) - scrollEl.clientHeight * 0.35;
+                const desiredTop = scrollEl.scrollTop + (lineRect.top - scrollRect.top) - scrollEl.clientHeight * ratio;
                 scrollEl.scrollTo({ top: Math.max(0, Math.min(maxScroll, desiredTop)), behavior: "auto" });
+              } else if (!isFallback) {
+                return false;
               } else {
                 scrollEl.scrollTo({ top: 0, behavior: "auto" });
               }
@@ -2216,9 +2228,9 @@ export const ScrollRawToCursor = Command.make(
           }
         });
         window.requestAnimationFrame(() => {
-          if (!jumpToCursor()) {
+          if (!jumpToCursor(false)) {
             window.requestAnimationFrame(() => {
-              jumpToCursor();
+              jumpToCursor(true);
             });
           }
         });

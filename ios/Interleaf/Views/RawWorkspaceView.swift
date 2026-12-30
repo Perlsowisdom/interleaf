@@ -471,7 +471,7 @@ struct RawWorkspaceView: View {
             let initialLanding = store.resolveRawLanding(
                 scope: store.rawScope,
                 mode: store.orderMode,
-                activeUTF16Length: (activeText as NSString).length
+                activeText: activeText
             )
 
             // Syntax-Highlighted `.leaf` Editor (single-tapping [[ref]], @REF, or URLs opens them
@@ -1666,12 +1666,15 @@ struct RawWorkspaceView: View {
         let landing = store.resolveRawLanding(
             scope: store.rawScope,
             mode: mode,
-            activeUTF16Length: (text as NSString).length
+            activeText: text
         )
         switch landing {
         case .bottom(let end):
             cursorUTF16 = end
             editorBridge.requestScrollToBottom()
+        case .recent(let loc):
+            cursorUTF16 = loc
+            editorBridge.requestScrollToRecent(loc)
         case .cursor(let loc):
             cursorUTF16 = loc
             editorBridge.requestScrollToCursor(loc)
@@ -2420,6 +2423,7 @@ final class LeafEditorBridge {
     enum PendingEdgeScroll {
         case bottom
         case top
+        case recent(Int)
         case cursor(Int)
     }
 
@@ -2545,6 +2549,14 @@ final class LeafEditorBridge {
         }
     }
 
+    func requestScrollToRecent(_ utf16Offset: Int) {
+        pendingScrollRange = nil
+        pendingEdgeScroll = .recent(max(0, utf16Offset))
+        DispatchQueue.main.async { [weak self] in
+            self?.flushPendingEdgeScrollIfReady(animated: false)
+        }
+    }
+
     func flushPendingEdgeScrollIfReady(animated: Bool = false) {
         guard let edge = pendingEdgeScroll, let tv = coordinator?.textView, tv.bounds.height > 0 else {
             return
@@ -2555,12 +2567,14 @@ final class LeafEditorBridge {
             scrollToBottom(animated: animated)
         case .top:
             scrollToTop(animated: animated)
+        case .recent(let loc):
+            scrollToCursor(loc, animated: animated, viewportFraction: 0.62)
         case .cursor(let loc):
             scrollToCursor(loc, animated: animated)
         }
     }
 
-    func scrollToCursor(_ utf16Offset: Int, animated: Bool = false) {
+    func scrollToCursor(_ utf16Offset: Int, animated: Bool = false, viewportFraction: CGFloat = 0.42) {
         guard let coordinator, let tv = coordinator.textView else { return }
         let len = (tv.text as NSString).length
         let clamped = max(0, min(utf16Offset, len))
@@ -2582,7 +2596,7 @@ final class LeafEditorBridge {
                 coordinator.parent.cursorUTF16 = clamped
             }
         }
-        scrollToRange(safe, select: false, animated: animated)
+        scrollToRange(safe, select: false, animated: animated, viewportFraction: viewportFraction)
     }
 
     func scrollToBottom(animated: Bool = false) {
@@ -2650,7 +2664,12 @@ final class LeafEditorBridge {
         coordinator.stampActiveLineToday(actor: actor, date: date, in: tv)
     }
 
-    func scrollToRange(_ range: NSRange, select: Bool = false, animated: Bool = true) {
+    func scrollToRange(
+        _ range: NSRange,
+        select: Bool = false,
+        animated: Bool = true,
+        viewportFraction: CGFloat = 0.42
+    ) {
         guard let coordinator, let tv = coordinator.textView else { return }
         let len = (tv.text as NSString).length
         let clampedLoc = max(0, min(range.location, len))
@@ -2711,7 +2730,7 @@ final class LeafEditorBridge {
                 let matchMidY = rect.midY + tv.textContainerInset.top
                 let minY = -tv.adjustedContentInset.top
                 let maxY = max(minY, fullContentH + tv.adjustedContentInset.bottom - tv.bounds.height)
-                let targetY = max(minY, min(maxY, matchMidY - tv.bounds.height * 0.42))
+                let targetY = max(minY, min(maxY, matchMidY - tv.bounds.height * viewportFraction))
                 tv.setContentOffset(CGPoint(x: tv.contentOffset.x, y: targetY), animated: animated)
                 return
             }
@@ -3884,6 +3903,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         let initialLoc: Int = {
             switch initialLanding {
             case .bottom(let end): return max(0, min(end, nsLen))
+            case .recent(let loc): return max(0, min(loc, nsLen))
             case .cursor(let loc): return max(0, min(loc, nsLen))
             case .top: return 0
             }
@@ -3899,6 +3919,8 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         switch initialLanding {
         case .bottom:
             bridge?.pendingEdgeScroll = .bottom
+        case .recent(let loc):
+            bridge?.pendingEdgeScroll = .recent(max(0, min(loc, nsLen)))
         case .cursor(let loc):
             bridge?.pendingEdgeScroll = .cursor(max(0, min(loc, nsLen)))
         case .top:

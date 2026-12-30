@@ -70,12 +70,12 @@ pub use mutations::{
     apply_gui_xref_dated, apply_mutation_json, apply_mutation_json_with_corpus, apply_rule,
     apply_structured_ops, batch_apply_lines, chain_hops_to_json, chains_containing_verse,
     delete_lines, extract_scoped_script, extract_scoped_script_with_corpus, format_scoped_slice,
-    insert_into_ref_block, passage_touch_history, resolve_natural_date, sanitize_author_slug,
-    set_gui_xref_direction, slice_leaf_for_share, slice_selected_artifacts, splice_scoped_script,
-    splice_scoped_script_with_corpus, split_trailing_bracket, stage_draft,
+    insert_into_ref_block, passage_touch_history, recent_anchor, resolve_natural_date,
+    sanitize_author_slug, set_gui_xref_direction, slice_leaf_for_share, slice_selected_artifacts,
+    splice_scoped_script, splice_scoped_script_with_corpus, split_trailing_bracket, stage_draft,
     stamp_statement_line_date, touch_history_to_json, update_document_title,
-    update_human_header_actor, update_note_lines, verify_line, ChainHop,
-    LayerIndexStore, LeafSpanIndex, ScopedFormatResult, ScopedScriptSlice, SendArtifactRequest,
+    update_human_header_actor, update_note_lines, verify_line, ChainHop, LayerIndexStore,
+    LeafSpanIndex, RecentAnchor, ScopedFormatResult, ScopedScriptSlice, SendArtifactRequest,
     SendArtifactResult, ShareSliceResult, StructuredOpsResult, TouchEvent,
 };
 pub use parser::{
@@ -3295,6 +3295,168 @@ chain "Creation to New Creation" [rel parallel]
             crate::refs::scan_refs_in_text("This is 5 minutes from bar 2 and est 4", true)
                 .is_empty(),
             "ambiguous short abbreviations must not match in chapter-only mode"
+        );
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn recent_anchor_lands_just_beneath_last_valid_artifact_above_trailing_drafts() {
+        // 1. No drafts -> end of file, has_trailing_drafts = false
+        let plain = "by human:dylan\n\n@ROM.8.1\n  note \"No condemnation\" [date 2026-12-29]\n";
+        let a_plain = recent_anchor(plain);
+        assert_eq!(a_plain.utf16_offset, plain.encode_utf16().count());
+        assert!(!a_plain.has_trailing_drafts);
+
+        // 2. Single trailing standalone draft with blank line -> blank line right beneath last valid artifact
+        let one_draft = "by human:dylan\n\n@ROM.8.1\n  note \"No condemnation\" [date 2026-12-29]\n\n:::\nRough sermon notes\n:::\n";
+        let a_one = recent_anchor(one_draft);
+        assert!(a_one.has_trailing_drafts);
+        assert_eq!(a_one.line, 5);
+        assert_eq!(
+            &one_draft[..a_one.utf16_offset],
+            "by human:dylan\n\n@ROM.8.1\n  note \"No condemnation\" [date 2026-12-29]\n"
+        );
+        assert_eq!(&one_draft[a_one.utf16_offset..], "\n:::\nRough sermon notes\n:::\n");
+
+        // 3. No blank line before draft -> end of last valid artifact line (never on ::: line)
+        let tight = "by human:dylan\n\n@ROM.8.1\n  note \"Tight\"\n:::\nDraft\n:::\n";
+        let a_tight = recent_anchor(tight);
+        assert!(a_tight.has_trailing_drafts);
+        assert_eq!(a_tight.line, 4);
+        assert_eq!(&tight[..a_tight.utf16_offset], "by human:dylan\n\n@ROM.8.1\n  note \"Tight\"");
+
+        // 4. Draft in middle + valid artifact + multiple trailing drafts -> above bottommost drafts
+        let multi = "by human:dylan\n\n:::\nEarly draft\n:::\n\n@ROM.8.1\n  note: #grace\n    Line 1\n    Line 2\n\n::: #sermon\nDraft A\n:::\n\n:::\nDraft B\n:::\n";
+        let a_multi = recent_anchor(multi);
+        assert!(a_multi.has_trailing_drafts);
+        assert_eq!(a_multi.line, 11);
+        assert!(multi[..a_multi.utf16_offset].ends_with("    Line 2\n"));
+        assert!(multi[a_multi.utf16_offset..].starts_with("\n::: #sermon\n"));
+
+        // 5. Indented draft inside last @REF block -> beneath last valid statement, above indented draft
+        let indented = "by human:dylan\n\n@ROM.8.1\n  note \"Valid\"\n\n  :::\n  Indented draft\n  :::\n";
+        let a_ind = recent_anchor(indented);
+        assert!(a_ind.has_trailing_drafts);
+        assert_eq!(a_ind.line, 5);
+        assert!(indented[a_ind.utf16_offset..].starts_with("\n  :::\n"));
+
+        // 6. Draft-only @REF block at bottom -> beneath last valid artifact, above draft-only @REF
+        let draft_ref = "by human:dylan\n\n@ROM.8.1\n  mark gold\n\n@JHN.3.16\n  :::\n  Unconverted\n  :::\n";
+        let a_dref = recent_anchor(draft_ref);
+        assert!(a_dref.has_trailing_drafts);
+        assert_eq!(a_dref.line, 5);
+        assert!(draft_ref[a_dref.utf16_offset..].starts_with("\n@JHN.3.16\n"));
+
+        // 7. Unclosed trailing draft fence -> still lands above the unclosed draft
+        let unclosed = "by human:dylan\n\n@ROM.8.1\n  mark gold\n\n:::\nStill typing...";
+        let a_unclosed = recent_anchor(unclosed);
+        assert!(a_unclosed.has_trailing_drafts);
+        assert_eq!(a_unclosed.line, 5);
+
+        // 8. Header + draft only (zero valid artifacts) -> beneath header, above draft
+        let hdr_only = "title \"Study\"\nby human:dylan\n\n:::\nFirst rough draft\n:::\n";
+        let a_hdr = recent_anchor(hdr_only);
+        assert!(a_hdr.has_trailing_drafts);
+        assert_eq!(a_hdr.line, 3);
+        assert_eq!(&hdr_only[..a_hdr.utf16_offset], "title \"Study\"\nby human:dylan\n");
+
+        // 9. Scoped draft-only slice (no header) -> offset 0, line 1
+        let slice_only = "::: ROM.8\nRough thoughts\n:::\n";
+        let a_slice = recent_anchor(slice_only);
+        assert!(a_slice.has_trailing_drafts);
+        assert_eq!(a_slice.utf16_offset, 0);
+        assert_eq!(a_slice.line, 1);
+
+        // 10. Non-BMP UTF-16 characters produce exact UTF-16 offset
+        let emoji = "by human:dylan\n\n@ROM.8.1\n  note \"Grace \u{1F54A}\"\n\n:::\nDraft\n:::\n";
+        let a_emoji = recent_anchor(emoji);
+        let expected_prefix = "by human:dylan\n\n@ROM.8.1\n  note \"Grace \u{1F54A}\"\n";
+        assert_eq!(a_emoji.utf16_offset, expected_prefix.encode_utf16().count());
+        assert!(a_emoji.has_trailing_drafts);
+
+        // 11. Literal ::: inside a multi-line note body is NOT a trailing draft
+        let literal_colons = "by human:dylan\n\n@ROM.8.1\n  note:\n    Literal ::: inside note prose\n";
+        let a_lit = recent_anchor(literal_colons);
+        assert!(!a_lit.has_trailing_drafts);
+        assert_eq!(a_lit.utf16_offset, literal_colons.encode_utf16().count());
+
+        // 12. JSON dispatcher op returns matching payload
+        let json = apply_mutation_json(&format!(
+            "{{\"op\":\"recentAnchor\",\"source\":\"{}\"}}",
+            one_draft.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+        ));
+        assert!(json.contains("\"hasTrailingDrafts\":true"));
+        assert!(json.contains("\"line\":5"));
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn drafts_stay_beneath_new_artifacts_rules_chains_splices_and_ordering() {
+        let base = "by human:dylan\n\n@ROM.8.1\n  note \"Existing\" [date 2026-12-20]\n\n:::\nRough sermon thoughts\n:::\n";
+
+        // 1. Inserting a new @REF block keeps trailing standalone draft beneath
+        let with_new_ref = insert_into_ref_block(base, "JHN.3.16", "  note \"For God so loved\" [date 2026-12-29]");
+        assert!(
+            with_new_ref.find("@JHN.3.16").unwrap() < with_new_ref.find(":::").unwrap(),
+            "new @REF block must land above trailing draft:\n{with_new_ref}"
+        );
+        assert!(
+            with_new_ref.find("@ROM.8.1").unwrap() < with_new_ref.find("@JHN.3.16").unwrap(),
+            "new @REF block must land beneath prior valid artifact:\n{with_new_ref}"
+        );
+
+        // 2. Inserting into an existing @REF with an indented draft keeps indented draft beneath
+        let with_indented = "by human:dylan\n\n@ROM.8.1\n  note \"Existing\"\n\n  :::\n  Indented draft\n  :::\n";
+        let added_stmt = insert_into_ref_block(with_indented, "ROM.8.1", "  mark gold");
+        assert!(
+            added_stmt.find("mark gold").unwrap() < added_stmt.find("  :::").unwrap(),
+            "new statement inside @REF must land above indented draft:\n{added_stmt}"
+        );
+
+        // 3. Adding a new @REF when prior @REF owns an indented draft must NOT split prior @REF from its draft
+        let with_both = "by human:dylan\n\n@ROM.8.1\n  note \"Existing\"\n\n  :::\n  Owned by ROM.8.1\n  :::\n\n:::\nStandalone draft\n:::\n";
+        let added_other = insert_into_ref_block(with_both, "JHN.3.16", "  mark gold");
+        assert!(
+            added_other.find("Owned by ROM.8.1").unwrap() < added_other.find("@JHN.3.16").unwrap()
+                && added_other.find("@JHN.3.16").unwrap() < added_other.find("Standalone draft").unwrap(),
+            "new @REF must keep @ROM.8.1's indented draft intact while staying above standalone draft:\n{added_other}"
+        );
+
+        // 4. Adding a new rule and chain keeps trailing draft beneath
+        let with_rule = apply_rule(base, "Grace", "tag = #grace", "gold", "human:dylan", &[]);
+        assert!(
+            with_rule.find("rule \"Grace\"").unwrap() < with_rule.find(":::").unwrap(),
+            "new rule must land above trailing draft:\n{with_rule}"
+        );
+        let with_chain = append_ref_to_chain(base, "Redemption", "ROM.8.1", "human:dylan");
+        assert!(
+            with_chain.find("chain \"Redemption\"").unwrap() < with_chain.find(":::").unwrap(),
+            "new chain must land above trailing draft:\n{with_chain}"
+        );
+
+        // 5. Draft-only @REF block stays beneath newly inserted @REF and canonical chains/rules
+        let with_draft_ref = "by human:dylan\n\n@ROM.8.1\n  mark gold\n\n@PSA.23.1\n  :::\n  Draft-only ref\n  :::\n";
+        let inserted_above_draft_ref = insert_into_ref_block(with_draft_ref, "JHN.3.16", "  mark blue");
+        assert!(
+            inserted_above_draft_ref.find("@JHN.3.16").unwrap()
+                < inserted_above_draft_ref.find("@PSA.23.1").unwrap(),
+            "new valid @REF must land above trailing draft-only @REF:\n{inserted_above_draft_ref}"
+        );
+
+        let with_rule_and_draft_ref =
+            "by human:dylan\n\n@ROM.8.1\n  mark gold\n\nrule \"Grace\"\n  where tag = #grace\n  mark gold\n\n@PSA.23.1\n  :::\n  Draft-only ref\n  :::\n\n:::\nStandalone\n:::\n";
+        let ordered_canon = order_document(with_rule_and_draft_ref, OrderMode::Canonical);
+        assert!(
+            ordered_canon.find("rule \"Grace\"").unwrap() < ordered_canon.find("@PSA.23.1").unwrap()
+                && ordered_canon.find("@PSA.23.1").unwrap() < ordered_canon.find("Standalone").unwrap(),
+            "draft-only @REF and standalone drafts must stay beneath rules in Canonical order:\n{ordered_canon}"
+        );
+
+        // 6. Scoped splice for a brand-new chapter lands above trailing draft-only @REF
+        let spliced = splice_scoped_script(with_draft_ref, "chapter", "JHN.3", "@JHN.3.16\n  mark blue");
+        assert!(
+            spliced.find("@JHN.3.16").unwrap() < spliced.find("@PSA.23.1").unwrap(),
+            "scoped splice must land above trailing draft-only @REF:\n{spliced}"
         );
     }
 }
