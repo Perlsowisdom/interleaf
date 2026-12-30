@@ -73,7 +73,7 @@ Connect any MCP client with zero account or API key to test all 6 read-only tool
 }
 ```
 
-## Interop Recipe (HelloAO / YouVersion Text + Interleaf QL + `.leaf`)
+## Interop Recipe (HelloAO / `route.bible` + Interleaf QL + `.leaf`)
 
 Keep any Bible text provider and attach Interleaf's interlinear, 54-pack commentary QL, and portable `.leaf` notes using matching USFM coordinates (`ROM.8.28`):
 
@@ -84,6 +84,9 @@ const [text, interlinear, study] = await Promise.all([
   fetch("https://interleaf.bible/v1/library/query?q=" + encodeURIComponent('notes where ref in ROM.8.28 group by by')).then((r) => r.json()),
 ]);
 ```
+
+- **Universal Bible-app passage links:** Pair citations with [`https://route.bible/<ref>`](https://route.bible) (e.g. `https://route.bible/rom.8.28` or multi-passage `https://route.bible/rom.3.25;heb.9.5`) so readers can open passages in their preferred translation or app.
+- **Portable personal notes & highlights:** Persist user highlights, margin notes, cross-references, and reading logs in plain-text `.leaf` (stamping AI entries with `by ai:<model>`, validated via `leaf_validate`) — editable in [Interleaf Reader](/), Obsidian, or Git, or synced live over [`/v1/leaf`](/docs/automate/live-sync) and `https://account.route.bible/mcp`.
 
 ## Browser CORS & Response Envelopes
 
