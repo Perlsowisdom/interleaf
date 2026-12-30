@@ -134,10 +134,16 @@ export function formatActorDisplay(raw: string | null | undefined): { label: str
     return { label: s, kind: "ai" };
   }
   if (s.startsWith("source:")) {
-    const clean = s
-      .slice(7)
-      .replace(/[-_]+/g, " ")
-      .replace(/\b\w/g, (c) => c.toUpperCase());
+    const id = s.slice(7).toLowerCase();
+    if (id === "unfoldingword-tn") return { label: "unfoldingWord TN", kind: "source" };
+    if (id === "tsk") return { label: "Treasury of Scripture Knowledge", kind: "source" };
+    if (id === "bsb") return { label: "BSB", kind: "source" };
+    const minor = new Set(["of", "the", "and", "in", "on", "for", "to"]);
+    const clean = id
+      .split(/[-_]+/)
+      .filter(Boolean)
+      .map((w, idx) => (idx > 0 && minor.has(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
+      .join(" ");
     return { label: clean, kind: "source" };
   }
   return { label: s, kind: "source" };

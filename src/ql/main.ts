@@ -9,6 +9,7 @@
  */
 
 import "./ql.css";
+import { splitNoteEmphasis } from "../core/highlight";
 import { callWasm, initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
 import {
   buildCopySnippet,
@@ -572,6 +573,19 @@ function updateTelemetry(res: Response): void {
   telemetryEl.textContent = parts.join(" · ");
 }
 
+function formatInlineMarkdown(raw: string): string {
+  return splitNoteEmphasis(raw)
+    .map((seg) => {
+      if (seg.kind === "marker") return "";
+      const esc = escapeHtml(seg.text);
+      if (seg.kind === "bold") return `<strong>${esc}</strong>`;
+      if (seg.kind === "italic") return `<em>${esc}</em>`;
+      if (seg.kind === "bold-italic") return `<strong><em>${esc}</em></strong>`;
+      return esc;
+    })
+    .join("");
+}
+
 function renderStudyPanel(): void {
   if (!lastData) return;
   if (lastStatus >= 400 || lastData.ok === false) {
@@ -654,7 +668,7 @@ function renderStudyPanel(): void {
           item.kind === "chain" && item.title
             ? `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(item.title)}</div>`
             : "";
-        bodyHtml = `${titleLine}<div class="ql-item-body${isLong ? " is-clamped" : ""}" data-body-idx="${idx}">${escapeHtml(text)}</div>${
+        bodyHtml = `${titleLine}<div class="ql-item-body${isLong ? " is-clamped" : ""}" data-body-idx="${idx}">${formatInlineMarkdown(text)}</div>${
           isLong ? `<button type="button" class="ql-expand-btn" data-expand-idx="${idx}">Expand</button>` : ""
         }`;
       }
@@ -944,14 +958,20 @@ shareBtn.addEventListener("click", () => {
   void copyText(window.location.href, shareBtn);
 });
 
+function applyThemeClass(useInk: boolean): void {
+  document.documentElement.classList.toggle("ql-theme-ink", useInk);
+  document.documentElement.classList.toggle("ql-theme-paper", !useInk);
+  document.body.classList.toggle("ql-theme-ink", useInk);
+  document.body.classList.toggle("ql-theme-paper", !useInk);
+}
+
 themeBtn.addEventListener("click", () => {
   const currentlyInk =
     document.body.classList.contains("ql-theme-ink") ||
     (!document.body.classList.contains("ql-theme-paper") &&
       window.matchMedia?.("(prefers-color-scheme: dark)").matches);
   const nextInk = !currentlyInk;
-  document.body.classList.toggle("ql-theme-ink", nextInk);
-  document.body.classList.toggle("ql-theme-paper", !nextInk);
+  applyThemeClass(nextInk);
   try {
     localStorage.setItem("interleaf_ql_theme", nextInk ? "ink" : "paper");
   } catch {
@@ -1074,8 +1094,7 @@ function boot(): void {
       const savedTheme = localStorage.getItem("interleaf_ql_theme");
       const preferInk = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
       const useInk = savedTheme === "ink" || (!savedTheme && preferInk);
-      document.body.classList.toggle("ql-theme-ink", useInk);
-      document.body.classList.toggle("ql-theme-paper", !useInk);
+      applyThemeClass(useInk);
     } catch {
       // ignore
     }

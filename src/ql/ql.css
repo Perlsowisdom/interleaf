@@ -25,6 +25,14 @@
 }
 
 @font-face {
+  font-family: "Literata";
+  src: url("/fonts/Literata-Italic.woff2") format("woff2");
+  font-weight: 300 700;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
   font-family: "Helix Mono";
   src: url("/fonts/HelixMono-Regular.woff2") format("woff2");
   font-weight: 400;
@@ -91,10 +99,12 @@
   --font-mono: "Helix Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+html.ql-theme-paper,
 body.ql-theme-paper {
   color-scheme: light;
 }
 
+html.ql-theme-ink,
 body.ql-theme-ink {
   color-scheme: dark;
   --ql-bg: #1b1a18;
@@ -116,6 +126,7 @@ body.ql-theme-ink {
 }
 
 @media (prefers-color-scheme: dark) {
+  html:not(.ql-theme-paper),
   body:not(.ql-theme-paper) {
     color-scheme: dark;
     --ql-bg: #1b1a18;
@@ -147,6 +158,8 @@ html,
 body {
   margin: 0;
   padding: 0;
+  max-width: 100%;
+  overflow-x: clip;
   background: var(--ql-bg);
   color: var(--ql-ink);
   font-family: var(--font-ui);
@@ -168,6 +181,8 @@ body {
 
 .ql-shell {
   min-height: 100dvh;
+  max-width: 100%;
+  overflow-x: clip;
   display: flex;
   flex-direction: column;
 }
@@ -177,17 +192,19 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   padding: 10px 24px;
   border-bottom: 1px solid var(--ql-rule);
   background: var(--ql-bg);
+  min-width: 0;
 }
 
 .ql-topbar-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .ql-brand {
@@ -224,6 +241,7 @@ body {
   display: flex;
   align-items: center;
   gap: 14px;
+  flex-shrink: 0;
 }
 
 .ql-topnav a {
@@ -633,7 +651,9 @@ body.ql-theme-ink .ql-composer {
   font-variant-numeric: tabular-nums;
   color: var(--ql-ink-soft);
   padding: 8px 0;
-  white-space: nowrap;
+  line-height: 1.45;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Main stage */
@@ -843,6 +863,15 @@ body.ql-theme-ink .ql-composer {
   color: var(--ql-ink);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.ql-item-body strong {
+  font-weight: 600;
+  color: var(--ql-ink);
+}
+
+.ql-item-body em {
+  font-style: italic;
 }
 
 .ql-item-body.is-clamped {
@@ -1153,27 +1182,77 @@ body.ql-theme-ink .ql-composer {
     padding-right: 14px;
   }
 
+  .ql-slash,
+  .ql-page-title {
+    display: none;
+  }
+
+  .ql-topnav {
+    gap: 10px;
+  }
+
   .ql-topnav a:nth-child(3),
   .ql-topnav a:nth-child(4) {
     display: none;
   }
 
+  .ql-input {
+    min-height: 44px;
+    font-size: 14px;
+  }
+
   .ql-input-controls {
     width: 100%;
     flex-wrap: wrap;
+    gap: 8px;
   }
 
-  .ql-sub-input {
-    flex: 1 1 120px;
+  .ql-sub-input,
+  .ql-sub-select {
+    flex: 1 1 160px;
+    min-height: 44px;
+    height: 44px;
+  }
+
+  .ql-limit-input {
+    flex: 0 0 76px;
+    width: 76px;
+    min-height: 44px;
+    height: 44px;
   }
 
   .ql-btn-solid,
-  .ql-btn-outline,
-  .ql-icon-btn {
+  .ql-btn-outline {
+    flex: 1 1 130px;
     min-height: 44px;
+    height: 44px;
   }
 
   .ql-icon-btn {
-    min-width: 44px;
+    min-height: 40px;
+    min-width: 40px;
+    width: 40px;
+    height: 40px;
+  }
+
+  .ql-output-bar {
+    gap: 0;
+  }
+
+  .ql-view-tabs {
+    width: 100%;
+  }
+
+  .ql-telemetry {
+    width: 100%;
+    padding: 6px 0 9px;
+    border-top: 1px solid var(--ql-rule);
+    font-size: 11.5px;
+  }
+}
+
+@media (max-width: 420px) {
+  .ql-topnav a:nth-child(1) {
+    display: none;
   }
 }

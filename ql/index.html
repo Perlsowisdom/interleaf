@@ -48,7 +48,9 @@
         try {
           var saved = localStorage.getItem("interleaf_ql_theme");
           var preferInk = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-          document.body.classList.add(saved === "ink" || (!saved && preferInk) ? "ql-theme-ink" : "ql-theme-paper");
+          var cls = saved === "ink" || (!saved && preferInk) ? "ql-theme-ink" : "ql-theme-paper";
+          document.documentElement.classList.add(cls);
+          document.body.classList.add(cls);
         } catch (_) {}
       })();
     </script>
