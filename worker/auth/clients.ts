@@ -848,3 +848,44 @@ export function sessionCookieHeaders(
 export function clearSessionCookieHeaders(requestUrl: string): string[] {
   return sessionCookieHeaders("", requestUrl, 0);
 }
+
+export function sanitizeDeviceLabel(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const clean = raw.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 48);
+  return clean.length > 0 ? clean : null;
+}
+
+/**
+ * Derive a compact, privacy-safe client/device label (e.g. `Safari · macOS`, `iPhone`, `CLI`)
+ * from an HTTP `User-Agent` header so Connected Apps can tell sessions apart without storing raw UAs.
+ */
+export function parseDeviceLabel(userAgent: string | null | undefined): string | null {
+  if (!userAgent) return null;
+  const ua = userAgent.trim();
+  if (!ua) return null;
+
+  let client = "";
+  if (/interleaf-cli/i.test(ua) || /^Go-http-client\//i.test(ua)) client = "CLI";
+  else if (/^curl\//i.test(ua)) client = "curl";
+  else if (/\bBun\//i.test(ua)) client = "Bun";
+  else if (/\bNode\.?js\b|\bundici\b/i.test(ua)) client = "Node";
+  else if (/\bEdg(?:A|iOS)?\//i.test(ua)) client = "Edge";
+  else if (/\bFirefox\/|\bFxiOS\//i.test(ua)) client = "Firefox";
+  else if (/\bCriOS\/|\bChrome\//i.test(ua)) client = "Chrome";
+  else if (/\bSafari\//i.test(ua)) client = "Safari";
+
+  let os = "";
+  if (/\biPhone\b/i.test(ua)) os = "iPhone";
+  else if (/\biPad\b/i.test(ua)) os = "iPad";
+  else if (/\bInterleaf(?:-iOS)?\b|\bCFNetwork\/|\bDarwin\//i.test(ua)) os = "iOS";
+  else if (/\bMacintosh\b|\bMac OS X\b/i.test(ua)) os = "macOS";
+  else if (/\bAndroid\b/i.test(ua)) os = "Android";
+  else if (/\bWindows\b/i.test(ua)) os = "Windows";
+  else if (/\bLinux\b/i.test(ua)) os = "Linux";
+
+  if (client && os) return `${client} · ${os}`;
+  if (client) return client;
+  if (os) return os;
+  const firstToken = ua.split(/[\s/]+/)[0]?.replace(/[^A-Za-z0-9._-]/g, "") ?? "";
+  return sanitizeDeviceLabel(firstToken.slice(0, 24));
+}

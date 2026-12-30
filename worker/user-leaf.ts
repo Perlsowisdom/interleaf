@@ -24,9 +24,11 @@ import {
   makeEmailIngestToken,
   makeLiveShareToken,
   makeToken,
+  parseDeviceLabel,
   parseEmailIngestToken,
   parseLiveShareToken,
   parseScopes,
+  sanitizeDeviceLabel,
   scopeAllowsKind,
   sha256Hex,
   timingSafeEqualStr,
@@ -97,6 +99,7 @@ const EMAIL_INGEST_TOKEN_KEY = "email_ingest_token_raw";
 const EMAIL_INGEST_CREATED_KEY = "email_ingest_created_at";
 const EMAIL_INGEST_RECENT_KEY = "email_ingest_recent";
 const MAX_EMAIL_INGEST_RECENT = 5;
+const TOKEN_TOUCH_THROTTLE_SEC = 15 * 60;
 
 export type EmailIngestEventStatus =
   | "ingested"
@@ -350,9 +353,23 @@ export class UserLeafEngine {
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL,
         refresh_hash TEXT UNIQUE,
-        refresh_expires_at INTEGER
+        refresh_expires_at INTEGER,
+        last_used_at INTEGER,
+        device_label TEXT
       );
     `);
+    const tokenCols = new Set(
+      this.sql
+        .exec("SELECT name FROM pragma_table_info('tokens')")
+        .toArray()
+        .map((r) => String(r.name ?? "")),
+    );
+    if (!tokenCols.has("last_used_at")) {
+      this.sql.exec("ALTER TABLE tokens ADD COLUMN last_used_at INTEGER");
+    }
+    if (!tokenCols.has("device_label")) {
+      this.sql.exec("ALTER TABLE tokens ADD COLUMN device_label TEXT");
+    }
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS leaf_revs (
         rev INTEGER PRIMARY KEY,
@@ -1738,6 +1755,28 @@ export class UserLeafEngine {
     };
   }
 
+  private touchTokenUsage(
+    tokenId: string,
+    existingLastUsedAt: number | null,
+    existingDeviceLabel: string | null,
+    userAgent: string | null,
+    nowSec: number,
+  ): void {
+    const needsTime = existingLastUsedAt === null || nowSec - existingLastUsedAt >= TOKEN_TOUCH_THROTTLE_SEC;
+    const derivedLabel = !existingDeviceLabel ? parseDeviceLabel(userAgent) : null;
+    if (!needsTime && !derivedLabel) return;
+    if (derivedLabel) {
+      this.sql.exec(
+        "UPDATE tokens SET last_used_at = ?1, device_label = COALESCE(device_label, ?2) WHERE id = ?3",
+        needsTime ? nowSec : (existingLastUsedAt ?? nowSec),
+        derivedLabel,
+        tokenId,
+      );
+    } else {
+      this.sql.exec("UPDATE tokens SET last_used_at = ?1 WHERE id = ?2", nowSec, tokenId);
+    }
+  }
+
   private async authenticate(
     request: Request,
     allowWsSubprotocol = false,
@@ -1748,11 +1787,24 @@ export class UserLeafEngine {
     const hash = await sha256Hex(parsed.secret);
     const nowSec = Math.floor(this.now() / 1000);
     const row = this.sql
-      .exec("SELECT id, scopes, client_id FROM tokens WHERE secret_hash = ?1 AND expires_at > ?2", hash, nowSec)
-      .toArray()[0] as { id: string; scopes: string; client_id: string | null } | undefined;
+      .exec(
+        "SELECT id, scopes, client_id, last_used_at, device_label FROM tokens WHERE secret_hash = ?1 AND expires_at > ?2",
+        hash,
+        nowSec,
+      )
+      .toArray()[0] as
+      | { id: string; scopes: string; client_id: string | null; last_used_at: number | null; device_label: string | null }
+      | undefined;
     if (!row) return null;
     const storedUser = this.getMeta("user_id");
     if (storedUser && storedUser !== parsed.userId) return null;
+    this.touchTokenUsage(
+      row.id,
+      row.last_used_at == null ? null : Number(row.last_used_at),
+      typeof row.device_label === "string" && row.device_label ? row.device_label : null,
+      request.headers.get("user-agent"),
+      nowSec,
+    );
     return {
       userId: parsed.userId,
       token: {
@@ -1776,6 +1828,7 @@ export class UserLeafEngine {
       const clientId = typeof body.clientId === "string" ? body.clientId : null;
       const ttlSec = Number(body.ttlSec ?? 86_400);
       const refreshTtlSec = refreshHash ? Number(body.refreshTtlSec ?? 365 * 86_400) : null;
+      const deviceLabel = sanitizeDeviceLabel(body.deviceLabel);
       const nowSec = Math.floor(this.now() / 1000);
       const id = `gr_${b64uEncode(crypto.getRandomValues(new Uint8Array(12)))}`;
 
@@ -1786,8 +1839,8 @@ export class UserLeafEngine {
         nowSec,
       );
       this.sql.exec(
-        `INSERT INTO tokens (id, secret_hash, scopes, client_id, created_at, expires_at, refresh_hash, refresh_expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+        `INSERT INTO tokens (id, secret_hash, scopes, client_id, created_at, expires_at, refresh_hash, refresh_expires_at, last_used_at, device_label)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
         id,
         secretHash,
         scopes,
@@ -1796,6 +1849,8 @@ export class UserLeafEngine {
         nowSec + ttlSec,
         refreshHash,
         refreshTtlSec ? nowSec + refreshTtlSec : null,
+        nowSec,
+        deviceLabel,
       );
       return jsonResp({ id, library: this.libraryMeta(userId) });
     }
@@ -1808,6 +1863,7 @@ export class UserLeafEngine {
       const nextRefreshHash = String(body.nextRefreshHash ?? "");
       const ttlSec = Number(body.ttlSec ?? 86_400);
       const refreshTtlSec = Number(body.refreshTtlSec ?? 365 * 86_400);
+      const deviceLabel = sanitizeDeviceLabel(body.deviceLabel);
       const nowSec = Math.floor(this.now() / 1000);
       if (!clientId || !refreshHash || !nextSecretHash || !nextRefreshHash) {
         return jsonResp({ error: "invalid_grant" }, 400);
@@ -1821,11 +1877,13 @@ export class UserLeafEngine {
         return jsonResp({ error: "invalid_grant" }, 401);
       }
       this.sql.exec(
-        "UPDATE tokens SET secret_hash = ?1, expires_at = ?2, refresh_hash = ?3, refresh_expires_at = ?4 WHERE id = ?5",
+        "UPDATE tokens SET secret_hash = ?1, expires_at = ?2, refresh_hash = ?3, refresh_expires_at = ?4, last_used_at = ?5, device_label = COALESCE(?6, device_label) WHERE id = ?7",
         nextSecretHash,
         nowSec + ttlSec,
         nextRefreshHash,
         nowSec + refreshTtlSec,
+        nowSec,
+        deviceLabel,
         row.id,
       );
       return jsonResp({ id: row.id, scopes: row.scopes, library: this.libraryMeta(userId) });
@@ -1835,9 +1893,16 @@ export class UserLeafEngine {
       const secretHash = String(body.secretHash ?? "");
       const nowSec = Math.floor(this.now() / 1000);
       const row = this.sql
-        .exec("SELECT id, scopes, client_id FROM tokens WHERE secret_hash = ?1 AND expires_at > ?2", secretHash, nowSec)
-        .toArray()[0] as { id: string; scopes: string; client_id: string | null } | undefined;
+        .exec("SELECT id, scopes, client_id, last_used_at FROM tokens WHERE secret_hash = ?1 AND expires_at > ?2", secretHash, nowSec)
+        .toArray()[0] as { id: string; scopes: string; client_id: string | null; last_used_at: number | null } | undefined;
       if (!row) return jsonResp({ error: "unauthorized" }, 401);
+      this.touchTokenUsage(
+        row.id,
+        row.last_used_at == null ? null : Number(row.last_used_at),
+        "present",
+        null,
+        nowSec,
+      );
       return jsonResp({
         tokenId: row.id,
         scopes: row.scopes.split(" ").filter(Boolean),
@@ -3085,8 +3150,8 @@ export class UserLeafEngine {
         nowSec,
       );
       this.sql.exec(
-        `INSERT INTO tokens (id, secret_hash, scopes, client_id, created_at, expires_at, refresh_hash, refresh_expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL)`,
+        `INSERT INTO tokens (id, secret_hash, scopes, client_id, created_at, expires_at, refresh_hash, refresh_expires_at, last_used_at, device_label)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, NULL, NULL)`,
         id,
         secretHash,
         scopes.join(" "),
@@ -3103,6 +3168,8 @@ export class UserLeafEngine {
           scopes,
           createdAt: nowSec,
           expiresAt: nowSec + ttlSec,
+          lastUsedAt: null,
+          deviceLabel: null,
         },
         201,
       );
@@ -3113,7 +3180,7 @@ export class UserLeafEngine {
       const nowSec = Math.floor(this.now() / 1000);
       const rows = this.sql
         .exec(
-          "SELECT id, scopes, client_id, created_at, expires_at FROM tokens WHERE client_id IS NOT NULL AND expires_at > ?1 ORDER BY created_at DESC",
+          "SELECT id, scopes, client_id, created_at, expires_at, last_used_at, device_label FROM tokens WHERE client_id IS NOT NULL AND expires_at > ?1 ORDER BY COALESCE(last_used_at, created_at) DESC, created_at DESC",
           nowSec,
         )
         .toArray();
@@ -3128,6 +3195,8 @@ export class UserLeafEngine {
             scopes: String(r.scopes).split(" ").filter(Boolean),
             createdAt: Number(r.created_at),
             expiresAt: Number(r.expires_at),
+            lastUsedAt: r.last_used_at == null ? null : Number(r.last_used_at),
+            deviceLabel: typeof r.device_label === "string" && r.device_label ? r.device_label : null,
           };
         }),
       });
@@ -3142,7 +3211,7 @@ export class UserLeafEngine {
       }
       const existing = this.sql
         .exec(
-          "SELECT id, scopes, client_id, created_at, expires_at FROM tokens WHERE id = ?1 AND client_id IS NOT NULL",
+          "SELECT id, scopes, client_id, created_at, expires_at, last_used_at, device_label FROM tokens WHERE id = ?1 AND client_id IS NOT NULL",
           id,
         )
         .toArray()[0];
@@ -3206,6 +3275,8 @@ export class UserLeafEngine {
         scopes: nextScopes,
         createdAt: Number(existing.created_at),
         expiresAt: Number(existing.expires_at),
+        lastUsedAt: existing.last_used_at == null ? null : Number(existing.last_used_at),
+        deviceLabel: typeof existing.device_label === "string" && existing.device_label ? existing.device_label : null,
         ...(rotatedToken ? { token: rotatedToken } : {}),
       });
     }

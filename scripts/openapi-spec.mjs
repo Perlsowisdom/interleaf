@@ -399,7 +399,10 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           summary: "List active OAuth integrations and User API Keys (account.route.bible or first-party Interleaf session)",
           security: [{ bearerAuth: [] }],
           responses: {
-            "200": { description: "Active integrations list (`kind: \"api_key\" | \"oauth\"`).", content: { "application/json": { schema: { type: "object" } } } },
+            "200": {
+              description: "Active integrations list (`kind: \"api_key\" | \"oauth\"`, `current`, `scopes`, `createdAt`, `expiresAt`, `lastUsedAt`, `deviceLabel`).",
+              content: { "application/json": { schema: { type: "object" } } },
+            },
             "401": { description: "Unauthorized." },
             "403": { description: "Requires owner (`*`) or first-party Interleaf / route.bible session." },
           },

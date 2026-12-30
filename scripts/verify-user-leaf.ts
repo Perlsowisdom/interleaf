@@ -94,7 +94,7 @@ function createBunSqlAdapter(): SqlStorageLike {
     exec(query: string, ...bindings: unknown[]) {
       const stmt = db.query(query);
       const trimmed = query.trim().toUpperCase();
-      if (trimmed.startsWith("SELECT") || trimmed.includes("RETURNING")) {
+      if (trimmed.startsWith("SELECT") || trimmed.startsWith("PRAGMA") || trimmed.includes("RETURNING")) {
         const rows = stmt.all(...(bindings as never[])) as Record<string, unknown>[];
         return { toArray: () => rows };
       }
@@ -1499,14 +1499,52 @@ async function run() {
   );
   assert(fpEscalateRes.status === 403, "first-party grant must not mint scopes outside its own grant");
 
-  // Minted key works on /v1/leaf and stops working immediately after first-party revoke
+  // Newly minted PAT reports lastUsedAt: null and deviceLabel: null until its first authenticated call
+  const preUseGrantsRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants", {
+      headers: { authorization: `Bearer ${fpToken}` },
+    }),
+    workerEnv,
+  );
+  const preUseGrants = (await preUseGrantsRes.json()) as {
+    grants: Array<{ id: string; lastUsedAt: number | null; deviceLabel: string | null }>;
+  };
+  const preUsePat = preUseGrants.grants.find((g) => g.id === fpMint.id);
+  assert(
+    preUsePat !== undefined && preUsePat.lastUsedAt === null && preUsePat.deviceLabel === null,
+    "unused PAT must report lastUsedAt: null and deviceLabel: null",
+  );
+
+  // Minted key works on /v1/leaf and auto-stamps lastUsedAt + privacy-safe deviceLabel on first use
   const fpKeyCheck1 = await workerDefault.fetch(
     new Request("https://account.route.bible/v1/leaf", {
-      headers: { authorization: `Bearer ${fpMint.token}`, accept: "application/json" },
+      headers: {
+        authorization: `Bearer ${fpMint.token}`,
+        accept: "application/json",
+        "user-agent":
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+      },
     }),
     workerEnv,
   );
   assert(fpKeyCheck1.status === 200, "PAT minted by first-party Interleaf grant must read /v1/leaf JSON");
+  const postUseGrantsRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants", {
+      headers: { authorization: `Bearer ${fpToken}` },
+    }),
+    workerEnv,
+  );
+  const postUseGrants = (await postUseGrantsRes.json()) as {
+    grants: Array<{ id: string; lastUsedAt: number | null; deviceLabel: string | null }>;
+  };
+  const postUsePat = postUseGrants.grants.find((g) => g.id === fpMint.id);
+  assert(
+    postUsePat !== undefined &&
+      typeof postUsePat.lastUsedAt === "number" &&
+      postUsePat.lastUsedAt > 0 &&
+      postUsePat.deviceLabel === "Safari · macOS",
+    `used PAT must auto-stamp lastUsedAt and deviceLabel ("Safari · macOS"), got ${JSON.stringify(postUsePat)}`,
+  );
 
   // Optional If-Match on JSON PATCH /v1/leaf prevents stale UI overwrites with 412 STALE_ETAG
   const fpWriteMintRes = await workerDefault.fetch(
@@ -4312,7 +4350,7 @@ async function run() {
       exec(query: string, ...bindings: unknown[]) {
         const stmt = legacyRawDb.query(query);
         const trimmed = query.trim().toUpperCase();
-        if (trimmed.startsWith("SELECT") || trimmed.includes("RETURNING")) {
+        if (trimmed.startsWith("SELECT") || trimmed.startsWith("PRAGMA") || trimmed.includes("RETURNING")) {
           return { toArray: () => stmt.all(...(bindings as never[])) as Record<string, unknown>[] };
         }
         stmt.run(...(bindings as never[]));

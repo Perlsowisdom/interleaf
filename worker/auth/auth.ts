@@ -28,6 +28,7 @@ import {
   makeToken,
   newSecret,
   newUserId,
+  parseDeviceLabel,
   parseRefreshToken,
   parseScopes,
   parseToken,
@@ -300,6 +301,7 @@ async function issueSession(
     scopes: ["*"],
     clientId: null,
     ttlSec: SESSION_TTL_SEC,
+    deviceLabel: parseDeviceLabel(request.headers.get("user-agent")),
   });
   const reg = (await regRes.json()) as { library?: { id: string; name: string } };
   const accountName = user.name?.trim() || reg.library?.name?.trim() || "Personal";
@@ -1616,6 +1618,7 @@ async function handleOAuthToken(
         nextRefreshHash,
         ttlSec: OAUTH_GRANT_TTL_SEC,
         refreshTtlSec: OAUTH_REFRESH_TTL_SEC,
+        deviceLabel: parseDeviceLabel(request.headers.get("user-agent")),
       }),
       env.DB.prepare("SELECT name FROM users WHERE id = ?")
         .bind(parsedRefresh.userId)
@@ -1699,6 +1702,7 @@ async function handleOAuthToken(
     clientId: row.client_id,
     ttlSec: OAUTH_GRANT_TTL_SEC,
     refreshTtlSec: OAUTH_REFRESH_TTL_SEC,
+    deviceLabel: parseDeviceLabel(request.headers.get("user-agent")),
   });
   const reg = (await regRes.json()) as { library?: { id: string; name: string } };
   const accountName = userRow?.name?.trim() || reg.library?.name?.trim() || "Personal";
@@ -1890,6 +1894,7 @@ async function handleHandoffRedeemBrowser(
     clientId: "interleaf",
     ttlSec: OAUTH_GRANT_TTL_SEC,
     refreshTtlSec: OAUTH_REFRESH_TTL_SEC,
+    deviceLabel: parseDeviceLabel(request.headers.get("user-agent")),
   });
   const reg = (await regRes.json()) as { library?: { id: string; name: string } };
   const accountName = user.name?.trim() || reg.library?.name?.trim() || "Personal";
@@ -1931,6 +1936,7 @@ async function mintSshSessionToken(
     scopes: ["leaf:read", "leaf:write"],
     clientId,
     ttlSec: SSH_SESSION_TTL_SEC,
+    deviceLabel: "SSH",
   });
   const reg = (await regRes.json()) as { library?: { id: string; name: string } };
   return {
