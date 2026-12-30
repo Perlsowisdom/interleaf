@@ -1,6 +1,6 @@
 import { formatActorDisplay } from "../core/actor-display";
 import { humanRefLabel, parseRef } from "../core/bible";
-import { tokenizeScriptLine, type HighlightToken } from "../core/highlight";
+import { tokenizeQueryInput, tokenizeScript, tokenizeScriptLine, type HighlightToken } from "../core/highlight";
 import type { Artifact, ChainDef } from "../core/parser";
 import type { QueryResultItem } from "../core/query";
 import {
@@ -259,6 +259,59 @@ export function renderHighlightedLine(line: string): string {
   return renderHighlightedTokens(tokenizeScriptLine(line));
 }
 
+export function renderHighlightedQueryHtml(query: string): string {
+  if (!query) return " ";
+  return renderHighlightedTokens(tokenizeQueryInput(query));
+}
+
+export function renderHighlightedProvenanceLine(line: string): string {
+  return line
+    .split(/(by ai:[a-z0-9._-]+|verified human:[a-z0-9._-]+\s+\d{4}-\d{2}-\d{2})/i)
+    .map((part) => {
+      if (/^by ai:/i.test(part)) {
+        return `<mark class="il-prov-chip il-prov-chip--ai">${escapeHtml(part)}</mark>`;
+      }
+      if (/^verified human:/i.test(part)) {
+        return `<mark class="il-prov-chip il-prov-chip--ok">${escapeHtml(part)}</mark>`;
+      }
+      return renderHighlightedLine(part);
+    })
+    .join("");
+}
+
+export function renderHighlightedScriptHtml(source: string): string {
+  const lines = tokenizeScript(source);
+  const html = lines
+    .map((tokens) =>
+      tokens
+        .map((tok) => {
+          const safe = escapeHtml(tok.text);
+          if (tok.kind === "plain") return safe;
+          return `<span class="il-tok-${tok.kind}">${safe}</span>`;
+        })
+        .join(""),
+    )
+    .join("\n");
+  return source.endsWith("\n") ? `${html}\n ` : html || " ";
+}
+
+export function buildAnatomyEditorHtml(source: string): string {
+  return `
+    <div class="il-anatomy-editor">
+      <pre class="il-anatomy-highlight" aria-hidden="true" data-anatomy-highlight>${renderHighlightedScriptHtml(source)}</pre>
+      <textarea
+        class="il-anatomy-input"
+        aria-label="Editable .leaf syntax example"
+        spellcheck="false"
+        autocomplete="off"
+        autocapitalize="off"
+        rows="3"
+        data-anatomy-input
+      >${escapeHtml(source)}</textarea>
+    </div>
+  `;
+}
+
 const SDK_KEYWORDS = new Set([
   "import", "from", "as", "use", "let", "val", "var", "const", "await", "async",
   "for", "in", "if", "else", "guard", "return", "match", "assert", "range", "len",
@@ -300,7 +353,7 @@ export function renderHighlightedSdkCode(code: string, lang: SdkId): string {
         }
         i++;
       }
-      out += `<span class="il-tok-blame-ai">${escapeHtml(code.slice(start, i))}</span>`;
+      out += `<span class="il-tok-string">${escapeHtml(code.slice(start, i))}</span>`;
       prevSig = "str";
       continue;
     }
@@ -309,7 +362,7 @@ export function renderHighlightedSdkCode(code: string, lang: SdkId): string {
       while (i < n && /[A-Za-z0-9_]/.test(code[i])) i++;
       const word = code.slice(start, i);
       if (SDK_KEYWORDS.has(word) && prevSig !== ".") {
-        out += `<span class="il-tok-anchor">${escapeHtml(word)}</span>`;
+        out += `<span class="il-tok-kw">${escapeHtml(word)}</span>`;
       } else if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) {
         out += `<span class="il-tok-ref">${escapeHtml(word)}</span>`;
       } else {
@@ -406,7 +459,7 @@ export function buildAnatomyListHtml(activeId: string): string {
             data-anatomy-id="${item.id}"
             aria-pressed="${item.id === activeId ? "true" : "false"}"
           >
-            <span class="il-anatomy-token">${escapeHtml(item.token)}</span>
+            <span class="il-anatomy-token">${renderHighlightedLine(item.token)}</span>
             <span class="il-anatomy-desc">${escapeHtml(item.plainEnglish)}</span>
           </button>
         `,
@@ -442,6 +495,7 @@ export interface LandingSsrSlots {
   readonly qbAuthorActive?: string;
   readonly qbTagActive?: string;
   readonly qlInputValue?: string;
+  readonly qlHighlightHtml?: string;
   readonly queryCountText?: string;
   readonly verseStageHtml?: string;
   readonly resultsListHtml?: string;
@@ -542,15 +596,18 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
                   </div>
                 </div>
                 <div class="il-ql-editor" data-ql-editor hidden>
-                  <input
-                    type="text"
-                    class="il-ql-input"
-                    aria-label="Edit raw Interleaf query language expression"
-                    spellcheck="false"
-                    autocomplete="off"
-                    value="${escapeHtml(slots.qlInputValue ?? "")}"
-                    data-ql-input
-                  />
+                  <div class="il-ql-field">
+                    <div class="il-ql-highlight" aria-hidden="true" data-ql-highlight>${slots.qlHighlightHtml ?? ""}</div>
+                    <input
+                      type="text"
+                      class="il-ql-input"
+                      aria-label="Edit raw Interleaf query language expression"
+                      spellcheck="false"
+                      autocomplete="off"
+                      value="${escapeHtml(slots.qlInputValue ?? "")}"
+                      data-ql-input
+                    />
+                  </div>
                   <button type="button" class="il-ql-toggle il-ico-btn" data-action="reset-ql-editor" aria-label="Reset query" title="Reset query">${renderResetIconSvg()}</button>
                 </div>
               </div>
@@ -680,12 +737,15 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
                   <button type="button" class="il-mini-action il-ico-btn" data-action="upload-import-file" aria-label="Upload file" title="Upload file">${renderUploadIconSvg()}</button>
                 </div>
               </div>
-              <textarea
-                class="il-port-textarea"
-                aria-label="Source highlights or notes to convert into .leaf"
-                spellcheck="false"
-                data-import-input
-              >${escapeHtml(slots.importInputText ?? "")}</textarea>
+              <div class="il-port-input-wrap" data-port-input-wrap data-hl-leaf="false">
+                <pre class="il-port-input-hl" aria-hidden="true" data-port-input-hl></pre>
+                <textarea
+                  class="il-port-textarea"
+                  aria-label="Source highlights or notes to convert into .leaf"
+                  spellcheck="false"
+                  data-import-input
+                >${escapeHtml(slots.importInputText ?? "")}</textarea>
+              </div>
               <div class="il-port-stats">
                 <span data-import-hint>Local in WASM · paste or drop YouVersion, Logos, Obsidian, or plain text</span>
                 <button type="button" class="il-link-btn il-ico-btn" data-action="reset-import-sample" aria-label="Reset sample" title="Reset sample">${renderResetIconSvg()}</button>

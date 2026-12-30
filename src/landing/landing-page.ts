@@ -29,6 +29,7 @@ import {
   type YouVersionServerConfig,
 } from "../core/youversion-import";
 import {
+  buildAnatomyEditorHtml,
   buildAnatomyListHtml,
   buildDecadeRailHtml,
   buildImportTabsHtml,
@@ -44,7 +45,9 @@ import {
   renderCloseIconSvg,
   renderCopyIconSvg,
   renderDownloadIconSvg,
-  renderHighlightedLine,
+  renderHighlightedProvenanceLine,
+  renderHighlightedQueryHtml,
+  renderHighlightedScriptHtml,
   renderHighlightedSdkCode,
   renderHighlightedTokens,
   renderInlineArrowSvg,
@@ -253,6 +256,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   const qbTagEl = container.querySelector<HTMLSelectElement>("[data-qb-tag]")!;
   const qlToggleBtnEl = container.querySelector<HTMLButtonElement>('[data-action="toggle-ql-editor"]')!;
   const qlEditorEl = container.querySelector<HTMLElement>("[data-ql-editor]")!;
+  const qlHighlightEl = container.querySelector<HTMLElement>("[data-ql-highlight]")!;
   const qlInputEl = container.querySelector<HTMLInputElement>("[data-ql-input]")!;
   const queryCountEl = container.querySelector<HTMLElement>("[data-query-count]")!;
   const verseStageEl = container.querySelector<HTMLElement>("[data-verse-stage]")!;
@@ -275,6 +279,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   const yvConnectBtnEl = container.querySelector<HTMLButtonElement>("[data-yv-connect-btn]")!;
   const yvConnectLabelEl = container.querySelector<HTMLElement>("[data-yv-connect-label]")!;
   const importFileInputEl = container.querySelector<HTMLInputElement>("[data-import-file-input]")!;
+  const portInputWrapEl = container.querySelector<HTMLElement>("[data-port-input-wrap]")!;
+  const portInputHlEl = container.querySelector<HTMLElement>("[data-port-input-hl]")!;
   const importInputEl = container.querySelector<HTMLTextAreaElement>("[data-import-input]")!;
   const exportFilenameEl = container.querySelector<HTMLElement>("[data-export-filename]")!;
   const portOutputEl = container.querySelector<HTMLElement>("[data-port-output]")!;
@@ -334,14 +340,17 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   let anatomyInputWrapEl: HTMLElement | null = hydratedFromSsr
     ? anatomyDetailEl.querySelector<HTMLElement>("[data-anatomy-input-wrap]")
     : null;
+  let anatomyHighlightEl: HTMLElement | null = hydratedFromSsr
+    ? anatomyDetailEl.querySelector<HTMLElement>("[data-anatomy-highlight]")
+    : null;
+  let anatomyInputEl: HTMLTextAreaElement | null = hydratedFromSsr
+    ? anatomyDetailEl.querySelector<HTMLTextAreaElement>("[data-anatomy-input]")
+    : null;
   let anatomyAfterEl: HTMLElement | null = hydratedFromSsr
     ? anatomyDetailEl.querySelector<HTMLElement>("[data-anatomy-after]")
     : null;
   let anatomyLiveTagEl: HTMLElement | null = hydratedFromSsr
     ? anatomyDetailEl.querySelector<HTMLElement>("[data-anatomy-live-tag]")
-    : null;
-  let lastAnatomyInputKind: "single" | "multi" | null = hydratedFromSsr
-    ? (SYNTAX_ANATOMY[0].sampleLine.includes("\n") ? "multi" : "single")
     : null;
 
   let importTabEls: HTMLButtonElement[] = hydratedFromSsr
@@ -567,6 +576,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     if (qlInputEl.value !== queryStr && document.activeElement !== qlInputEl) {
       qlInputEl.value = queryStr;
     }
+    qlHighlightEl.innerHTML = renderHighlightedQueryHtml(qlInputEl.value);
+    qlHighlightEl.scrollLeft = qlInputEl.scrollLeft;
   }
 
   function renderWorkbench(shouldScrollScript = false): void {
@@ -822,10 +833,14 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
 
   function renderAnatomyAfterHtml(raw: string): { ok: boolean; html: string } {
     const trimmed = raw.trim();
+    const indented = trimmed
+      .split("\n")
+      .map((line) => (line.trim() ? `  ${line}` : ""))
+      .join("\n");
     const wrapped =
       trimmed.startsWith("@") || /^(chain|rule)\s+/.test(trimmed)
         ? `by human:dylan\nv11n eng\n${raw}`
-        : `by human:dylan\nv11n eng\n@ROM.8.1-2\n  ${trimmed}`;
+        : `by human:dylan\nv11n eng\n@ROM.8.1-2\n${indented}`;
     const doc = parseDocument(wrapped);
     if (doc.diagnostics.length > 0) {
       return {
@@ -888,6 +903,23 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       };
     }
 
+    if (doc.chains.length > 0) {
+      const ch = doc.chains[0];
+      const seq = ch.refs
+        .map((r) => `<span>${escapeHtml(humanRefLabel(r))}</span>`)
+        .join(renderInlineArrowSvg(false));
+      return {
+        ok: true,
+        html: `
+          <div class="il-after-head">
+            <span class="il-after-ref">${escapeHtml(ch.name)}</span>
+            <span class="il-after-kind">${escapeHtml(ch.rel)} · ${ch.refs.length} hops</span>
+          </div>
+          <div class="il-detail-chain-seq">${seq}</div>
+        `,
+      };
+    }
+
     if (art?.kind === "xref") {
       const allXrefs = doc.artifacts.filter((a): a is Extract<Artifact, { kind: "xref" }> => a.kind === "xref");
       const targets = allXrefs.map((x) => `<span>${escapeHtml(humanRefLabel(x.to))}</span>`).join(", ");
@@ -931,23 +963,6 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       };
     }
 
-    if (doc.chains.length > 0) {
-      const ch = doc.chains[0];
-      const seq = ch.refs
-        .map((r) => `<span>${escapeHtml(humanRefLabel(r))}</span>`)
-        .join(renderInlineArrowSvg(false));
-      return {
-        ok: true,
-        html: `
-          <div class="il-after-head">
-            <span class="il-after-ref">${escapeHtml(ch.name)}</span>
-            <span class="il-after-kind">${escapeHtml(ch.rel)} · ${ch.refs.length} hops</span>
-          </div>
-          <div class="il-detail-chain-seq">${seq}</div>
-        `,
-      };
-    }
-
     if (trimmed.startsWith("@")) {
       const ref = parseRef(trimmed.slice(1));
       if (ref) {
@@ -969,7 +984,13 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     return { ok: true, html: `<div class="il-after-meta">Valid .leaf line</div>` };
   }
 
+  function updateAnatomyHighlight(): void {
+    const hl = anatomyHighlightEl ?? anatomyDetailEl.querySelector<HTMLElement>("[data-anatomy-highlight]");
+    if (hl) hl.innerHTML = renderHighlightedScriptHtml(anatomyDraftText);
+  }
+
   function updateAnatomyPreview(): void {
+    updateAnatomyHighlight();
     const out = anatomyAfterEl ?? anatomyDetailEl.querySelector<HTMLElement>("[data-anatomy-after]");
     const tag = anatomyLiveTagEl ?? anatomyDetailEl.querySelector<HTMLElement>("[data-anatomy-live-tag]");
     if (!out) return;
@@ -996,16 +1017,15 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       }
     }
 
-    const wantKind: "single" | "multi" = active.sampleLine.includes("\n") ? "multi" : "single";
     if (!anatomyInitialized) {
       anatomyInitialized = true;
       anatomyDetailEl.innerHTML = `
-        <div class="il-anatomy-stage">
+        <div class="il-anatomy-stage il-anatomy-source">
           <div class="il-anatomy-stage-head">
             <span>.leaf source</span>
-            <button type="button" class="il-link-btn il-ico-btn" data-action="reset-anatomy-draft" aria-label="Reset example" title="Reset example">${renderResetIconSvg()}</button>
+            <button type="button" class="il-script-btn il-ico-btn" data-action="reset-anatomy-draft" aria-label="Reset example" title="Reset example">${renderResetIconSvg()}</button>
           </div>
-          <div class="il-anatomy-stage-body" data-anatomy-input-wrap></div>
+          <div class="il-anatomy-stage-body" data-anatomy-input-wrap>${buildAnatomyEditorHtml(anatomyDraftText)}</div>
         </div>
         <div class="il-anatomy-stage il-anatomy-stage--after">
           <div class="il-anatomy-stage-head">
@@ -1016,20 +1036,25 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         </div>
       `;
       anatomyInputWrapEl = anatomyDetailEl.querySelector<HTMLElement>("[data-anatomy-input-wrap]");
+      anatomyHighlightEl = anatomyDetailEl.querySelector<HTMLElement>("[data-anatomy-highlight]");
+      anatomyInputEl = anatomyDetailEl.querySelector<HTMLTextAreaElement>("[data-anatomy-input]");
       anatomyAfterEl = anatomyDetailEl.querySelector<HTMLElement>("[data-anatomy-after]");
       anatomyLiveTagEl = anatomyDetailEl.querySelector<HTMLElement>("[data-anatomy-live-tag]");
     }
 
-    if (anatomyInputWrapEl) {
-      if (lastAnatomyInputKind !== wantKind) {
-        lastAnatomyInputKind = wantKind;
-        anatomyInputWrapEl.innerHTML =
-          wantKind === "multi"
-            ? `<textarea class="il-anatomy-input" aria-label="Editable .leaf syntax example" spellcheck="false" rows="3" data-anatomy-input></textarea>`
-            : `<input type="text" class="il-anatomy-input il-anatomy-input--single" aria-label="Editable .leaf syntax line" spellcheck="false" data-anatomy-input />`;
+    if (anatomyInputWrapEl && !anatomyInputEl) {
+      anatomyInputWrapEl.innerHTML = buildAnatomyEditorHtml(anatomyDraftText);
+      anatomyHighlightEl = anatomyInputWrapEl.querySelector<HTMLElement>("[data-anatomy-highlight]");
+      anatomyInputEl = anatomyInputWrapEl.querySelector<HTMLTextAreaElement>("[data-anatomy-input]");
+    }
+    if (anatomyInputEl && anatomyInputEl.value !== anatomyDraftText) {
+      anatomyInputEl.value = anatomyDraftText;
+      anatomyInputEl.scrollTop = 0;
+      anatomyInputEl.scrollLeft = 0;
+      if (anatomyHighlightEl) {
+        anatomyHighlightEl.scrollTop = 0;
+        anatomyHighlightEl.scrollLeft = 0;
       }
-      const inp = anatomyInputWrapEl.firstElementChild as HTMLInputElement | HTMLTextAreaElement | null;
-      if (inp && inp.value !== anatomyDraftText) inp.value = anatomyDraftText;
     }
 
     updateAnatomyPreview();
@@ -1043,18 +1068,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     const art = parsed.artifacts[0];
     const verified = art?.blame.status === "verified";
 
-    const renderedLineHtml = activeLine
-      .split(/(by ai:[a-z0-9._-]+|verified human:[a-z0-9._-]+\s+\d{4}-\d{2}-\d{2})/i)
-      .map((part) => {
-        if (/^by ai:/i.test(part)) {
-          return `<mark class="il-prov-chip il-prov-chip--ai">${escapeHtml(part)}</mark>`;
-        }
-        if (/^verified human:/i.test(part)) {
-          return `<mark class="il-prov-chip il-prov-chip--ok">${escapeHtml(part)}</mark>`;
-        }
-        return renderHighlightedLine(part);
-      })
-      .join("");
+    const renderedLineHtml = renderHighlightedProvenanceLine(activeLine);
 
     const checkSvg = `<svg class="il-prov-check" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.25 6.25L4.75 8.75L9.75 3.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
@@ -1113,6 +1127,17 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     if (importFilenameEl.textContent !== importFilename) importFilenameEl.textContent = importFilename;
     if (importInputEl.value !== importInputText) {
       importInputEl.value = importInputText;
+      importInputEl.scrollTop = 0;
+      importInputEl.scrollLeft = 0;
+    }
+    const isLeafInput = importFilename.toLowerCase().endsWith(".leaf");
+    portInputWrapEl.dataset.hlLeaf = isLeafInput ? "true" : "false";
+    if (isLeafInput) {
+      portInputHlEl.innerHTML = renderHighlightedScriptHtml(importInputText);
+      portInputHlEl.scrollTop = importInputEl.scrollTop;
+      portInputHlEl.scrollLeft = importInputEl.scrollLeft;
+    } else if (portInputHlEl.textContent) {
+      portInputHlEl.textContent = "";
     }
 
     for (let i = 0; i < exportTabEls.length; i++) {
@@ -1648,25 +1673,57 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   qlInputEl.addEventListener("input", () => {
     stopAutoCycle();
     customQlQuery = qlInputEl.value;
+    qlHighlightEl.innerHTML = renderHighlightedQueryHtml(qlInputEl.value);
+    qlHighlightEl.scrollLeft = qlInputEl.scrollLeft;
     withWasm(() => {
       renderDecades();
       renderWorkbench(false);
     });
   });
 
+  qlInputEl.addEventListener("scroll", () => {
+    qlHighlightEl.scrollLeft = qlInputEl.scrollLeft;
+  });
+
   anatomyDetailEl.addEventListener("input", (ev) => {
-    const input = (ev.target as HTMLElement | null)?.closest<HTMLInputElement | HTMLTextAreaElement>("[data-anatomy-input]");
+    const input = (ev.target as HTMLElement | null)?.closest<HTMLTextAreaElement>("[data-anatomy-input]");
     if (!input) return;
     anatomyDraftText = input.value;
     withWasm(() => updateAnatomyPreview());
   });
+
+  anatomyDetailEl.addEventListener(
+    "scroll",
+    (ev) => {
+      const input = (ev.target as HTMLElement | null)?.closest<HTMLTextAreaElement>("[data-anatomy-input]");
+      if (!input) return;
+      const hl = anatomyHighlightEl ?? anatomyDetailEl.querySelector<HTMLElement>("[data-anatomy-highlight]");
+      if (hl) {
+        hl.scrollTop = input.scrollTop;
+        hl.scrollLeft = input.scrollLeft;
+      }
+    },
+    true,
+  );
 
   importInputEl.addEventListener("input", () => {
     importInputText = importInputEl.value;
     importFeedback = "";
     importFeedbackActionHref = null;
     importFeedbackActionLabel = null;
+    if (portInputWrapEl.dataset.hlLeaf === "true") {
+      portInputHlEl.innerHTML = renderHighlightedScriptHtml(importInputText);
+      portInputHlEl.scrollTop = importInputEl.scrollTop;
+      portInputHlEl.scrollLeft = importInputEl.scrollLeft;
+    }
     withWasm(() => renderPortability());
+  });
+
+  importInputEl.addEventListener("scroll", () => {
+    if (portInputWrapEl.dataset.hlLeaf === "true") {
+      portInputHlEl.scrollTop = importInputEl.scrollTop;
+      portInputHlEl.scrollLeft = importInputEl.scrollLeft;
+    }
   });
 
   const loadUploadedFile = (file: File): void => {

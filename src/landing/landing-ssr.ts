@@ -6,6 +6,7 @@ import { parseDocument, type Artifact } from "../core/parser";
 import { evaluateQuery } from "../core/query";
 import { initInterleafWasm } from "../core/wasm-bridge";
 import {
+  buildAnatomyEditorHtml,
   buildAnatomyListHtml,
   buildDecadeRailHtml,
   buildImportTabsHtml,
@@ -14,7 +15,8 @@ import {
   buildWorkbenchFooterHtml,
   escapeHtml,
   renderChevronSvg,
-  renderHighlightedLine,
+  renderHighlightedProvenanceLine,
+  renderHighlightedQueryHtml,
   renderHighlightedSdkCode,
   renderHighlightedTokens,
   renderLandingShellHtml,
@@ -184,14 +186,7 @@ export async function renderLandingSsrHtml(): Promise<string> {
 
   // 7. Provenance specimen (#provenance)
   const provLine = `xref <-> GAL.4.6 [rel quotes, by ai:gemini-4-neon, date 2026-02-18]`;
-  const provLineHtml = provLine
-    .split(/(by ai:[a-z0-9._-]+|verified human:[a-z0-9._-]+\s+\d{4}-\d{2}-\d{2})/i)
-    .map((part) => {
-      if (/^by ai:/i.test(part)) return `<mark class="il-prov-chip il-prov-chip--ai">${escapeHtml(part)}</mark>`;
-      if (/^verified human:/i.test(part)) return `<mark class="il-prov-chip il-prov-chip--ok">${escapeHtml(part)}</mark>`;
-      return renderHighlightedLine(part);
-    })
-    .join("");
+  const provLineHtml = renderHighlightedProvenanceLine(provLine);
   const provSpecimenHtml = `
       <div class="il-prov-state">
         <div class="il-prov-state-head">
@@ -213,9 +208,7 @@ export async function renderLandingSsrHtml(): Promise<string> {
   // 8. Syntax anatomy section (#syntax)
   const activeAnatomy = SYNTAX_ANATOMY[0];
   const anatomyListHtml = buildAnatomyListHtml(activeAnatomy.id);
-  const anatomyInputHtml = activeAnatomy.sampleLine.includes("\n")
-    ? `<textarea class="il-anatomy-input" aria-label="Editable .leaf syntax example" spellcheck="false" rows="3" data-anatomy-input>${escapeHtml(activeAnatomy.sampleLine)}</textarea>`
-    : `<input type="text" class="il-anatomy-input il-anatomy-input--single" aria-label="Editable .leaf syntax line" spellcheck="false" value="${escapeHtml(activeAnatomy.sampleLine)}" data-anatomy-input />`;
+  const anatomyEditorHtml = buildAnatomyEditorHtml(activeAnatomy.sampleLine);
   let anatomyAfterHtml = `<div class="il-after-meta">Valid .leaf line</div>`;
   const trimmedAnat = activeAnatomy.sampleLine.trim();
   if (trimmedAnat.startsWith("@")) {
@@ -232,12 +225,12 @@ export async function renderLandingSsrHtml(): Promise<string> {
     }
   }
   const anatomyDetailHtml = `
-        <div class="il-anatomy-stage">
+        <div class="il-anatomy-stage il-anatomy-source">
           <div class="il-anatomy-stage-head">
             <span>.leaf source</span>
-            <button type="button" class="il-link-btn il-ico-btn" data-action="reset-anatomy-draft" aria-label="Reset example" title="Reset example">${renderResetIconSvg()}</button>
+            <button type="button" class="il-script-btn il-ico-btn" data-action="reset-anatomy-draft" aria-label="Reset example" title="Reset example">${renderResetIconSvg()}</button>
           </div>
-          <div class="il-anatomy-stage-body" data-anatomy-input-wrap>${anatomyInputHtml}</div>
+          <div class="il-anatomy-stage-body" data-anatomy-input-wrap>${anatomyEditorHtml}</div>
         </div>
         <div class="il-anatomy-stage il-anatomy-stage--after">
           <div class="il-anatomy-stage-head">
@@ -282,6 +275,7 @@ export async function renderLandingSsrHtml(): Promise<string> {
     qbAuthorActive: "false",
     qbTagActive: "false",
     qlInputValue: activeQuery,
+    qlHighlightHtml: renderHighlightedQueryHtml(activeQuery),
     queryCountText,
     verseStageHtml,
     resultsListHtml,
