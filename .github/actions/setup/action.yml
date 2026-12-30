@@ -20,7 +20,7 @@ runs:
   using: composite
   steps:
     - name: Setup mise
-      uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2
+      uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
       with:
         install: false
         cache: false
@@ -34,7 +34,7 @@ runs:
 
     - name: Cache kache Rust compile store (content-addressed)
       if: inputs.install-rust == 'true'
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/kache
         key: kache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('crates/Cargo.lock', 'crates/Cargo.toml', 'crates/interleaf-core/**', 'crates/interleaf-import/**', 'crates/interleaf-wasm/**', 'crates/interleaf-ffi/**') }}
@@ -42,7 +42,7 @@ runs:
           kache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
 
     - name: Setup Node.js
-      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: "22"
 
@@ -52,7 +52,7 @@ runs:
         bun-version: latest
 
     - name: Cache Bun package store
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.bun/install/cache
         key: bun-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'package.json') }}
@@ -60,7 +60,7 @@ runs:
           bun-cache-v1-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Cache incremental TypeScript build info
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           .tmp/tsconfig.root.tsbuildinfo
@@ -71,14 +71,14 @@ runs:
 
     - name: Setup Go
       if: inputs.install-go == 'true'
-      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: cli/go.mod
         cache: true
         cache-dependency-path: cli/go.sum
 
     - name: Cache compiled corpus packs (LZMA-9 + Brotli-11)
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           public/data/corpus.ilpack
