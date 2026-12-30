@@ -147,6 +147,7 @@ export interface WorkerParsedDoc {
   readonly artifacts: readonly WorkerArtifact[];
   readonly chains: readonly {
     readonly name: string;
+    readonly line?: number;
     readonly refs: readonly string[];
     readonly rel: string;
     readonly blame: WorkerBlame;
@@ -171,6 +172,7 @@ export type WorkerArtifact =
   | {
       readonly kind: "mark";
       readonly id: string;
+      readonly line?: number;
       readonly ref: string;
       readonly style: string;
       readonly quote: string | null;
@@ -181,6 +183,7 @@ export type WorkerArtifact =
   | {
       readonly kind: "xref";
       readonly id: string;
+      readonly line?: number;
       readonly from: string;
       readonly to: string;
       readonly bidirectional: boolean;
@@ -190,6 +193,7 @@ export type WorkerArtifact =
   | {
       readonly kind: "note";
       readonly id: string;
+      readonly line?: number;
       readonly ref: string;
       readonly text: string;
       readonly tags: readonly string[];
@@ -198,6 +202,7 @@ export type WorkerArtifact =
   | {
       readonly kind: "read";
       readonly id: string;
+      readonly line?: number;
       readonly ref: string;
       readonly date: string;
       readonly plan: string | null;

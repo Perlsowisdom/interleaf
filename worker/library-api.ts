@@ -15,11 +15,17 @@
 import {
   evaluateQueryFilesWasm,
   expandRefWasm,
+  formatActorWasm,
+  formatDocumentWasm,
   isCorpusLoadedWasm,
   liftQueryWasm,
   loadCorpusWasm,
+  parseDocumentWasm,
   parseQueryPartsWasm,
   parseRefWasm,
+  type WorkerArtifact,
+  type WorkerBlame,
+  type WorkerParsedDoc,
   type WorkerQueryResult,
   type WorkerQueryResultItem,
 } from "./wasm";
@@ -511,7 +517,106 @@ function summarizeGroups(
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 }
 
-function formatQueryItemsAsLeaf(query: string, result: WorkerQueryResult): string {
+function escapeLeafString(raw: string): string {
+  return raw.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function formatLeafMetaBracket(
+  blame: WorkerBlame | null | undefined,
+  defaultActor: string,
+  extraParts: readonly string[] = [],
+  options: { readonly omitDate?: boolean } = {},
+): string {
+  const parts: string[] = [...extraParts];
+  const actor = formatActorWasm(blame?.by || defaultActor);
+  parts.push(`by ${actor}`);
+  if (blame?.via) {
+    parts.push(`via ${formatActorWasm(blame.via)}`);
+  }
+  if (blame?.verifiedBy) {
+    const vActor = formatActorWasm(blame.verifiedBy);
+    parts.push(blame.verifiedDate ? `verified ${vActor} ${blame.verifiedDate}` : `verified ${vActor}`);
+  }
+  if (!options.omitDate && blame?.date) {
+    parts.push(`date ${blame.date}`);
+  }
+  if (blame?.extraMeta) {
+    for (const extra of blame.extraMeta) {
+      if (extra.trim()) parts.push(extra.trim());
+    }
+  }
+  return parts.length > 0 ? ` [${parts.join(", ")}]` : "";
+}
+
+function formatLeafTags(tags: readonly string[] | undefined): string {
+  if (!tags || tags.length === 0) return "";
+  const cleaned = [...new Set(tags.map((t) => t.trim()).filter(Boolean))];
+  return cleaned.length > 0 ? ` ${cleaned.join(" ")}` : "";
+}
+
+function stripWrappedQuotes(raw: string): string {
+  const t = raw.trim();
+  if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) {
+    return t.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  }
+  return t;
+}
+
+function buildParsedSourceLookups(
+  items: readonly WorkerQueryResultItem[],
+  sourceFiles?: readonly { readonly name: string; readonly source: string }[],
+): {
+  artifactsExact: Map<string, WorkerArtifact>;
+  artifactsByLine: Map<string, WorkerArtifact>;
+  chainsByLine: Map<string, WorkerParsedDoc["chains"][number]>;
+} {
+  const artifactsExact = new Map<string, WorkerArtifact>();
+  const artifactsByLine = new Map<string, WorkerArtifact>();
+  const chainsByLine = new Map<string, WorkerParsedDoc["chains"][number]>();
+  if (!sourceFiles || sourceFiles.length === 0 || items.length === 0) {
+    return { artifactsExact, artifactsByLine, chainsByLine };
+  }
+
+  const neededFiles = new Set<string>();
+  for (const item of items) {
+    if (item.sourceFile && item.sourceLine) {
+      neededFiles.add(item.sourceFile);
+    }
+  }
+  if (neededFiles.size === 0) {
+    return { artifactsExact, artifactsByLine, chainsByLine };
+  }
+
+  const fileMap = new Map(sourceFiles.map((f) => [f.name, f.source]));
+  for (const fileName of neededFiles) {
+    const src = fileMap.get(fileName);
+    if (!src) continue;
+    const parsed = parseDocumentWasm(src);
+    for (const art of parsed.artifacts) {
+      if (art.line === undefined) continue;
+      const lineKey = `${fileName}\0${art.kind}\0${art.line}`;
+      if (!artifactsByLine.has(lineKey)) artifactsByLine.set(lineKey, art);
+      if (art.kind === "xref") {
+        artifactsExact.set(`${lineKey}\0${art.to}`, art);
+      } else {
+        artifactsExact.set(lineKey, art);
+      }
+    }
+    for (const ch of parsed.chains) {
+      if (ch.line === undefined) continue;
+      chainsByLine.set(`${fileName}\0chain\0${ch.line}`, ch);
+    }
+  }
+
+  return { artifactsExact, artifactsByLine, chainsByLine };
+}
+
+function formatQueryItemsAsLeaf(
+  query: string,
+  result: WorkerQueryResult,
+  sourceFiles?: readonly { readonly name: string; readonly source: string }[],
+): string {
+  const lookups = buildParsedSourceLookups(result.items, sourceFiles);
   const lines: string[] = [
     `# Interleaf Open Library Query Result`,
     `# Query: ${query.replace(/\r?\n/g, " ")}`,
@@ -523,12 +628,17 @@ function formatQueryItemsAsLeaf(query: string, result: WorkerQueryResult): strin
 
   let lastRef = "";
   for (const item of result.items) {
-    const actor = item.blame?.by || "source:interleaf-library";
+    const lineKey =
+      item.sourceFile && item.sourceLine ? `${item.sourceFile}\0${item.kind}\0${item.sourceLine}` : null;
+
     if (item.kind === "chain") {
-      const title = (item.title || "Chain").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-      const relPart = item.rel ? `rel ${item.rel}, ` : "";
-      lines.push(`chain "${title}" [${relPart}by ${actor}]`);
-      const body = item.snippet || item.ref;
+      const matchedChain = lineKey ? lookups.chainsByLine.get(lineKey) : undefined;
+      const title = escapeLeafString(matchedChain?.name || item.title || "Chain");
+      const rel = matchedChain?.rel || item.rel;
+      const relParts = rel ? [`rel ${rel}`] : [];
+      const meta = formatLeafMetaBracket(matchedChain?.blame ?? item.blame, "source:interleaf-library", relParts);
+      lines.push(`chain "${title}"${meta}`);
+      const body = matchedChain ? matchedChain.refs.join(" -> ") : item.snippet || item.ref;
       for (const l of body.split("\n")) {
         if (l.trim()) lines.push(`  ${l.trim()}`);
       }
@@ -544,25 +654,64 @@ function formatQueryItemsAsLeaf(query: string, result: WorkerQueryResult): strin
     }
 
     if (item.kind === "xref" && item.toRef) {
-      const relPart = item.rel ? `rel ${item.rel}, ` : "";
-      lines.push(`  xref -> ${item.toRef} [${relPart}by ${actor}]`);
+      const exactKey = lineKey ? `${lineKey}\0${item.toRef}` : null;
+      const matched = exactKey
+        ? lookups.artifactsExact.get(exactKey) ?? lookups.artifactsByLine.get(lineKey!)
+        : undefined;
+      const xrefArt = matched?.kind === "xref" ? matched : undefined;
+      const arrow = xrefArt ? (xrefArt.bidirectional ? "<->" : "->") : item.title.includes("<->") ? "<->" : "->";
+      const rel = xrefArt?.rel || item.rel;
+      const relParts = rel ? [`rel ${rel}`] : [];
+      const meta = formatLeafMetaBracket(xrefArt?.blame ?? item.blame, "source:interleaf-library", relParts);
+      lines.push(`  xref ${arrow} ${item.toRef}${meta}`);
     } else if (item.kind === "mark") {
-      const style = item.style || "gold";
-      const quote = item.snippet ? ` "${item.snippet.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : "";
-      lines.push(`  mark ${style}${quote} [by ${actor}]`);
+      const matched = lineKey ? lookups.artifactsExact.get(lineKey) : undefined;
+      const markArt = matched?.kind === "mark" ? matched : undefined;
+      const style = markArt?.style || item.style || "gold";
+      const rawQuote = markArt
+        ? markArt.quote
+        : item.snippet && !item.snippet.startsWith(`mark ${style}`)
+          ? stripWrappedQuotes(item.snippet.split(" — ")[0] ?? item.snippet)
+          : null;
+      const quote = rawQuote ? ` "${escapeLeafString(rawQuote)}"` : "";
+      const tags = formatLeafTags(markArt?.tags);
+      const extraParts = markArt?.tr ? [`tr ${markArt.tr}`] : [];
+      const meta = formatLeafMetaBracket(markArt?.blame ?? item.blame, "source:interleaf-library", extraParts);
+      lines.push(`  mark ${style}${quote}${tags}${meta}`);
     } else if (item.kind === "read") {
-      const date = item.date || "1970-01-01";
-      lines.push(`  read ${date} [by ${actor}]`);
-    } else {
-      lines.push(`  note: [by ${actor}]`);
+      const matched = lineKey ? lookups.artifactsExact.get(lineKey) : undefined;
+      const readArt = matched?.kind === "read" ? matched : undefined;
+      const date = readArt?.date || item.date || "1970-01-01";
+      const extraParts: string[] = [];
+      if (readArt?.plan) extraParts.push(`plan "${escapeLeafString(readArt.plan)}"`);
+      if (readArt?.tr) extraParts.push(`tr ${readArt.tr}`);
+      const meta = formatLeafMetaBracket(readArt?.blame ?? item.blame, "source:interleaf-library", extraParts, {
+        omitDate: true,
+      });
+      lines.push(`  read ${date}${meta}`);
+    } else if (item.kind === "verse") {
+      const meta = formatLeafMetaBracket(null, "source:bsb", ["tr BSB"]);
+      lines.push(`  note:${meta}`);
       const text = item.snippet || item.title || "";
+      for (const l of text.split("\n")) {
+        lines.push(`    ${l}`);
+      }
+    } else {
+      const matched = lineKey ? lookups.artifactsExact.get(lineKey) : undefined;
+      const noteArt = matched?.kind === "note" ? matched : undefined;
+      const tags = formatLeafTags(noteArt?.tags);
+      const meta = formatLeafMetaBracket(noteArt?.blame ?? item.blame, "source:interleaf-library");
+      lines.push(`  note:${tags}${meta}`);
+      const text = noteArt ? noteArt.text : item.snippet || item.title || "";
       for (const l of text.split("\n")) {
         lines.push(`    ${l}`);
       }
     }
   }
 
-  return `${lines.join("\n").trimEnd()}\n`;
+  const rawLeaf = `${lines.join("\n").trimEnd()}\n`;
+  const formatted = formatDocumentWasm(rawLeaf);
+  return formatted && formatted.trim().length > 0 ? formatted : rawLeaf;
 }
 
 export interface LibraryQueryParams {
@@ -572,6 +721,7 @@ export interface LibraryQueryParams {
   readonly category?: string | null;
   readonly inlineLeaf?: string | null;
   readonly limit?: number;
+  readonly includeSourceFiles?: boolean;
 }
 
 export interface LibraryQueryExecution {
@@ -582,6 +732,7 @@ export interface LibraryQueryExecution {
   readonly parquetUrl?: string;
   readonly query?: string;
   readonly result?: WorkerQueryResult;
+  readonly sourceFiles?: readonly { readonly name: string; readonly source: string }[];
   readonly groups?: readonly { readonly key: string; readonly count: number }[];
   readonly meta?: {
     readonly engine: "interleaf-core-wasm";
@@ -662,7 +813,8 @@ export async function executePublicLibraryQuery(
 
   // Mode 1: Inline-only QL evaluation (`packs: []` with `leaf` provided, 0 R2 reads!)
   if (params.explicitEmptyPacks && inlineLeaf.trim().length > 0) {
-    const result = evaluateQueryFilesWasm([{ name: "inline.leaf", source: inlineLeaf }], effectiveQuery);
+    const files = [{ name: "inline.leaf", source: inlineLeaf }];
+    const result = evaluateQueryFilesWasm(files, effectiveQuery);
     if (!result.ok) {
       return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
     }
@@ -670,6 +822,7 @@ export async function executePublicLibraryQuery(
       status: 200,
       query: effectiveQuery,
       result,
+      ...(params.includeSourceFiles ? { sourceFiles: files } : {}),
       groups: summarizeGroups(result.items, result.groupBy),
       meta: {
         engine: "interleaf-core-wasm",
@@ -806,6 +959,7 @@ export async function executePublicLibraryQuery(
         status: 200,
         query: effectiveQuery,
         result,
+        ...(params.includeSourceFiles ? { sourceFiles: files } : {}),
         groups: summarizeGroups(result.items, result.groupBy),
         meta: {
           engine: "interleaf-core-wasm",
@@ -882,6 +1036,7 @@ export async function executePublicLibraryQuery(
       status: 200,
       query: effectiveQuery,
       result,
+      ...(params.includeSourceFiles ? { sourceFiles: files } : {}),
       groups: summarizeGroups(result.items, result.groupBy),
       meta: {
         engine: "interleaf-core-wasm",
@@ -926,6 +1081,7 @@ export async function executePublicLibraryQuery(
         status: 200,
         query: effectiveQuery,
         result,
+        ...(params.includeSourceFiles ? { sourceFiles: files } : {}),
         groups: summarizeGroups(result.items, result.groupBy),
         meta: {
           engine: "interleaf-core-wasm",
@@ -1013,6 +1169,7 @@ export async function executePublicLibraryQuery(
       status: 200,
       query: effectiveQuery,
       result,
+      ...(params.includeSourceFiles ? { sourceFiles: files } : {}),
       groups: summarizeGroups(result.items, result.groupBy),
       meta: {
         engine: "interleaf-core-wasm",
@@ -1139,7 +1296,7 @@ function buildExecutionResponse(
 
   const timing = `ql;dur=${exec.meta?.elapsedMs ?? 0}`;
   if (format === "leaf") {
-    const leafBody = formatQueryItemsAsLeaf(exec.query ?? "", exec.result);
+    const leafBody = formatQueryItemsAsLeaf(exec.query ?? "", exec.result, exec.sourceFiles);
     return new Response(leafBody, {
       status: 200,
       headers: corsHeaders({
@@ -1399,7 +1556,13 @@ export async function handlePublicLibraryApiRoute(
       whereClauses.push(`by = ${byFilter}`);
     }
     const ql = `${target} where ${whereClauses.join(" and ")} limit ${limit}`;
-    const exec = await executePublicLibraryQuery(env, { query: ql, packs, category, limit });
+    const exec = await executePublicLibraryQuery(env, {
+      query: ql,
+      packs,
+      category,
+      limit,
+      includeSourceFiles: format === "leaf",
+    });
     const resp = buildExecutionResponse(
       exec,
       format,
@@ -1448,7 +1611,13 @@ export async function handlePublicLibraryApiRoute(
         );
       }
 
-      const exec = await executePublicLibraryQuery(env, { query: q, packs, category, limit });
+      const exec = await executePublicLibraryQuery(env, {
+        query: q,
+        packs,
+        category,
+        limit,
+        includeSourceFiles: format === "leaf",
+      });
       const resp = buildExecutionResponse(
         exec,
         format,
@@ -1514,6 +1683,7 @@ export async function handlePublicLibraryApiRoute(
         category,
         inlineLeaf,
         limit,
+        includeSourceFiles: format === "leaf",
       });
       return buildExecutionResponse(exec, format, "no-store", { "X-RateLimit-Limit": String(rl.limit) });
     }

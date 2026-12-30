@@ -24,7 +24,13 @@ import { applyLeafMutations, createInitialUserLeaf, projectUserSnapshot, userAct
 import { resetLibraryApiCachesForTest } from "../worker/library-api";
 import { PRESETS } from "../src/core/presets";
 import { UserLeafDO, UserLeafEngine } from "../worker/user-leaf";
-import { canonicalizeDocumentWasm, describeLeafCommitWasm, setWorkerWasmInstanceForTest } from "../worker/wasm";
+import {
+  canonicalizeDocumentWasm,
+  describeLeafCommitWasm,
+  formatDocumentWasm,
+  parseDocumentWasm,
+  setWorkerWasmInstanceForTest,
+} from "../worker/wasm";
 import workerDefault from "../worker/index";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -5105,6 +5111,88 @@ async function run() {
         (qlMdRes.headers.get("content-type") ?? "").includes("text/markdown") &&
         (await qlMdRes.text()).includes("# Open Library & QL API"),
       "GET /ql with Accept: text/markdown must serve library-api.md",
+    );
+
+    // 22l. Lossless `format=leaf` serialization: preserve `#tags`, `mark` quotes/tr, `<->` xrefs,
+    // `read` plan/tr, `verified`/`via`/quoted actors, and clean `source:bsb` provenance on `verses`.
+    const richInlineLeaf = [
+      'title "Rich Inline Study"',
+      "v11n eng",
+      'by human:"Dylan Shade"',
+      "",
+      "@ROM.8.28",
+      '  mark blue "all things work together" #providence #sovereignty [tr BSB, date 2026-12-29]',
+      "  xref <-> ROM.5.1 [rel parallel, by ai:gemini, verified human:dylan 2026-12-29]",
+      '  read 2026-12-29 [plan "Bible in a Year", tr BSB]',
+      "  note: #providence #suffering [via tool:web]",
+      "    First paragraph on providence.",
+      "",
+      "    Second paragraph on suffering.",
+      "",
+    ].join("\n");
+
+    const richLeafRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/v1/library/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: "artifacts where ref in ROM.8.28",
+          packs: ["john-calvin"],
+          format: "leaf",
+          leaf: richInlineLeaf,
+        }),
+      }),
+      mockEnv,
+    );
+    assert(richLeafRes.status === 200, "POST /v1/library/query format=leaf with rich inline .leaf must return 200");
+    const richLeafText = await richLeafRes.text();
+    const richParsed = parseDocumentWasm(richLeafText);
+    assert(
+      richParsed.diagnostics.length === 0,
+      `format=leaf output must parse with 0 diagnostics, got: ${JSON.stringify(richParsed.diagnostics)}`,
+    );
+    assert(
+      formatDocumentWasm(richLeafText) === richLeafText,
+      "format=leaf output must be formatter-idempotent",
+    );
+    assert(
+      richLeafText.includes('#providence') &&
+        richLeafText.includes('#suffering') &&
+        richLeafText.includes('#sovereignty') &&
+        richLeafText.includes('mark blue "all things work together"') &&
+        !richLeafText.includes('\\"all things work together\\"') &&
+        richLeafText.includes("xref <-> ROM.5.1") &&
+        richLeafText.includes("verified human:dylan 2026-12-29") &&
+        richLeafText.includes('plan "Bible in a Year"') &&
+        richLeafText.includes("tr BSB") &&
+        richLeafText.includes('by human:"Dylan Shade"') &&
+        richLeafText.includes("by source:john-calvin"),
+      `format=leaf must preserve tags, mark quote/tr, bidirectional xref, verified, read plan, and quoted actor; got:\n${richLeafText}`,
+    );
+
+    const verseLeafRes = await workerDefault.fetch(
+      new Request(
+        `https://interleaf.bible/v1/library/query?format=leaf&q=${encodeURIComponent("verses where ref in ROM.8 and strongs = G4151")}`,
+      ),
+      mockEnv,
+    );
+    assert(verseLeafRes.status === 200, "GET /v1/library/query verses format=leaf must return 200");
+    const verseLeafText = await verseLeafRes.text();
+    const verseParsed = parseDocumentWasm(verseLeafText);
+    assert(
+      verseParsed.diagnostics.length === 0,
+      `verses format=leaf output must parse with 0 diagnostics, got: ${JSON.stringify(verseParsed.diagnostics)}`,
+    );
+    assert(
+      formatDocumentWasm(verseLeafText) === verseLeafText,
+      "verses format=leaf output must be formatter-idempotent",
+    );
+    assert(
+      verseLeafText.includes("@ROM.8.15") &&
+        verseLeafText.includes("by source:bsb") &&
+        verseLeafText.includes("tr BSB") &&
+        !verseLeafText.includes("note: [by source:interleaf-library]"),
+      `verses format=leaf must stamp source:bsb and tr BSB instead of source:interleaf-library; got:\n${verseLeafText}`,
     );
   }
 
