@@ -1,5 +1,5 @@
 /**
- * Durable Object controller (`BloodQlDO`) for the persistent in-memory Blood 0.0.27
+ * Durable Object controller (`BloodQlDO`) for the persistent in-memory Blood 0.0.28
  * Interleaf Library & QL Cloudflare Container (`interleaf-blood-ql`, `basic` 1 GiB RAM).
  *
  * Plain class with zero `cloudflare:workers` import so Bun/Node test harnesses import

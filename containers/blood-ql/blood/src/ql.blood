@@ -1678,7 +1678,7 @@ pub fn execute_ql(
         query: raw_query.clone()
         groups
         meta: OpenApiMeta {
-            engine: "blood-0.0.27"
+            engine: "blood-0.0.28"
             mode
             chapters: plan.hint_chapters
             packsScanned: packs_scanned
@@ -1700,7 +1700,7 @@ pub fn execute_ql(
 
 pub fn render_ql_leaf(query: str, items: [QlArtifact]) -> str {
     let out = std.bytes.Bytes.with_capacity(4096)
-    out.push_str("# Interleaf QL Result (Blood 0.0.27)\n")
+    out.push_str("# Interleaf QL Result (Blood 0.0.28)\n")
     out.push_str("# Query: ${query}\n")
     out.push_str("title \"QL: ${query}\"\n")
     out.push_str("v11n eng\n")

@@ -1927,7 +1927,7 @@ async function tryBloodQlContainer(
         "Content-Type": "application/json; charset=utf-8",
         "Cache-Control": cacheControl,
         "Server-Timing": timing,
-        "X-Engine": "blood-0.0.27",
+        "X-Engine": "blood-0.0.28",
         "X-RateLimit-Limit": String(rateLimit),
         Vary: "Accept",
       }),

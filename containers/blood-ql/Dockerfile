@@ -14,8 +14,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install official Blood 0.0.27 Linux x86_64 toolchain
-ARG BLOOD_VERSION=0.0.27
+# Install official Blood 0.0.28 Linux x86_64 toolchain
+ARG BLOOD_VERSION=0.0.28
 RUN mkdir -p /opt/blood \
     && curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" \
        | tar -xz -C /opt/blood \

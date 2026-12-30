@@ -601,7 +601,7 @@ pub fn render_merged_leaf(
     chains: [LeafChain],
 ) -> str {
     let out = std.bytes.Bytes.with_capacity(4096)
-    out.push_str("# Generated live by Interleaf Library API (Blood 0.0.27)\n")
+    out.push_str("# Generated live by Interleaf Library API (Blood 0.0.28)\n")
     out.push_str("title \"${passage_canonical} — Open .leaf Library\"\n")
     out.push_str("v11n eng\n")
     out.push_str("by source:interleaf-library\n\n")

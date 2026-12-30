@@ -5699,7 +5699,7 @@ async function run() {
         query: 'notes where ref in ROM.8 and text contains "word" group by by',
         groups: [{ key: "source:john-calvin", count: 1 }],
         meta: {
-          engine: "blood-0.0.27",
+          engine: "blood-0.0.28",
           mode: "chapters",
           chapters: ["ROM.8"],
           packsScanned: 54,
@@ -5739,8 +5739,8 @@ async function run() {
       assert(
         bloodRes.status === 200 &&
           bloodHits === 1 &&
-          bloodBody.meta?.engine === "blood-0.0.27" &&
-          bloodRes.headers.get("x-engine") === "blood-0.0.27" &&
+          bloodBody.meta?.engine === "blood-0.0.28" &&
+          bloodRes.headers.get("x-engine") === "blood-0.0.28" &&
           (bloodRes.headers.get("server-timing") ?? "").includes("blood;dur="),
         `Blood container route must serve eligible QL query; got status=${bloodRes.status}, hits=${bloodHits}, engine=${bloodBody.meta?.engine}`,
       );

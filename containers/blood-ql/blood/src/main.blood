@@ -34,13 +34,13 @@ fn decode_path_param(raw: str) -> str {
 
 fn with_engine_headers(move resp: http.Response, elapsed_us: u64) -> http.Response {
     resp
-        .with_header("X-Engine", "blood-0.0.27")
+        .with_header("X-Engine", "blood-0.0.28")
         .with_header("X-Query-Us", std.text.show(elapsed_us))
 }
 
 fn err_json(status: u16, code: str, message: str) -> http.Response {
     http.Response.error_json(status, code, message)
-        .with_header("X-Engine", "blood-0.0.27")
+        .with_header("X-Engine", "blood-0.0.28")
         .with_header("Cache-Control", "no-store")
 }
 
@@ -56,7 +56,7 @@ layer LibraryApp(
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) {
-            return answer.with_header("X-Engine", "blood-0.0.27")
+            return answer.with_header("X-Engine", "blood-0.0.28")
         }
         let route_id = req.route_id()
         let qm = get_query_map(req)
@@ -67,7 +67,7 @@ layer LibraryApp(
                 let payload = std.sync.Shared.with(state, { st =>
                     HealthResponse {
                         ok: true
-                        engine: "blood-0.0.27"
+                        engine: "blood-0.0.28"
                         packs: st.catalog.totals.packs
                         cachedFiles: st.cache.len()
                         strongsCodes: st.strongs.len()
@@ -241,7 +241,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad, http.R
         defer { std.sync.Shared.release(move shared) }
 
         std.sys.Stdio.eprintln(
-            "Interleaf Blood QL Server (Blood 0.0.27) preloaded in ${load_ms} ms — ${packs_n} packs (${cached_n} files, ${strongs_n} Strongs), ${notes_n} notes, ${xrefs_n} xrefs, ${chains_n} chains",
+            "Interleaf Blood QL Server (Blood 0.0.28) preloaded in ${load_ms} ms — ${packs_n} packs (${cached_n} files, ${strongs_n} Strongs), ${notes_n} notes, ${xrefs_n} xrefs, ${chains_n} chains",
         )
         std.sys.Stdio.eprintln("Listening on http://0.0.0.0:${port}/")
 
