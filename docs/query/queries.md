@@ -8,7 +8,7 @@ order: 20
 
 # Query Language
 
-Runs identically in `interleaf query`, Web/iOS `⌘K`, 2-way Saved Views in Raw, `/v1/leaf?q=`, MCP `leaf_query`, and `rule` `where` blocks. Unknown fields, out-of-bounds refs, or type mismatches fail validation immediately (`E016`).
+Runs identically in `interleaf query`, Web/iOS `⌘K`, 2-way Saved Views in Raw, `/v1/leaf?q=`, the keyless [Open Library & QL API (`/v1/library/query`)](/docs/automate/library-api), MCP `leaf_query` / `library_query`, and `rule` `where` blocks. Unknown fields, out-of-bounds refs, or type mismatches fail validation immediately (`E016`).
 
 ```query
 <target> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]

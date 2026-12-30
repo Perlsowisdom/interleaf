@@ -18,9 +18,21 @@ mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.
 
 Machine discovery: [`/.well-known/agent-skills/index.json`](/.well-known/agent-skills/index.json) · [`/llms.txt`](/llms.txt) · [`/docs/llms-full.txt`](/docs/llms-full.txt) · [`/SPEC.md`](/SPEC.md) · [`/openapi.json`](/openapi.json) · append `.md` to any `/docs/*` URL.
 
-## 2. Connect MCP (Hosted HTTP or Local Stdio)
+## 2. Connect MCP (Zero-Auth Public Library, Hosted Vault, or Local Stdio)
 
-Both expose the same 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_validate`, `leaf_propose`, `leaf_patch`, `leaf_put`), 3 resources (`leaf://me/study.{leaf,json,md}`), and 2 prompts (`study_passage`, `review_proposals`).
+**Zero-Auth Public Library MCP (`https://interleaf.bible/mcp/public`)** — zero login, read-only access to the 49-pack Open `.leaf` Library, full Interleaf QL (`verses` + `strongs =`, commentaries, chains, xrefs), 13,282 Greek/Hebrew Strong's entries, BSB/KJV interlinear, and `.leaf` validation ([Open Library & QL API](/docs/automate/library-api)):
+
+```json
+{
+  "mcpServers": {
+    "interleaf-library": {
+      "url": "https://interleaf.bible/mcp/public"
+    }
+  }
+}
+```
+
+**Personal Study Vault MCP (Hosted HTTP or Local Stdio)** — exposes 8 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `library_query`, `leaf_validate`, `leaf_propose`, `leaf_patch`, `leaf_put`), 3 resources (`leaf://me/study.{leaf,json,md}`), and 2 prompts (`study_passage`, `review_proposals`).
 
 **Hosted Streamable HTTP (`https://account.route.bible/mcp`)** — auto-discovers OAuth 2.1 + PKCE via RFC 9728 `/.well-known/oauth-protected-resource` + stateless `POST /oauth/register`, or accepts a Bearer PAT:
 
@@ -79,5 +91,5 @@ interleaf query study.leaf 'artifacts where trusted = false' --json
 
 ## 5. Open `.leaf` Datasets & Registry Manifest
 
-- **Open `.leaf` Library (49 packs, 325,305 notes, 406,610 xrefs, 8,526 chains):** [GitHub (`dpshde/interleaf-library`)](https://github.com/dpshde/interleaf-library) · [Hugging Face Parquet (`dpshade22/open-bible-commentaries`)](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) · [`/library/catalog.json`](https://interleaf.bible/library/catalog.json)
+- **Open `.leaf` Library & Public QL API (49 packs, 325,305 notes, 406,610 xrefs, 8,526 chains, Strong's lexicon & interlinear):** [Open Library & QL API Docs](/docs/automate/library-api) · [GitHub (`dpshde/interleaf-library`)](https://github.com/dpshde/interleaf-library) · [Hugging Face Parquet (`dpshade22/open-bible-commentaries`)](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) · [`/v1/library/catalog`](https://interleaf.bible/v1/library/catalog)
 - **Official MCP Registry manifest:** [`server.json`](https://github.com/dpshde/interleaf/blob/main/server.json) (`io.github.dpshde/interleaf`) · **Context7 config:** [`context7.json`](https://github.com/dpshde/interleaf/blob/main/context7.json)
