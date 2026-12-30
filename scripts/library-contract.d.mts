@@ -19,7 +19,6 @@ export declare const LIBRARY_PASSAGE_TARGETS: readonly [
 
 export declare const LIBRARY_API_LIMITS: {
   readonly maxQueryLength: 512;
-  readonly maxInlineLeafBytes: 65536;
   readonly maxPostBodyBytes: 98304;
   readonly maxChaptersPerQuery: 12;
   readonly maxPackFilesPerQuery: 12;

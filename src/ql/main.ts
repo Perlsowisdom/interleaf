@@ -7,7 +7,6 @@ import { splitNoteEmphasis } from "../core/note-emphasis";
 import { callWasm, initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
 import {
   buildCopySnippet,
-  DEFAULT_OVERLAY_LEAF,
   escapeHtml,
   formatActorDisplay,
   getAgentSetup,
@@ -116,12 +115,6 @@ const packsListEl = document.getElementById("ql-packs-list") as HTMLDivElement;
 const packsClearBtn = document.getElementById("ql-packs-clear") as HTMLButtonElement;
 const packsApplyBtn = document.getElementById("ql-packs-apply") as HTMLButtonElement;
 const langSelect = document.getElementById("ql-lang-select") as HTMLSelectElement;
-const overlayToggle = document.getElementById("ql-overlay-toggle") as HTMLButtonElement;
-const overlayDrawer = document.getElementById("ql-overlay-drawer") as HTMLDivElement;
-const overlayTextarea = document.getElementById("ql-overlay-textarea") as HTMLTextAreaElement;
-const overlayStatus = document.getElementById("ql-overlay-status") as HTMLSpanElement;
-const overlayClear = document.getElementById("ql-overlay-clear") as HTMLButtonElement;
-const overlaySample = document.getElementById("ql-overlay-sample") as HTMLButtonElement;
 const copyMcpUrlBtn = document.getElementById("ql-copy-mcp-url") as HTMLButtonElement;
 const agentToggleBtn = document.getElementById("ql-agent-toggle") as HTMLButtonElement;
 const agentCloseBtn = document.getElementById("ql-agent-close") as HTMLButtonElement;
@@ -165,10 +158,6 @@ let lastClientMs = 0;
 let lastLeafText: string | null = null;
 let lastSnippetCtx: SnippetContext | null = null;
 let inflightAbort: AbortController | null = null;
-
-function isOverlayActive(): boolean {
-  return mode === "query" && !overlayDrawer.hidden && overlayTextarea.value.trim().length > 0;
-}
 
 function getPresetsForMode(m: QlMode): readonly QlPreset[] {
   if (m === "query") return QUERY_PRESETS;
@@ -325,7 +314,6 @@ function syncModeChrome(): void {
     btn.setAttribute("aria-selected", String(btn.dataset.mode === mode));
   }
   const showPacks = mode === "query" || mode === "passage";
-  const showOverlay = mode === "query";
   const showLang = mode === "lexicon";
 
   packsToggle.hidden = !showPacks;
@@ -333,12 +321,7 @@ function syncModeChrome(): void {
     packsDrawer.hidden = true;
     packsToggle.setAttribute("aria-expanded", "false");
   }
-  overlayToggle.hidden = !showOverlay;
   langSelect.hidden = !showLang;
-  if (!showOverlay) {
-    overlayDrawer.hidden = true;
-    overlayToggle.setAttribute("aria-expanded", "false");
-  }
 
   const placeholders: Record<QlMode, string> = {
     query: "notes where ref in (ACT.4, ROM.8, 1CO.2, EPH.1) and strongs = G4309 group by by",
@@ -435,58 +418,13 @@ function validateInputLocally(): boolean {
   return true;
 }
 
-function validateOverlayLocally(): void {
-  const text = overlayTextarea.value.trim();
-  if (!text) {
-    overlayStatus.textContent = "Your .leaf notes";
-    return;
-  }
-  if (!isWasmReady()) {
-    overlayStatus.textContent = "Your .leaf notes";
-    return;
-  }
-  const doc = JSON.parse(callWasm("wasm_parse_document", text)) as {
-    diagnostics?: { severity: string; line: number; code: string; message: string }[];
-  };
-  const errs = (doc.diagnostics ?? []).filter((d) => d.severity === "error");
-  if (errs.length > 0) {
-    const e = errs[0];
-    overlayStatus.textContent = `Line ${e.line} (${e.code}): ${e.message}`;
-  } else {
-    overlayStatus.textContent = "Your .leaf notes";
-  }
-}
-
 function buildRequestSpec(forceLeaf = false): SnippetContext {
   const raw = mainInput.value.trim();
   const packs = getSelectedPacksCsv();
   const limit = Math.max(1, Math.min(500, queryLimit || 250));
   const lang = langSelect.value;
-  const overlayLeaf = isOverlayActive() ? overlayTextarea.value : "";
 
   if (mode === "query") {
-    if (overlayLeaf) {
-      const packsArr = packs.split(",").map((s) => s.trim()).filter(Boolean);
-      const postPayload: Record<string, unknown> = {
-        query: raw,
-        leaf: overlayLeaf,
-        limit,
-        ...(packsArr.length > 0 ? { packs: packsArr } : {}),
-        ...(forceLeaf ? { format: "leaf" } : {}),
-      };
-      return {
-        origin: API_ORIGIN,
-        mode,
-        input: raw,
-        packs,
-        limit,
-        lang,
-        overlayLeaf,
-        endpointUrl: `${API_ORIGIN}/v1/library/query`,
-        isPost: true,
-        postPayload,
-      };
-    }
     const u = new URL(`${API_ORIGIN}/v1/library/query`);
     u.searchParams.set("q", raw);
     if (packs) u.searchParams.set("packs", packs);
@@ -499,10 +437,7 @@ function buildRequestSpec(forceLeaf = false): SnippetContext {
       packs,
       limit,
       lang,
-      overlayLeaf: "",
       endpointUrl: u.toString(),
-      isPost: false,
-      postPayload: null,
     };
   }
 
@@ -518,10 +453,7 @@ function buildRequestSpec(forceLeaf = false): SnippetContext {
       packs,
       limit,
       lang,
-      overlayLeaf: "",
       endpointUrl: u.toString(),
-      isPost: false,
-      postPayload: null,
     };
   }
 
@@ -542,10 +474,7 @@ function buildRequestSpec(forceLeaf = false): SnippetContext {
       packs: "",
       limit,
       lang,
-      overlayLeaf: "",
       endpointUrl: u.toString(),
-      isPost: false,
-      postPayload: null,
     };
   }
 
@@ -559,10 +488,7 @@ function buildRequestSpec(forceLeaf = false): SnippetContext {
       packs: "",
       limit,
       lang: "",
-      overlayLeaf: "",
       endpointUrl: u.toString(),
-      isPost: false,
-      postPayload: null,
     };
   }
 
@@ -576,10 +502,7 @@ function buildRequestSpec(forceLeaf = false): SnippetContext {
     packs: "",
     limit,
     lang: "",
-    overlayLeaf: "",
     endpointUrl: u.toString(),
-    isPost: false,
-    postPayload: null,
   };
 }
 
@@ -635,17 +558,7 @@ async function runActiveQuery(preserveGroup = false): Promise<void> {
 
   const t0 = performance.now();
   try {
-    const res = await fetch(
-      spec.endpointUrl,
-      spec.isPost && spec.postPayload
-        ? {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(spec.postPayload),
-            signal: inflightAbort.signal,
-          }
-        : { method: "GET", signal: inflightAbort.signal },
-    );
+    const res = await fetch(spec.endpointUrl, { method: "GET", signal: inflightAbort.signal });
     lastStatus = res.status;
     lastClientMs = Math.round(performance.now() - t0);
     lastData = (await res.json()) as QlApiResponse;
@@ -670,16 +583,7 @@ async function fetchLeafView(): Promise<void> {
   const spec = buildRequestSpec(true);
   panelLeaf.innerHTML = '<div class="ql-pre hl-comment">Loading .leaf output...</div>';
   try {
-    const res = await fetch(
-      spec.endpointUrl,
-      spec.isPost && spec.postPayload
-        ? {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Accept: "text/plain" },
-            body: JSON.stringify(spec.postPayload),
-          }
-        : { method: "GET", headers: { Accept: "text/plain" } },
-    );
+    const res = await fetch(spec.endpointUrl, { method: "GET", headers: { Accept: "text/plain" } });
     lastLeafText = await res.text();
     renderLeafPanel();
   } catch (err) {
@@ -1044,15 +948,6 @@ function applyPreset(p: QlPreset): void {
   setSelectedPacksFromCsv(p.packs ?? "");
   queryLimit = p.limit ?? 250;
   langSelect.value = p.lang ?? "";
-  if (p.overlay) {
-    overlayTextarea.value = p.overlay;
-    overlayDrawer.hidden = false;
-    overlayToggle.setAttribute("aria-expanded", "true");
-    validateOverlayLocally();
-  } else {
-    overlayDrawer.hidden = true;
-    overlayToggle.setAttribute("aria-expanded", "false");
-  }
   syncModeChrome();
   void runActiveQuery();
 }
@@ -1207,26 +1102,6 @@ agentCopySnippetBtn.addEventListener("click", () => {
 
 langSelect.addEventListener("change", () => void runActiveQuery());
 runBtn.addEventListener("click", () => void runActiveQuery());
-
-overlayToggle.addEventListener("click", () => {
-  const open = overlayDrawer.hidden;
-  overlayDrawer.hidden = !open;
-  overlayToggle.setAttribute("aria-expanded", String(open));
-  if (open && !overlayTextarea.value.trim()) {
-    overlayTextarea.value = DEFAULT_OVERLAY_LEAF;
-  }
-  validateOverlayLocally();
-});
-
-overlayTextarea.addEventListener("input", () => validateOverlayLocally());
-overlayClear.addEventListener("click", () => {
-  overlayTextarea.value = "";
-  validateOverlayLocally();
-});
-overlaySample.addEventListener("click", () => {
-  overlayTextarea.value = DEFAULT_OVERLAY_LEAF;
-  validateOverlayLocally();
-});
 
 shareBtn.addEventListener("click", () => {
   syncUrlState();
@@ -1425,7 +1300,6 @@ function boot(): void {
     void initInterleafWasm()
       .then(() => {
         validateInputLocally();
-        if (!overlayDrawer.hidden) validateOverlayLocally();
       })
       .catch(() => {
         // Server still validates via Rust WASM if browser WASM is disabled

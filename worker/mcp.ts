@@ -121,7 +121,7 @@ export const MCP_TOOLS = [
   {
     name: "library_query",
     description:
-      "SQL for Scripture + Personal Study: evaluate full Interleaf QL via single-source Rust WASM over the 31,086-verse BSB/KJV+Strong's corpus, 49 open `.leaf` packs, and optional inline `.leaf`. Recipes: `verses where ref in ROM.8 and strongs = G4151`; `notes where ref in ROM.8 and text contains \"adoption\" group by by`; `xrefs where NT -> OT and rel = fulfills limit 50`; `chains where links in ISA.53`; `notes where by = source:augustine* and text contains \"grace\"`. Grammar (avoid E016): targets `verses|chapters|notes|xrefs|chains|marks|artifacts`; uppercase USFM refs (`ROM.8`); `strongs = G4151|H2617`; `by = source:*`; `group by book|by|file|rel|tag`.",
+      "Open Scripture study query engine: evaluate full Interleaf QL via single-source Rust WASM over the 31,086-verse BSB/KJV+Strong's corpus and 54 open `.leaf` packs. Recipes: `verses where ref in ROM.8 and strongs = G4151`; `notes where ref in ROM.8 and text contains \"adoption\" group by by`; `xrefs where NT -> OT and rel = quotes limit 50`; `chains where links in ISA.53`; `notes where by = source:augustine* and text contains \"grace\"`. Grammar (avoid E016): targets `verses|chapters|notes|xrefs|chains|marks|artifacts`; uppercase USFM refs (`ROM.8`); `strongs = G4151|H2617`; `by = source:*`; `group by book|by|file|rel|tag`.",
     inputSchema: {
       type: "object",
       required: ["query"],
@@ -136,10 +136,6 @@ export const MCP_TOOLS = [
           type: "string",
           enum: ["commentaries", "church-fathers", "creeds", "study-notes", "xrefs"],
           description: "Optional category filter.",
-        },
-        leaf: {
-          type: "string",
-          description: "Optional inline `.leaf` snippet (up to 64 KB) merged alongside library results.",
         },
         limit: {
           type: "integer",
@@ -371,16 +367,12 @@ async function handleToolCall(
     const packs = Array.isArray(args.packs)
       ? args.packs.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => p.trim().toLowerCase())
       : null;
-    const explicitEmptyPacks = Array.isArray(args.packs) && args.packs.length === 0;
     const category = typeof args.category === "string" ? args.category : null;
-    const inlineLeaf = typeof args.leaf === "string" ? args.leaf : null;
     const limit = typeof args.limit === "number" ? args.limit : 50;
     const exec = await executePublicLibraryQuery(libraryEnv ?? {}, {
       query,
       packs,
-      explicitEmptyPacks,
       category,
-      inlineLeaf,
       limit,
     });
     if (exec.status !== 200 || !exec.result) {

@@ -2,7 +2,7 @@
  * Zero-auth Public Read-Only Streamable HTTP MCP Server (`/mcp/public`).
  *
  * Lets any LLM client (Claude, Cursor, ChatGPT, Antigravity, custom agents) query
- * the 49-pack Open `.leaf` Library, run full Interleaf QL, look up 13,282 Greek/Hebrew
+ * the 54-pack Open `.leaf` Library, run full Interleaf QL, look up 13,282 Greek/Hebrew
  * Strong's lexicon entries, inspect word-level BSB/KJV interlinear alignments, and
  * validate `.leaf` snippets with ZERO login or API key.
  *
@@ -48,7 +48,6 @@ const PUBLIC_MCP_INSTRUCTIONS = [
   "(3) Whole-Bible OT-in-NT quotations: `xrefs where NT -> OT and rel = quotes limit 50`.",
   "(4) Whole-Bible topical/confessional chains: `chains where links in ISA.53 limit 25`.",
   "(5) Author-wide search: `notes where by = source:augustine* and text contains \"grace\" limit 25`.",
-  "(6) Overlay personal `.leaf` notes with historical commentaries via POST `leaf` parameter.",
   "QL syntax hints (avoid E016): Targets are `verses|chapters|marks|xrefs|notes|reads|artifacts|chains|drafts`. Use uppercase 3-letter USFM book codes (`ROM.8`, `PSA.23`, `1CO.15`), `#tag` for tags, `source:<id>` / `human:<id>` / `ai:<model>` for `by`, `strongs = G4151|H2617`, `text contains \"...\"`, `group by book|by|file|rel|tag|kind`, `order by ref|by|date|file`, `limit N`.",
   "For authenticated personal read/write `.leaf` study vaults (OAuth 2.1 + PKCE), connect to `/mcp`.",
 ].join(" ");
@@ -100,7 +99,7 @@ export const PUBLIC_MCP_TOOLS = [
   {
     name: "library_query",
     description:
-      "SQL for Scripture + Personal Study: evaluate full Interleaf Query Language (QL) via single-source Rust WASM over the 31,086-verse BSB/KJV+Strong's corpus, 54 open `.leaf` packs, and optional caller inline `.leaf`. Recipes: (1) `verses where ref in ROM.8 and strongs = G4151`; (2) `verses where strongs = H2617 group by book`; (3) `notes where ref in ROM.8 and text contains \"adoption\" group by by`; (4) `xrefs where NT -> OT and rel = quotes limit 50`; (5) `chains where links in ISA.53 limit 25`; (6) `notes where by = source:augustine* and text contains \"grace\" limit 25`. Grammar (avoid E016): `<target> [where <expr>] [group by <field>] [order by <field>] [limit <n>]`; targets: `verses|chapters|notes|xrefs|chains|marks|reads|artifacts`; fields: `ref|links|book|testament|section|by|actor|tag|rel|strongs|word|entity|text|text[KJV]|file`.",
+      "Open Scripture study query engine: evaluate full Interleaf Query Language (QL) via single-source Rust WASM over the 31,086-verse BSB/KJV+Strong's corpus and 54 open `.leaf` packs. Recipes: (1) `verses where ref in ROM.8 and strongs = G4151`; (2) `verses where strongs = H2617 group by book`; (3) `notes where ref in ROM.8 and text contains \"adoption\" group by by`; (4) `xrefs where NT -> OT and rel = quotes limit 50`; (5) `chains where links in ISA.53 limit 25`; (6) `notes where by = source:augustine* and text contains \"grace\" limit 25`. Grammar (avoid E016): `<target> [where <expr>] [group by <field>] [order by <field>] [limit <n>]`; targets: `verses|chapters|notes|xrefs|chains|marks|reads|artifacts`; fields: `ref|links|book|testament|section|by|actor|tag|rel|strongs|word|entity|text|text[KJV]|file`.",
     inputSchema: {
       type: "object",
       required: ["query"],
@@ -109,13 +108,12 @@ export const PUBLIC_MCP_TOOLS = [
         packs: {
           type: "array",
           items: { type: "string" },
-          description: "Optional pack IDs (omit for automatic chapter/global/author routing; pass `[]` for inline-only).",
+          description: "Optional pack IDs (omit for automatic chapter/global/author routing).",
         },
         category: {
           type: "string",
           enum: ["commentaries", "church-fathers", "creeds", "study-notes", "xrefs"],
         },
-        leaf: { type: "string", maxLength: 65536, description: "Optional inline `.leaf` snippet merged with results." },
         limit: { type: "integer", minimum: 1, maximum: 500, default: 50 },
       },
       additionalProperties: false,
@@ -279,17 +277,12 @@ async function runPublicTool(
     const packs = Array.isArray(args.packs)
       ? args.packs.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => p.trim().toLowerCase())
       : null;
-    const explicitEmptyPacks = Array.isArray(args.packs) && args.packs.length === 0;
     const category = typeof args.category === "string" ? args.category : null;
-    const inlineLeaf = typeof args.leaf === "string" ? args.leaf : null;
-    const hasInline = Boolean(inlineLeaf && inlineLeaf.trim().length > 0);
     const limit = typeof args.limit === "number" ? args.limit : 50;
     const exec = await executePublicLibraryQuery(env, {
       query,
       packs,
-      explicitEmptyPacks,
       category,
-      inlineLeaf,
       limit,
     });
     const ok = exec.status === 200 && Boolean(exec.result);
@@ -306,7 +299,7 @@ async function runPublicTool(
         ok,
         mode: exec.meta?.mode ?? "none",
         target: exec.result?.target ?? "",
-        inline: hasInline,
+        inline: false,
         total: exec.result?.totalBeforeLimit ?? 0,
         q: sanitizeQueryPreview(query),
         err: classifyApiError(exec.status, exec.error),

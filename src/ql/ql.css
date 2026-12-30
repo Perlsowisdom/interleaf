@@ -712,21 +712,6 @@ textarea {
   flex-shrink: 0;
 }
 
-.ql-overlay-textarea {
-  width: 100%;
-  min-height: 110px;
-  padding: 10px 12px;
-  border: 1px solid var(--ql-rule-strong);
-  border-radius: 4px;
-  color-scheme: dark;
-  background: var(--w-sumi-surface);
-  color: var(--w-sumi-text);
-  font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.55;
-  resize: vertical;
-}
-
 /* Example presets */
 .ql-presets {
   display: flex;

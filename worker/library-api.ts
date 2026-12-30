@@ -1,15 +1,15 @@
 /**
  * Public Interleaf Open Library & Full Interleaf QL API (`/v1/library/*`).
  *
- * Serves the 49-pack (~260 MB) Open `.leaf` Library from Cloudflare R2 (`LIBRARY_BUCKET`)
+ * Serves the 54-pack (~270 MB) Open `.leaf` Library from Cloudflare R2 (`LIBRARY_BUCKET`)
  * using pre-built per-chapter shards (`chapters/<BOOK>.<CH>.leaf.gz`) + pack files,
  * evaluated exclusively through the single-source Rust WASM engine (`interleaf_wasm.wasm`).
  *
  * Guardrails:
  *   - Edge Cache API (`caches.default`) on all GET routes with allowlisted canonical cache keys
- *   - Native Cloudflare Rate Limiting (`LIBRARY_GET_RL`, `LIBRARY_POST_RL`) + in-isolate fallback
+ *   - Native Cloudflare Rate Limiting (`LIBRARY_GET_RL`) + in-isolate fallback
  *   - Strict resource caps preventing Worker OOM & R2 Class B spikes (max 12 R2 reads, 8 MB raw,
- *     64 KB inline `.leaf`, 512-char query, 500 items/response)
+ *     512-char query, 500 items/response)
  */
 
 import {
@@ -353,12 +353,11 @@ function clientIpFromRequest(request: Request): string {
 async function checkRateLimit(
   request: Request,
   env: LibraryApiEnv,
-  kind: "get" | "post",
 ): Promise<{ ok: boolean; limit: number; retryAfter: number }> {
-  const limit = kind === "post" ? LIBRARY_API_LIMITS.postRateLimitPerMinute : LIBRARY_API_LIMITS.getRateLimitPerMinute;
+  const limit = LIBRARY_API_LIMITS.getRateLimitPerMinute;
   const ip = clientIpFromRequest(request);
-  const key = `lib:${kind}:${ip}`;
-  const binding = kind === "post" ? env.LIBRARY_POST_RL : env.LIBRARY_GET_RL;
+  const key = `lib:get:${ip}`;
+  const binding = env.LIBRARY_GET_RL;
 
   if (binding) {
     try {
@@ -1164,9 +1163,7 @@ function formatQueryItemsAsLeaf(
 export interface LibraryQueryParams {
   readonly query: string;
   readonly packs?: readonly string[] | null;
-  readonly explicitEmptyPacks?: boolean;
   readonly category?: string | null;
-  readonly inlineLeaf?: string | null;
   readonly limit?: number;
   readonly includeSourceFiles?: boolean;
   readonly cacheOrigin?: string;
@@ -1185,7 +1182,7 @@ export interface LibraryQueryExecution {
   readonly groups?: readonly { readonly key: string; readonly count: number }[];
   readonly meta?: {
     readonly engine: "interleaf-core-wasm";
-    readonly mode: "corpus" | "chapters" | "packs" | "global-chains" | "global-xrefs" | "inline";
+    readonly mode: "corpus" | "chapters" | "packs" | "global-chains" | "global-xrefs";
     readonly chapters: readonly string[];
     readonly packsScanned: number;
     readonly r2Reads: number;
@@ -1215,16 +1212,6 @@ export async function executePublicLibraryQuery(
     return {
       status: 400,
       error: `Query exceeds maximum length of ${LIBRARY_API_LIMITS.maxQueryLength} characters.`,
-      limits: LIBRARY_API_LIMITS,
-    };
-  }
-
-  const inlineLeaf = params.inlineLeaf ?? "";
-  const inlineBytes = inlineLeaf ? new TextEncoder().encode(inlineLeaf).length : 0;
-  if (inlineBytes > LIBRARY_API_LIMITS.maxInlineLeafBytes) {
-    return {
-      status: 413,
-      error: `Inline 'leaf' exceeds maximum size of ${LIBRARY_API_LIMITS.maxInlineLeafBytes} bytes (64 KB).`,
       limits: LIBRARY_API_LIMITS,
     };
   }
@@ -1263,37 +1250,6 @@ export async function executePublicLibraryQuery(
     };
   }
 
-  // Mode 1: Inline-only QL evaluation (`packs: []` with `leaf` provided, 0 R2 reads!)
-  if (params.explicitEmptyPacks && inlineLeaf.trim().length > 0) {
-    const files = [{ name: "inline.leaf", source: inlineLeaf }];
-    const tWasm0 = Date.now();
-    const result = evaluateQueryFilesWasm(files, effectiveQuery);
-    const wasmMs = Date.now() - tWasm0;
-    if (!result.ok) {
-      return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
-    }
-    return {
-      status: 200,
-      query: effectiveQuery,
-      result,
-      ...(params.includeSourceFiles ? { sourceFiles: files } : {}),
-      groups: summarizeGroups(result.items, result.groupBy),
-      meta: {
-        engine: "interleaf-core-wasm",
-        mode: "inline",
-        chapters: [],
-        packsScanned: 1,
-        r2Reads: 0,
-        rawBytesEvaluated: inlineBytes,
-        elapsedMs: Date.now() - t0,
-        ioMs: 0,
-        wasmMs,
-        shardCache: "none",
-        limits: LIBRARY_API_LIMITS,
-      },
-    };
-  }
-
   if (!env.LIBRARY_BUCKET && !env.ASSETS) {
     return { status: 503, error: "Open .leaf library storage is not configured on this server." };
   }
@@ -1312,7 +1268,7 @@ export async function executePublicLibraryQuery(
     books: hints.books.length > 0 && hints.books.length <= 6 ? hints.books : undefined,
   };
 
-  // Mode 1a: Full-Bible or scoped BSB + Strong's Scripture corpus QL (`verses where ...` / `chapters where ...`)
+  // Mode 1: Full-Bible or scoped BSB + Strong's Scripture corpus QL (`verses where ...` / `chapters where ...`)
   if ((parts.target === "verses" || parts.target === "chapters") && !hasExplicitPackOrCat) {
     const tIo0 = Date.now();
     const cRes = await ensureScopedCorpusLoaded(env.LIBRARY_BUCKET, corpusScope, shardOpts);
@@ -1320,10 +1276,7 @@ export async function executePublicLibraryQuery(
     if (!cRes.loaded) {
       return { status: 503, error: "BSB + Strong's Scripture corpus index is currently unavailable." };
     }
-    const files =
-      inlineLeaf.trim().length > 0
-        ? [{ name: "inline.leaf", source: inlineLeaf }]
-        : [{ name: "corpus.leaf", source: "v11n eng\n" }];
+    const files = [{ name: "corpus.leaf", source: "v11n eng\n" }];
     const tWasm0 = Date.now();
     const result = evaluateQueryFilesWasm(files, effectiveQuery);
     const wasmMs = Date.now() - tWasm0;
@@ -1339,9 +1292,9 @@ export async function executePublicLibraryQuery(
         engine: "interleaf-core-wasm",
         mode: "corpus",
         chapters: [],
-        packsScanned: inlineLeaf.trim().length > 0 ? 1 : 0,
+        packsScanned: 0,
         r2Reads: cRes.r2Reads,
-        rawBytesEvaluated: inlineBytes,
+        rawBytesEvaluated: 0,
         elapsedMs: Date.now() - t0,
         ioMs,
         wasmMs,
@@ -1368,7 +1321,7 @@ export async function executePublicLibraryQuery(
   if (chapterCandidates.length > 0) {
     if (warmIdx) {
       const existing = chapterCandidates.filter((ch) => Boolean(warmIdx.chapters[ch]));
-      const est = existing.reduce((s, ch) => s + (warmIdx.chapters[ch]?.rawBytes ?? 0), inlineBytes);
+      const est = existing.reduce((s, ch) => s + (warmIdx.chapters[ch]?.rawBytes ?? 0), 0);
       if (est <= LIBRARY_API_LIMITS.maxRawBytesEvaluated) {
         prefetchChapters = existing;
       }
@@ -1462,10 +1415,6 @@ export async function executePublicLibraryQuery(
         packsScanned = catalog.packs.length;
         files.push({ name: "global-chains.leaf", source: globalText });
       }
-      if (inlineLeaf.trim().length > 0) {
-        packsScanned++;
-        files.push({ name: "inline.leaf", source: inlineLeaf });
-      }
       const tWasm0 = Date.now();
       const result =
         files.length > 0
@@ -1487,7 +1436,7 @@ export async function executePublicLibraryQuery(
           chapters: [],
           packsScanned,
           r2Reads: (chainShard.r2Read ? 1 : 0) + corpusReads,
-          rawBytesEvaluated: globalText.length + inlineBytes,
+          rawBytesEvaluated: globalText.length,
           elapsedMs: Date.now() - t0,
           ioMs,
           wasmMs,
@@ -1508,7 +1457,7 @@ export async function executePublicLibraryQuery(
     const existingChapters = hints.chapters.filter((ch) => Boolean(chapterIdx.chapters[ch]));
     const estimatedBytes = existingChapters.reduce(
       (sum, ch) => sum + (chapterIdx.chapters[ch]?.rawBytes ?? 0),
-      inlineBytes,
+      0,
     );
     if (estimatedBytes > LIBRARY_API_LIMITS.maxRawBytesEvaluated) {
       return {
@@ -1546,7 +1495,7 @@ export async function executePublicLibraryQuery(
     );
 
     const files: { name: string; source: string }[] = [];
-    let rawBytesEvaluated = inlineBytes;
+    let rawBytesEvaluated = 0;
     const packIdsSeen = new Set<string>();
     let chapterR2Reads = 0;
 
@@ -1570,10 +1519,6 @@ export async function executePublicLibraryQuery(
         for (const pid of chapterIdx.chapters[chKey]?.packs ?? []) packIdsSeen.add(pid);
         files.push({ name: `${chKey}.leaf`, source: effectiveText });
       }
-    }
-    if (inlineLeaf.trim().length > 0) {
-      packIdsSeen.add("inline");
-      files.push({ name: "inline.leaf", source: inlineLeaf });
     }
 
     const tWasm0 = Date.now();
@@ -1626,10 +1571,6 @@ export async function executePublicLibraryQuery(
         packsScanned = catalog.packs.length;
         files.push({ name: "global-xrefs.leaf", source: globalText });
       }
-      if (inlineLeaf.trim().length > 0) {
-        packsScanned++;
-        files.push({ name: "inline.leaf", source: inlineLeaf });
-      }
       const tWasm0 = Date.now();
       const result =
         files.length > 0
@@ -1651,7 +1592,7 @@ export async function executePublicLibraryQuery(
           chapters: [],
           packsScanned,
           r2Reads: (xrefShard.r2Read ? 1 : 0) + corpusReads,
-          rawBytesEvaluated: globalText.length + inlineBytes,
+          rawBytesEvaluated: globalText.length,
           elapsedMs: Date.now() - t0,
           ioMs,
           wasmMs,
@@ -1699,7 +1640,7 @@ export async function executePublicLibraryQuery(
       };
     }
 
-    const plannedBytes = targetFiles.reduce((s, f) => s + f.rawBytes, inlineBytes);
+    const plannedBytes = targetFiles.reduce((s, f) => s + f.rawBytes, 0);
     if (plannedBytes > LIBRARY_API_LIMITS.maxRawBytesEvaluated) {
       return {
         status: 422,
@@ -1716,7 +1657,7 @@ export async function executePublicLibraryQuery(
     );
     ioMs += Date.now() - tIoExtra0;
     const files: { name: string; source: string }[] = [];
-    let rawBytesEvaluated = inlineBytes;
+    let rawBytesEvaluated = 0;
     let packR2Reads = 0;
     for (let i = 0; i < targetFiles.length; i++) {
       const shard = loaded[i];
@@ -1726,9 +1667,6 @@ export async function executePublicLibraryQuery(
       if (!txt) continue;
       rawBytesEvaluated += txt.length;
       files.push({ name: targetFiles[i].packId, source: txt });
-    }
-    if (inlineLeaf.trim().length > 0) {
-      files.push({ name: "inline.leaf", source: inlineLeaf });
     }
 
     const tWasm0 = Date.now();
@@ -1928,12 +1866,18 @@ export async function handlePublicLibraryApiRoute(
   env: LibraryApiEnv,
   ctx?: { waitUntil?: (p: Promise<unknown>) => void },
 ): Promise<Response> {
+  const pathname = url.pathname.replace(/\/+$/, "");
   if (request.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: corsHeaders() });
+    return new Response(null, {
+      status: 204,
+      headers:
+        pathname === "/v1/library/event"
+          ? corsHeaders({ "Access-Control-Allow-Methods": "POST, OPTIONS" })
+          : corsHeaders(),
+    });
   }
 
   const isGetOrHead = request.method === "GET" || request.method === "HEAD";
-  const pathname = url.pathname.replace(/\/+$/, "");
   const reqStart = Date.now();
   const src = normalizeLibrarySource(request);
   const originHost = normalizeOriginHost(request);
@@ -1945,7 +1889,7 @@ export async function handlePublicLibraryApiRoute(
     if (request.method !== "POST") {
       return new Response(null, { status: 405, headers: corsHeaders({ Allow: "POST, OPTIONS" }) });
     }
-    const rl = await checkRateLimit(request, env, "get");
+    const rl = await checkRateLimit(request, env);
     if (rl.ok) {
       let action = (url.searchParams.get("a") ?? "").trim().toLowerCase();
       let detail = sanitizeUiDetail(url.searchParams.get("d"));
@@ -2011,7 +1955,7 @@ export async function handlePublicLibraryApiRoute(
       }
     }
 
-    const rl = await checkRateLimit(request, env, "get");
+    const rl = await checkRateLimit(request, env);
     if (!rl.ok) {
       emitLibraryTelemetry({
         ev: "lib_api",
@@ -2135,7 +2079,7 @@ export async function handlePublicLibraryApiRoute(
       }
     }
 
-    const rl = await checkRateLimit(request, env, "get");
+    const rl = await checkRateLimit(request, env);
     if (!rl.ok) {
       emitLibraryTelemetry({
         ev: "lib_api",
@@ -2285,7 +2229,7 @@ export async function handlePublicLibraryApiRoute(
       }
     }
 
-    const rl = await checkRateLimit(request, env, "get");
+    const rl = await checkRateLimit(request, env);
     if (!rl.ok) {
       emitLibraryTelemetry({
         ev: "lib_api",
@@ -2463,7 +2407,7 @@ export async function handlePublicLibraryApiRoute(
       }
     }
 
-    const rl = await checkRateLimit(request, env, "get");
+    const rl = await checkRateLimit(request, env);
     if (!rl.ok) {
       emitLibraryTelemetry({
         ev: "lib_api",
@@ -2542,68 +2486,43 @@ export async function handlePublicLibraryApiRoute(
     return request.method === "HEAD" ? new Response(null, { status: resp.status, headers: resp.headers }) : resp;
   }
 
-  // 3. GET / POST /v1/library/query
+  // 3. GET /v1/library/query
   if (pathname === "/v1/library/query") {
-    if (isGetOrHead) {
-      const q = (url.searchParams.get("q") ?? url.searchParams.get("query") ?? "").trim();
-      const packs = parsePacksList(url.searchParams.get("packs"));
-      const category = (url.searchParams.get("category") ?? "").trim().toLowerCase() || null;
-      const limitParam = url.searchParams.get("limit");
-      const limit = limitParam ? clampLimit(limitParam) : undefined;
-      const format = resolveFormat(url.searchParams.get("format"), request.headers.get("accept"));
-      const qPreview = sanitizeQueryPreview(q);
-      const hasStrongs = /\bstrongs\b/i.test(q);
-      const hasGroupBy = /\bgroup\s+by\b/i.test(q);
+    if (!isGetOrHead) {
+      return jsonResponse({ ok: false, error: "Method Not Allowed" }, 405, { Allow: "GET, HEAD, OPTIONS" });
+    }
+    const q = (url.searchParams.get("q") ?? url.searchParams.get("query") ?? "").trim();
+    const packs = parsePacksList(url.searchParams.get("packs"));
+    const category = (url.searchParams.get("category") ?? "").trim().toLowerCase() || null;
+    const limitParam = url.searchParams.get("limit");
+    const limit = limitParam ? clampLimit(limitParam) : undefined;
+    const format = resolveFormat(url.searchParams.get("format"), request.headers.get("accept"));
+    const qPreview = sanitizeQueryPreview(q);
+    const hasStrongs = /\bstrongs\b/i.test(q);
+    const hasGroupBy = /\bgroup\s+by\b/i.test(q);
 
-      const cache = getEdgeCache();
-      const cacheKey = buildCanonicalCacheKey(url.origin, "/v1/library/query", [
-        ["q", q],
-        ["packs", packs ? [...packs].sort().join(",") : ""],
-        ["category", category ?? ""],
-        ["limit", limit ? String(limit) : ""],
-        ["format", format],
-      ]);
-      if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength) {
-        const hit = await cache.match(cacheKey);
-        if (hit) {
-          emitLibraryTelemetry({
-            ev: "lib_api",
-            route: "query",
-            method: request.method,
-            status: hit.status,
-            cache: "hit",
-            src,
-            origin: originHost,
-            format,
-            mode: "cached",
-            target: q.split(/\s+/)[0]?.toLowerCase() ?? "",
-            strongs: hasStrongs,
-            grouped: hasGroupBy,
-            inline: false,
-            packCount: packs?.length ?? 0,
-            r2Reads: 0,
-            total: 0,
-            ms: Date.now() - reqStart,
-            q: qPreview,
-            err: classifyApiError(hit.status),
-          });
-          return request.method === "HEAD" ? new Response(null, { status: hit.status, headers: hit.headers }) : hit;
-        }
-      }
-
-      const rl = await checkRateLimit(request, env, "get");
-      if (!rl.ok) {
+    const cache = getEdgeCache();
+    const cacheKey = buildCanonicalCacheKey(url.origin, "/v1/library/query", [
+      ["q", q],
+      ["packs", packs ? [...packs].sort().join(",") : ""],
+      ["category", category ?? ""],
+      ["limit", limit ? String(limit) : ""],
+      ["format", format],
+    ]);
+    if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength) {
+      const hit = await cache.match(cacheKey);
+      if (hit) {
         emitLibraryTelemetry({
           ev: "lib_api",
           route: "query",
           method: request.method,
-          status: 429,
-          cache: "bypass",
+          status: hit.status,
+          cache: "hit",
           src,
           origin: originHost,
           format,
-          mode: "none",
-          target: "",
+          mode: "cached",
+          target: q.split(/\s+/)[0]?.toLowerCase() ?? "",
           strongs: hasStrongs,
           grouped: hasGroupBy,
           inline: false,
@@ -2612,225 +2531,84 @@ export async function handlePublicLibraryApiRoute(
           total: 0,
           ms: Date.now() - reqStart,
           q: qPreview,
-          err: "rate_limit",
+          err: classifyApiError(hit.status),
         });
-        return jsonResponse(
-          { ok: false, error: "Rate limit exceeded. Slow down and retry.", retryAfter: rl.retryAfter },
-          429,
-          { "Retry-After": String(rl.retryAfter), "X-RateLimit-Limit": String(rl.limit) },
-        );
+        return request.method === "HEAD" ? new Response(null, { status: hit.status, headers: hit.headers }) : hit;
       }
+    }
 
-      const exec = await executePublicLibraryQuery(env, {
-        query: q,
-        packs,
-        category,
-        limit,
-        includeSourceFiles: format === "leaf",
-        cacheOrigin: url.origin,
-        waitUntil,
-      });
-      const resp = buildExecutionResponse(
-        exec,
-        format,
-        "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400",
-        { "X-RateLimit-Limit": String(rl.limit) },
-      );
+    const rl = await checkRateLimit(request, env);
+    if (!rl.ok) {
       emitLibraryTelemetry({
         ev: "lib_api",
         route: "query",
         method: request.method,
-        status: resp.status,
-        cache: "miss",
-        src,
-        origin: originHost,
-        format,
-        mode: exec.meta?.mode ?? "none",
-        target: exec.result?.target ?? "",
-        strongs: hasStrongs,
-        grouped: Boolean(exec.result?.groupBy ?? hasGroupBy),
-        inline: false,
-        packCount: packs?.length ?? 0,
-        r2Reads: exec.meta?.r2Reads ?? 0,
-        total: exec.result?.totalBeforeLimit ?? 0,
-        ms: Date.now() - reqStart,
-        q: qPreview,
-        err: classifyApiError(resp.status, exec.error),
-      });
-
-      if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength && (resp.status === 200 || resp.status === 400 || resp.status === 422)) {
-        const putP = cache.put(cacheKey, resp.clone());
-        if (ctx?.waitUntil) ctx.waitUntil(putP);
-      }
-      return request.method === "HEAD" ? new Response(null, { status: resp.status, headers: resp.headers }) : resp;
-    }
-
-    if (request.method === "POST") {
-      const rl = await checkRateLimit(request, env, "post");
-      if (!rl.ok) {
-        emitLibraryTelemetry({
-          ev: "lib_api",
-          route: "query",
-          method: "POST",
-          status: 429,
-          cache: "bypass",
-          src,
-          origin: originHost,
-          format: "json",
-          mode: "none",
-          target: "",
-          strongs: false,
-          grouped: false,
-          inline: false,
-          packCount: 0,
-          r2Reads: 0,
-          total: 0,
-          ms: Date.now() - reqStart,
-          q: "",
-          err: "rate_limit",
-        });
-        return jsonResponse(
-          { ok: false, error: "Rate limit exceeded for POST /v1/library/query. Use cacheable GET for public queries or slow down.", retryAfter: rl.retryAfter },
-          429,
-          { "Retry-After": String(rl.retryAfter), "X-RateLimit-Limit": String(rl.limit) },
-        );
-      }
-
-      const rawBody = await request.text();
-      if (new TextEncoder().encode(rawBody).length > LIBRARY_API_LIMITS.maxPostBodyBytes) {
-        emitLibraryTelemetry({
-          ev: "lib_api",
-          route: "query",
-          method: "POST",
-          status: 413,
-          cache: "bypass",
-          src,
-          origin: originHost,
-          format: "json",
-          mode: "none",
-          target: "",
-          strongs: false,
-          grouped: false,
-          inline: true,
-          packCount: 0,
-          r2Reads: 0,
-          total: 0,
-          ms: Date.now() - reqStart,
-          q: "",
-          err: "oversized_413",
-        });
-        return jsonResponse(
-          {
-            ok: false,
-            error: `Request body exceeds maximum size of ${LIBRARY_API_LIMITS.maxPostBodyBytes} bytes (96 KB).`,
-            limits: LIBRARY_API_LIMITS,
-          },
-          413,
-        );
-      }
-
-      let body: Record<string, unknown>;
-      try {
-        const parsed = JSON.parse(rawBody);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          emitLibraryTelemetry({
-            ev: "lib_api",
-            route: "query",
-            method: "POST",
-            status: 400,
-            cache: "bypass",
-            src,
-            origin: originHost,
-            format: "json",
-            mode: "none",
-            target: "",
-            strongs: false,
-            grouped: false,
-            inline: false,
-            packCount: 0,
-            r2Reads: 0,
-            total: 0,
-            ms: Date.now() - reqStart,
-            q: "",
-            err: "bad_json",
-          });
-          return jsonResponse({ ok: false, error: "Body must be a JSON object." }, 400);
-        }
-        body = parsed as Record<string, unknown>;
-      } catch {
-        emitLibraryTelemetry({
-          ev: "lib_api",
-          route: "query",
-          method: "POST",
-          status: 400,
-          cache: "bypass",
-          src,
-          origin: originHost,
-          format: "json",
-          mode: "none",
-          target: "",
-          strongs: false,
-          grouped: false,
-          inline: false,
-          packCount: 0,
-          r2Reads: 0,
-          total: 0,
-          ms: Date.now() - reqStart,
-          q: "",
-          err: "bad_json",
-        });
-        return jsonResponse({ ok: false, error: "Invalid JSON body." }, 400);
-      }
-
-      const query = typeof body.query === "string" ? body.query : typeof body.q === "string" ? body.q : "";
-      const explicitEmptyPacks = Array.isArray(body.packs) && body.packs.length === 0;
-      const packs = parsePacksList(body.packs);
-      const category = typeof body.category === "string" ? body.category.trim().toLowerCase() || null : null;
-      const inlineLeaf = typeof body.leaf === "string" ? body.leaf : null;
-      const hasInline = Boolean(inlineLeaf && inlineLeaf.trim().length > 0);
-      const limit = body.limit !== undefined ? clampLimit(body.limit) : undefined;
-      const format = resolveFormat(
-        typeof body.format === "string" ? body.format : url.searchParams.get("format"),
-        request.headers.get("accept"),
-      );
-
-      const exec = await executePublicLibraryQuery(env, {
-        query,
-        packs,
-        explicitEmptyPacks,
-        category,
-        inlineLeaf,
-        limit,
-        includeSourceFiles: format === "leaf",
-        cacheOrigin: url.origin,
-        waitUntil,
-      });
-      const resp = buildExecutionResponse(exec, format, "no-store", { "X-RateLimit-Limit": String(rl.limit) });
-      emitLibraryTelemetry({
-        ev: "lib_api",
-        route: "query",
-        method: "POST",
-        status: resp.status,
+        status: 429,
         cache: "bypass",
         src,
         origin: originHost,
         format,
-        mode: exec.meta?.mode ?? "none",
-        target: exec.result?.target ?? "",
-        strongs: /\bstrongs\b/i.test(query),
-        grouped: Boolean(exec.result?.groupBy ?? /\bgroup\s+by\b/i.test(query)),
-        inline: hasInline,
+        mode: "none",
+        target: "",
+        strongs: hasStrongs,
+        grouped: hasGroupBy,
+        inline: false,
         packCount: packs?.length ?? 0,
-        r2Reads: exec.meta?.r2Reads ?? 0,
-        total: exec.result?.totalBeforeLimit ?? 0,
+        r2Reads: 0,
+        total: 0,
         ms: Date.now() - reqStart,
-        q: sanitizeQueryPreview(query),
-        err: classifyApiError(resp.status, exec.error),
+        q: qPreview,
+        err: "rate_limit",
       });
-      return resp;
+      return jsonResponse(
+        { ok: false, error: "Rate limit exceeded. Slow down and retry.", retryAfter: rl.retryAfter },
+        429,
+        { "Retry-After": String(rl.retryAfter), "X-RateLimit-Limit": String(rl.limit) },
+      );
     }
 
-    return jsonResponse({ ok: false, error: "Method Not Allowed" }, 405, { Allow: "GET, POST, HEAD, OPTIONS" });
+    const exec = await executePublicLibraryQuery(env, {
+      query: q,
+      packs,
+      category,
+      limit,
+      includeSourceFiles: format === "leaf",
+      cacheOrigin: url.origin,
+      waitUntil,
+    });
+    const resp = buildExecutionResponse(
+      exec,
+      format,
+      "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400",
+      { "X-RateLimit-Limit": String(rl.limit) },
+    );
+    emitLibraryTelemetry({
+      ev: "lib_api",
+      route: "query",
+      method: request.method,
+      status: resp.status,
+      cache: "miss",
+      src,
+      origin: originHost,
+      format,
+      mode: exec.meta?.mode ?? "none",
+      target: exec.result?.target ?? "",
+      strongs: hasStrongs,
+      grouped: Boolean(exec.result?.groupBy ?? hasGroupBy),
+      inline: false,
+      packCount: packs?.length ?? 0,
+      r2Reads: exec.meta?.r2Reads ?? 0,
+      total: exec.result?.totalBeforeLimit ?? 0,
+      ms: Date.now() - reqStart,
+      q: qPreview,
+      err: classifyApiError(resp.status, exec.error),
+    });
+
+    if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength && (resp.status === 200 || resp.status === 400 || resp.status === 422)) {
+      const putP = cache.put(cacheKey, resp.clone());
+      if (ctx?.waitUntil) ctx.waitUntil(putP);
+    }
+    return request.method === "HEAD" ? new Response(null, { status: resp.status, headers: resp.headers }) : resp;
   }
 
   return jsonResponse({ ok: false, error: "Not Found" }, 404);

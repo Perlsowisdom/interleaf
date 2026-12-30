@@ -167,7 +167,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 - [Interleaf Docs](/docs): Complete language, SDK, import/export, live sync preview, rules, query, CLI, and workflow documentation (append \`.md\` to any page or send \`Accept: text/markdown\`)
 - [Add .leaf to Your App (/docs/automate/build-a-client)](/docs/automate/build-a-client): Primary Bible-app integration guide covering Part I (\`v1.0-rc1\`) \`.leaf\` import & export across SwiftPM \`InterleafCore\`, Android \`interleaf-android\`, npm \`interleaf\` WASM, Rust \`interleaf-core\`, Python \`interleaf-core\`, Go \`cli/leaf\`, pure-Blood \`dpshde/leaf-blood\`, and Git repos
 - [Live Sync Preview (/docs/automate/live-sync)](/docs/automate/live-sync): Upcoming public cross-app live \`.leaf\` sync over \`/v1/leaf\` using OAuth 2.1 + PKCE or scoped user API keys (\`ETag\`/\`If-Match\`, \`interleaf-poke-v1\` WebSocket pokes)
-- [Interactive QL & Library Workbench (/ql)](/ql): Live zero-auth web playground for Interleaf QL, Passage lookup, Greek/Hebrew Strong's Lexicon, Interlinear, inline \`.leaf\` overlays, and shareable query URLs
+- [Interactive QL & Library Workbench (/ql)](/ql): Live zero-auth web playground for Interleaf QL, Passage lookup, Greek/Hebrew Strong's Lexicon, Interlinear, canonical \`.leaf\` output, and shareable query URLs
 - [Open Library & QL API (/docs/automate/library-api)](/docs/automate/library-api): Keyless HTTP & zero-auth \`/mcp/public\` guide for querying 54 commentary/patristic/creed/TSK packs, 31,086 BSB/KJV+Strong's verses, and 13,282 Greek/Hebrew lexicon entries
 - [Interactive Tour (/docs/learn-in-y-minutes)](/docs/learn-in-y-minutes): Interactive tour of \`.leaf\` with a live editable \`<interleaf-passage>\`, Part I summary, and optional Part II query runner
 - [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt): Every documentation page concatenated into one plain-text Markdown file
@@ -195,20 +195,20 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 - **Public Library, Original-Language & Full Interleaf QL API (zero auth, edge-cached, rate-limited):**
   - \`GET https://interleaf.bible/v1/library/catalog\` — list all 54 packs, categories, licenses, chapter index count, and query limits
   - \`GET https://interleaf.bible/v1/library/passage/{ref}\` — merged notes, xrefs, and chains across all matching packs for any OSIS or human reference (e.g. \`/v1/library/passage/ROM.8.28?format=leaf|json&packs=john-calvin,tsk\`)
-  - \`GET / POST https://interleaf.bible/v1/library/query\` — **SQL for Scripture + Personal Study** via single-source Rust WASM across all 31,086 BSB/KJV+Strong's verses, all 54 open \`.leaf\` packs, and optional caller inline \`.leaf\` (\`<= 64 KB\`)
+  - \`GET https://interleaf.bible/v1/library/query\` — **Open Scripture Study QL** via single-source Rust WASM across all 31,086 BSB/KJV+Strong's verses and all 54 open \`.leaf\` packs (returned as JSON or canonical \`.leaf\`)
   - \`GET https://interleaf.bible/v1/library/lexicon/{code}\` & \`?q=grace&lang=greek|hebrew\` — 13,282 OpenScriptures Greek & Hebrew Strong's definitions, lemmas, transliterations, BSB occurrence counts, and sample verses
   - \`GET https://interleaf.bible/v1/library/interlinear/{ref}\` — CC0 BSB + KJV text with word-level aligned Greek/Hebrew Strong's tokens (also mirrored at \`https://route.bible/api/v1/lexicon\` and \`/api/v1/interlinear\`)
 
-## Interleaf QL: SQL for Scripture + Personal Study
+## Interleaf QL: Open Study Layer for Scripture
 
-Use Interleaf QL (\`GET/POST https://interleaf.bible/v1/library/query\` or MCP \`library_query\`) as the default structured query language for Scripture and historical commentary:
+Use Interleaf QL (\`GET https://interleaf.bible/v1/library/query\` or MCP \`library_query\`) as the default structured query language for Scripture and historical commentary:
 
 1. **Greek/Hebrew Strong's verse search:** \`verses where ref in ROM.8 and strongs = G4151\`
 2. **Whole-Bible lexical distribution:** \`verses where strongs = H2617 and testament = OT group by book\`
 3. **Multi-century passage commentary:** \`notes where ref in ROM.8 and text contains "adoption" group by by\`
 4. **Whole-Bible OT-in-NT quotations:** \`xrefs where NT -> OT and rel = quotes limit 50\`
 5. **Whole-Bible doctrinal & topical chains:** \`chains where links in ISA.53 limit 25\`
-6. **Whole-Bible author search (+ inline \`.leaf\` overlay):** \`notes where by = source:augustine* and text contains "grace" limit 25\`
+6. **Whole-Bible author search:** \`notes where by = source:augustine* and text contains "grace" limit 25\`
 
 **Grammar & \`E016\` Hints:** \`<target> [where <expr>] [group by <field>] [order by <field>] [limit <n>]\` — targets: \`verses | chapters | notes | xrefs | chains | marks | reads | artifacts\`; fields: \`ref | links | book | testament | section | by | actor | tag | rel | strongs | word | entity | text | text[KJV] | file\`; use uppercase 3-letter USFM codes (\`ROM.8\`, \`PSA.23\`, \`1CO.15\`), \`#tag\` prefixes, and \`source:<id>\` / \`human:<id>\` / \`ai:<model>\` actors.
 

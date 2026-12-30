@@ -1,6 +1,6 @@
 /**
- * Curated examples, inline overlay sample, AI setup snippets,
- * code builders, and `.leaf` syntax highlighting for `/ql`.
+ * Curated examples, AI setup snippets, code builders,
+ * and `.leaf` syntax highlighting for `/ql`.
  */
 
 export type QlMode = "query" | "passage" | "lexicon" | "interlinear" | "catalog";
@@ -31,17 +31,7 @@ export interface QlPreset {
   readonly packs?: string;
   readonly limit?: number;
   readonly lang?: "" | "greek" | "hebrew";
-  readonly overlay?: string;
 }
-
-export const DEFAULT_OVERLAY_LEAF = [
-  "v11n eng",
-  "by human:you",
-  "",
-  "@ROM.8.29",
-  "  note: #predestination #christology",
-  "    Notice how Paul links foreknowledge directly to conformity to the image of the Son.",
-].join("\n");
 
 export const QUERY_PRESETS: readonly QlPreset[] = [
   {
@@ -78,15 +68,6 @@ export const QUERY_PRESETS: readonly QlPreset[] = [
     mode: "query",
     input: "chains where links in ISA.53 limit 25",
     limit: 25,
-  },
-  {
-    id: "overlay-post",
-    label: "Your notes with Calvin and Westminster",
-    mode: "query",
-    input: 'notes where ref in ROM.8 and text contains "predestin" group by by',
-    packs: "john-calvin,westminster_confession_of_faith",
-    limit: 100,
-    overlay: DEFAULT_OVERLAY_LEAF,
   },
 ];
 
@@ -172,18 +153,11 @@ export interface SnippetContext {
   readonly packs: string;
   readonly limit: number;
   readonly lang: string;
-  readonly overlayLeaf: string;
   readonly endpointUrl: string;
-  readonly isPost: boolean;
-  readonly postPayload: Record<string, unknown> | null;
 }
 
 export function buildCopySnippet(ctx: SnippetContext, target: CopyLang): string {
   if (target === "curl") {
-    if (ctx.isPost && ctx.postPayload) {
-      const json = JSON.stringify(ctx.postPayload);
-      return `curl -sS -X POST "${ctx.endpointUrl}" \\\n  -H "Content-Type: application/json" \\\n  -d '${json.replace(/'/g, "'\\''")}'`;
-    }
     return `curl -sS "${ctx.endpointUrl}"`;
   }
 
@@ -195,7 +169,6 @@ export function buildCopySnippet(ctx: SnippetContext, target: CopyLang): string 
       args = {
         query: ctx.input,
         ...(packsArr.length > 0 ? { packs: packsArr } : {}),
-        ...(ctx.overlayLeaf.trim() ? { leaf: ctx.overlayLeaf } : {}),
         limit: ctx.limit,
       };
     } else if (ctx.mode === "passage") {
@@ -225,14 +198,8 @@ export function buildCopySnippet(ctx: SnippetContext, target: CopyLang): string 
   }
 
   if (target === "js") {
-    if (ctx.isPost && ctx.postPayload) {
-      return `const res = await fetch(${JSON.stringify(ctx.endpointUrl)}, {\n  method: "POST",\n  headers: { "Content-Type": "application/json" },\n  body: JSON.stringify(${JSON.stringify(ctx.postPayload, null, 2)}),\n});\nconst data = await res.json();\nconsole.log(data);`;
-    }
     return `const res = await fetch(${JSON.stringify(ctx.endpointUrl)});\nconst data = await res.json();\nconsole.log(data);`;
   }
 
-  if (ctx.isPost && ctx.postPayload) {
-    return `import json, urllib.request\n\nreq = urllib.request.Request(\n    ${JSON.stringify(ctx.endpointUrl)},\n    data=json.dumps(${JSON.stringify(ctx.postPayload)}).encode("utf-8"),\n    headers={"Content-Type": "application/json", "User-Agent": "interleaf-client/1.0"},\n    method="POST",\n)\nwith urllib.request.urlopen(req) as resp:\n    data = json.loads(resp.read().decode("utf-8"))\nprint(data.get("total"), len(data.get("items", [])))`;
-  }
   return `import json, urllib.request\n\nreq = urllib.request.Request(\n    ${JSON.stringify(ctx.endpointUrl)},\n    headers={"User-Agent": "interleaf-client/1.0"},\n)\nwith urllib.request.urlopen(req) as resp:\n    data = json.loads(resp.read().decode("utf-8"))\nprint(data)`;
 }

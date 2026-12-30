@@ -59,7 +59,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
       summary:
         "HTTP, WebSocket, and MCP API for the public Open .leaf Library & Interleaf QL (`/v1/library/*`, `/mcp/public`) and personal `.leaf` study files (`/v1/leaf`, `/mcp`).",
       description:
-        `Interleaf exposes two complementary API surfaces backed by the same single-source Rust WASM engine: (1) Public, keyless, browser-CORS-enabled (\`Access-Control-Allow-Origin: ${LIBRARY_CORS.allowOrigin}\`, \`Access-Control-Allow-Headers: ${LIBRARY_CORS.allowHeaders}\`) Open .leaf Library & Interleaf QL endpoints (\`/v1/library/*\`, \`/mcp/public\`) serving 49 open-licensed study packs, 31,086 BSB/KJV+Strong's verses, and 13,282 Greek/Hebrew lexicon entries; and (2) Authenticated single-resource personal study sync (\`/v1/leaf\`, \`/mcp\`) with content negotiation (\`text/plain\`, \`application/json\`, \`text/markdown\`), \`ETag\`/\`If-None-Match\` (\`304\`), union merges (\`PATCH\`), optimistic 3-way merges (\`PUT\` + \`If-Match\`), Hibernatable WebSocket pokes (\`interleaf-poke-v1\`), and strict human/AI provenance (\`leaf:propose\`).`,
+        `Interleaf exposes two complementary API surfaces backed by the same single-source Rust WASM engine: (1) Public, keyless, read-only, browser-CORS-enabled (\`Access-Control-Allow-Origin: ${LIBRARY_CORS.allowOrigin}\`, \`Access-Control-Allow-Headers: ${LIBRARY_CORS.allowHeaders}\`) Open .leaf Library & Interleaf QL endpoints (\`/v1/library/*\`, \`/mcp/public\`) serving 54 open-licensed study packs, 31,086 BSB/KJV+Strong's verses, and 13,282 Greek/Hebrew lexicon entries as JSON or canonical \`.leaf\`; and (2) Authenticated single-resource personal study sync (\`/v1/leaf\`, \`/mcp\`) with content negotiation (\`text/plain\`, \`application/json\`, \`text/markdown\`), \`ETag\`/\`If-None-Match\` (\`304\`), union merges (\`PATCH\`), optimistic 3-way merges (\`PUT\` + \`If-Match\`), Hibernatable WebSocket pokes (\`interleaf-poke-v1\`), and strict human/AI provenance (\`leaf:propose\`).`,
       license: {
         name: "MIT",
         url: "https://github.com/dpshde/interleaf/blob/main/LICENSE",
@@ -82,7 +82,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
       { name: "Leaf", description: "Canonical personal .leaf study file (`/v1/leaf`)" },
       {
         name: "Library",
-        description: `Public Open .leaf Library & Full Interleaf QL API (\`/v1/library/*\`, zero auth, CORS \`${LIBRARY_CORS.allowOrigin}\`, edge-cached, rate-limited \`${LIBRARY_API_LIMITS.getRateLimitPerMinute}/min\` GET / \`${LIBRARY_API_LIMITS.postRateLimitPerMinute}/min\` POST)`,
+        description: `Public Open .leaf Library & Full Interleaf QL API (\`/v1/library/*\`, zero auth, read-only GET, CORS \`${LIBRARY_CORS.allowOrigin}\`, edge-cached, rate-limited \`${LIBRARY_API_LIMITS.getRateLimitPerMinute}/min\`)`,
       },
       { name: "MCP", description: "Streamable HTTP Model Context Protocol servers (`/mcp/public` zero-auth read-only and `/mcp` OAuth 2.1 personal vault)" },
       { name: "Auth", description: "OAuth 2.1 + PKCE, stateless DCR, and Personal Access Tokens" },
@@ -93,7 +93,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
         get: {
           tags: ["Library"],
           operationId: "getLibraryCatalog",
-          summary: "List all 49 Open .leaf Library packs, categories, licenses, and QL guardrails",
+          summary: "List all 54 Open .leaf Library packs, categories, licenses, and QL guardrails",
           description:
             `Public, zero-auth, CORS-enabled (\`Access-Control-Allow-Origin: ${LIBRARY_CORS.allowOrigin}\`), edge-cached (1h) catalog of the Open .leaf Library hosted on R2. Includes pack IDs, categories, licenses, chapter shard count, and query bounds.`,
           security: [],
@@ -270,9 +270,9 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
         get: {
           tags: ["Library"],
           operationId: "queryLibraryGet",
-          summary: "Evaluate full Interleaf Query Language (QL) — SQL for Scripture + Personal Study (edge-cached)",
+          summary: "Evaluate full Interleaf Query Language (QL) over Scripture & 54 open study packs (edge-cached)",
           description:
-            `Runs canonical Rust \`interleaf-core\` Part II QL (\`verses\`, \`chapters\`, \`notes\`, \`xrefs\`, \`chains\`, \`artifacts\`, \`where\`, \`group by\`, \`order by\`, \`limit\`, \`strongs = G4151\`, \`ref in\`, \`links in\`, \`NT -> OT\`, \`by =\`, \`contains\`, boolean logic) over the 31,086-verse BSB/KJV+Strong's corpus, 1,338 chapter shards (all 49 packs), whole-Bible global \`chains\` & typed \`xrefs\`, automatic \`by = source:*\` packs, or explicit \`packs\`. CORS \`${LIBRARY_CORS.allowOrigin}\`, edge-cached 1h.`,
+            `Runs canonical Rust \`interleaf-core\` Part II QL (\`verses\`, \`chapters\`, \`notes\`, \`xrefs\`, \`chains\`, \`artifacts\`, \`where\`, \`group by\`, \`order by\`, \`limit\`, \`strongs = G4151\`, \`ref in\`, \`links in\`, \`NT -> OT\`, \`by =\`, \`contains\`, boolean logic) over the 31,086-verse BSB/KJV+Strong's corpus, 1,338 chapter shards (all 54 packs), whole-Bible global \`chains\` & typed \`xrefs\`, automatic \`by = source:*\` packs, or explicit \`packs\`. Returns JSON or lossless canonical \`.leaf\` (\`?format=leaf\` or \`Accept: text/plain\`) ready to combine locally with a reader's own \`.leaf\` file. CORS \`${LIBRARY_CORS.allowOrigin}\`, edge-cached 1h.`,
           security: [],
           parameters: [
             { name: "q", in: "query", required: true, description: `Interleaf QL expression (max ${LIBRARY_API_LIMITS.maxQueryLength} chars).`, schema: { type: "string", maxLength: LIBRARY_API_LIMITS.maxQueryLength, example: 'notes where ref in ROM.8 and text contains "adoption" group by by' } },
@@ -299,52 +299,6 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
             "400": LIB_JSON_ERROR("Invalid Interleaf QL syntax or unknown pack."),
             "422": LIB_JSON_ERROR(`Unbounded query or budget exceeded (max ${LIBRARY_API_LIMITS.maxChaptersPerQuery} chapters / ${LIBRARY_API_LIMITS.maxPackFilesPerQuery} pack files / ${Math.round(LIBRARY_API_LIMITS.maxRawBytesEvaluated / (1024 * 1024))} MB raw).`),
             "429": LIB_RATE_LIMITED(`Per-IP GET rate limit exceeded (${LIBRARY_API_LIMITS.getRateLimitPerMinute}/min).`),
-          },
-        },
-        post: {
-          tags: ["Library"],
-          operationId: "queryLibraryPost",
-          summary: "Evaluate full Interleaf QL across any combination of library packs plus optional inline `.leaf`",
-          description:
-            `Uncacheable POST variant (rate-limited to ${LIBRARY_API_LIMITS.postRateLimitPerMinute}/min/IP, CORS \`${LIBRARY_CORS.allowOrigin}\`) that also accepts caller-supplied inline \`.leaf\` (\`leaf\`, up to ${Math.round(LIBRARY_API_LIMITS.maxInlineLeafBytes / 1024)} KB) merged alongside library chapters or packs. Pass \`packs: []\` with \`leaf\` for stateless inline-only QL evaluation.`,
-          security: [],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  required: ["query"],
-                  properties: {
-                    query: { type: "string", maxLength: LIBRARY_API_LIMITS.maxQueryLength, example: 'notes where ref in ROM.8 and text contains "adoption" group by by' },
-                    packs: {
-                      type: "array",
-                      items: { type: "string" },
-                      maxItems: LIBRARY_API_LIMITS.maxPackIdsPerQuery,
-                      description: `Up to ${LIBRARY_API_LIMITS.maxPackIdsPerQuery} pack IDs in chapter-scoped queries; up to ${LIBRARY_API_LIMITS.maxPackFilesPerQuery} pack files (${Math.round(LIBRARY_API_LIMITS.maxRawBytesEvaluated / (1024 * 1024))} MB raw) in whole-Bible pack-scoped queries. Omit for all packs in chapter scope; pass \`[]\` for inline-only.`,
-                    },
-                    category: { type: "string", enum: [...LIBRARY_CATEGORIES] },
-                    leaf: { type: "string", maxLength: LIBRARY_API_LIMITS.maxInlineLeafBytes, description: `Optional inline \`.leaf\` snippet (<= ${Math.round(LIBRARY_API_LIMITS.maxInlineLeafBytes / 1024)} KB) merged with library packs.` },
-                    limit: { type: "integer", minimum: 1, maximum: LIBRARY_API_LIMITS.maxLimit, default: LIBRARY_API_LIMITS.defaultLimit },
-                    format: { type: "string", enum: ["json", "leaf"], default: "json" },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "200": {
-              description: "Interleaf QL JSON result or lossless canonical `.leaf`.",
-              headers: LIB_CORS_OK_HEADERS,
-              content: {
-                "application/json": { schema: { $ref: "#/components/schemas/LibraryQueryResponse" } },
-                "text/plain": { schema: { type: "string" } },
-              },
-            },
-            "400": LIB_JSON_ERROR("Invalid JSON, query syntax, or unknown pack."),
-            "413": LIB_JSON_ERROR(`Body exceeds ${Math.round(LIBRARY_API_LIMITS.maxPostBodyBytes / 1024)} KB or inline \`leaf\` exceeds ${Math.round(LIBRARY_API_LIMITS.maxInlineLeafBytes / 1024)} KB.`),
-            "422": LIB_JSON_ERROR(`Query exceeds per-request chapter (${LIBRARY_API_LIMITS.maxChaptersPerQuery}), pack file (${LIBRARY_API_LIMITS.maxPackFilesPerQuery}), or raw-byte (${Math.round(LIBRARY_API_LIMITS.maxRawBytesEvaluated / (1024 * 1024))} MB) limits.`),
-            "429": LIB_RATE_LIMITED(`Per-IP POST rate limit exceeded (${LIBRARY_API_LIMITS.postRateLimitPerMinute}/min).`),
           },
         },
       },
@@ -1005,7 +959,6 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           type: "object",
           required: [
             "maxQueryLength",
-            "maxInlineLeafBytes",
             "maxPostBodyBytes",
             "maxChaptersPerQuery",
             "maxPackFilesPerQuery",
@@ -1018,7 +971,6 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           ],
           properties: {
             maxQueryLength: { type: "integer", const: LIBRARY_API_LIMITS.maxQueryLength },
-            maxInlineLeafBytes: { type: "integer", const: LIBRARY_API_LIMITS.maxInlineLeafBytes },
             maxPostBodyBytes: { type: "integer", const: LIBRARY_API_LIMITS.maxPostBodyBytes },
             maxChaptersPerQuery: { type: "integer", const: LIBRARY_API_LIMITS.maxChaptersPerQuery },
             maxPackFilesPerQuery: { type: "integer", const: LIBRARY_API_LIMITS.maxPackFilesPerQuery },
@@ -1103,7 +1055,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
               required: ["engine", "mode", "chapters", "packsScanned", "r2Reads", "rawBytesEvaluated", "elapsedMs", "limits"],
               properties: {
                 engine: { type: "string", const: "interleaf-core-wasm" },
-                mode: { type: "string", enum: ["corpus", "chapters", "packs", "global-chains", "global-xrefs", "inline"] },
+                mode: { type: "string", enum: ["corpus", "chapters", "packs", "global-chains", "global-xrefs"] },
                 chapters: { type: "array", items: { type: "string" } },
                 packsScanned: { type: "integer" },
                 r2Reads: { type: "integer" },

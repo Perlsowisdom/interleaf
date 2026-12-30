@@ -75,7 +75,6 @@ export const ALLOWED_QL_UI_ACTIONS = new Set<string>([
   "copy_json",
   "copy_share_link",
   "tab_leaf",
-  "open_overlay",
   "click_wiki_ref",
   "click_chain_open",
 ]);

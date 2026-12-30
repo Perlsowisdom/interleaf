@@ -185,13 +185,15 @@ for (const expectedPath of [
     assert(pubMcpDesc.includes(`\`${tool}\``), `openapi.json /mcp/public description missing tool '${tool}'`);
   }
 
-  const postProps = openApi.paths["/v1/library/query"]?.post?.requestBody?.content?.["application/json"]?.schema?.properties ?? {};
-  assert(postProps.query?.maxLength === LIBRARY_API_LIMITS.maxQueryLength, "OpenAPI query.maxLength != LIBRARY_API_LIMITS");
-  assert(postProps.packs?.maxItems === LIBRARY_API_LIMITS.maxPackIdsPerQuery, "OpenAPI packs.maxItems != LIBRARY_API_LIMITS.maxPackIdsPerQuery");
-  assert(postProps.leaf?.maxLength === LIBRARY_API_LIMITS.maxInlineLeafBytes, "OpenAPI leaf.maxLength != LIBRARY_API_LIMITS.maxInlineLeafBytes");
-  assert(postProps.limit?.maximum === LIBRARY_API_LIMITS.maxLimit, "OpenAPI limit.maximum != LIBRARY_API_LIMITS.maxLimit");
+  assert(!openApi.paths["/v1/library/query"]?.post, "openapi.json must not expose POST /v1/library/query");
+  const getQueryParams = openApi.paths["/v1/library/query"]?.get?.parameters ?? [];
+  const qParam = getQueryParams.find((p) => p.name === "q");
+  const limitParam = getQueryParams.find((p) => p.name === "limit");
+  const catParam = getQueryParams.find((p) => p.name === "category");
+  assert(qParam?.schema?.maxLength === LIBRARY_API_LIMITS.maxQueryLength, "OpenAPI query q.maxLength != LIBRARY_API_LIMITS");
+  assert(limitParam?.schema?.maximum === LIBRARY_API_LIMITS.maxLimit, "OpenAPI limit.maximum != LIBRARY_API_LIMITS.maxLimit");
   assert(
-    JSON.stringify(postProps.category?.enum) === JSON.stringify(LIBRARY_CATEGORIES),
+    JSON.stringify(catParam?.schema?.enum) === JSON.stringify(LIBRARY_CATEGORIES),
     "OpenAPI category enum != LIBRARY_CATEGORIES",
   );
   const passTargetParam = (openApi.paths["/v1/library/passage/{ref}"]?.get?.parameters ?? []).find((p) => p.name === "target");
@@ -243,20 +245,20 @@ for (const expectedPath of [
   }
 
   const libApiDoc = fs.readFileSync(path.join(process.cwd(), "docs/automate/library-api.md"), "utf8");
+  assert(!libApiDoc.includes("POST /v1/library/query"), "docs/automate/library-api.md must not reference removed POST /v1/library/query");
   for (const requiredText of [
     "GET /v1/library/catalog",
     "GET /v1/library/passage/{ref}",
     "GET /v1/library/query",
-    "POST /v1/library/query",
     "GET /v1/library/lexicon`",
     "GET /v1/library/lexicon/{code}",
     "GET /v1/library/interlinear/{ref}",
     "POST /mcp/public",
     "GET /library/chapters/{BOOK}.{CH}.leaf",
     `Access-Control-Allow-Origin: ${LIBRARY_CORS.allowOrigin}`,
+    `Access-Control-Allow-Methods: ${LIBRARY_CORS.allowMethods}`,
     LIBRARY_CORS.allowHeaders,
     `${LIBRARY_API_LIMITS.maxQueryLength}`,
-    `${Math.round(LIBRARY_API_LIMITS.maxInlineLeafBytes / 1024)} KB`,
     `${Math.round(LIBRARY_API_LIMITS.maxPostBodyBytes / 1024)} KB`,
     `${LIBRARY_API_LIMITS.maxPackIdsPerQuery}`,
     `${LIBRARY_API_LIMITS.maxPackFilesPerQuery}`,

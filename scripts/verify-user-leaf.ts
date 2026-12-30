@@ -4656,18 +4656,41 @@ async function run() {
           rawBytes: qpLeaf.length,
           path: "quotingpassages.leaf",
         },
+        {
+          id: "rich-study",
+          category: "study-notes",
+          title: "Rich Study Fixture",
+          shortTitle: "Rich Study",
+          author: "Fixture",
+          by: 'human:"Dylan Shade"',
+          description: "Lossless format=leaf serialization fixture",
+          license: "CC0-1.0",
+          licenseUrl: null,
+          upstreamUrl: "https://interleaf.bible",
+          kind: "single",
+          notes: 1,
+          xrefs: 1,
+          chains: 0,
+          rawBytes: 600,
+          path: "rich-study.leaf",
+        },
       ],
     };
 
     const mockChaptersIndex = {
       version: 1,
       updatedAt: "2026-12-29T00:00:00.000Z",
-      totals: { chapters: 1, packs: 3, rawBytes: rom8Shard.length, gzBytes: 300 },
+      totals: { chapters: 2, packs: 4, rawBytes: rom8Shard.length + 600, gzBytes: 500 },
       chapters: {
         "ROM.8": {
           rawBytes: rom8Shard.length,
           gzBytes: 300,
           packs: ["john-calvin", "tsk", "westminster_confession_of_faith"],
+        },
+        "EPH.2": {
+          rawBytes: 600,
+          gzBytes: 200,
+          packs: ["rich-study", "westminster_confession_of_faith"],
         },
       },
     };
@@ -4732,12 +4755,36 @@ async function run() {
       "",
     ].join("\n");
 
+    const eph2Shard = [
+      'title "Interleaf Open Library — EPH.2"',
+      "v11n eng",
+      "by source:interleaf-library",
+      "",
+      "# === pack:rich-study ===",
+      "@EPH.2.8",
+      '  mark blue "all things work together" #providence #sovereignty [tr BSB, date 2026-12-29, by human:"Dylan Shade"]',
+      "  xref <-> ROM.5.1 [rel parallel, by ai:gemini, verified human:dylan 2026-12-29]",
+      '  read 2026-12-29 [plan "Bible in a Year", tr BSB, by human:"Dylan Shade"]',
+      '  note: #providence #suffering [by human:"Dylan Shade", via tool:web]',
+      "    First paragraph on providence.",
+      "",
+      "    Second paragraph on suffering.",
+      "",
+      "# === pack:westminster_confession_of_faith ===",
+      "@EPH.2.8",
+      "  note: #grace #creed [by source:westminster_confession_of_faith]",
+      "    WCF Ch. 11: Saved by grace through faith.",
+      "",
+    ].join("\n");
+
     const r2Objects = new Map<string, Uint8Array>([
       ["catalog.json.gz", zlib.gzipSync(Buffer.from(JSON.stringify(mockCatalog)))],
       ["chapters/index.json.gz", zlib.gzipSync(Buffer.from(JSON.stringify(mockChaptersIndex)))],
       ["chapters/ROM.8.leaf.gz", zlib.gzipSync(Buffer.from(rom8Shard))],
+      ["chapters/EPH.2.leaf.gz", zlib.gzipSync(Buffer.from(eph2Shard))],
       ["quotingpassages.leaf.gz", zlib.gzipSync(Buffer.from(qpLeaf))],
       ["westminster_confession_of_faith.leaf.gz", zlib.gzipSync(Buffer.from(wcfFullLeaf))],
+      ["rich-study.leaf.gz", zlib.gzipSync(Buffer.from(eph2Shard))],
       ["global/chains.leaf.gz", zlib.gzipSync(Buffer.from(globalChainsLeaf))],
       ["global/xrefs-typed.leaf.gz", zlib.gzipSync(Buffer.from(globalXrefsLeaf))],
       ["lexicon/strongs.json.gz", zlib.gzipSync(Buffer.from(JSON.stringify(mockLexicon)))],
@@ -4778,11 +4825,12 @@ async function run() {
       },
     };
 
+    let blockGetRl = false;
     let blockPostRl = false;
     const mockEnv = {
       ASSETS: { async fetch() { return new Response("not found", { status: 404 }); } },
       LIBRARY_BUCKET: mockLibraryBucket,
-      LIBRARY_GET_RL: { async limit() { return { success: true }; } },
+      LIBRARY_GET_RL: { async limit() { return { success: !blockGetRl }; } },
       LIBRARY_POST_RL: { async limit() { return { success: !blockPostRl }; } },
     };
 
@@ -4800,7 +4848,7 @@ async function run() {
     );
     assert(catRes.status === 200, "GET /v1/library/catalog must return 200");
     const catJson = (await catRes.json()) as { chaptersIndexed: number; packs: { id: string }[] };
-    assert(catJson.chaptersIndexed === 1, "catalog must expose chaptersIndexed count");
+    assert(catJson.chaptersIndexed === 2, "catalog must expose chaptersIndexed count");
     assert(
       catJson.packs.length === 1 && catJson.packs[0]!.id === "westminster_confession_of_faith",
       "catalog category filter must return matching creeds pack",
@@ -4884,42 +4932,21 @@ async function run() {
       "NT -> OT fulfills query must match MAT.1.23 -> ISA.7.14",
     );
 
-    // 22e. POST /v1/library/query — merge inline `.leaf` with chapter shard + inline-only (`packs: []`)
+    // 22e. POST /v1/library/query is intentionally removed (client-side merges personal .leaf via interleaf-core)
     const postRes = await workerDefault.fetch(
       new Request("https://interleaf.bible/v1/library/query", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          query: 'notes where ref in ROM.8 and text contains "adoption" group by by',
-          packs: ["john-calvin"],
-          leaf: "v11n eng\nby human:dylan\n\n@ROM.8.15\n  note: #adoption\n    Personal reflection on adoption.\n",
-        }),
+        body: JSON.stringify({ query: "notes where ref in ROM.8" }),
       }),
       mockEnv,
     );
-    assert(postRes.status === 200, "POST /v1/library/query with inline .leaf must return 200");
-    const postJson = (await postRes.json()) as { ok: boolean; total: number; groups: { key: string }[] };
     assert(
-      postJson.ok && postJson.total === 2 && postJson.groups.some((g) => g.key === "human:dylan") && postJson.groups.some((g) => g.key === "source:john-calvin"),
-      "POST query must merge inline human:dylan note alongside john-calvin",
+      postRes.status === 405 && postRes.headers.get("allow") === "GET, HEAD, OPTIONS",
+      `POST /v1/library/query must return 405 with Allow: GET, HEAD, OPTIONS, got ${postRes.status}`,
     );
 
-    const r2BeforeInlineOnly = r2GetCount;
-    const inlineOnlyRes = await workerDefault.fetch(
-      new Request("https://interleaf.bible/v1/library/query", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          query: "notes where tag = #grace",
-          packs: [],
-          leaf: "v11n eng\nby human:dylan\n\n@EPH.2.8\n  note: #grace\n    By grace you have been saved.\n",
-        }),
-      }),
-      mockEnv,
-    );
-    assert(inlineOnlyRes.status === 200 && r2GetCount === r2BeforeInlineOnly, "inline-only POST query must use 0 R2 reads");
-
-    // 22f. Guardrails: unbounded 422, oversized 413, invalid ref 400, rate limit 429, and static /library/chapters/* fallback
+    // 22f. Guardrails: unbounded 422, rate limit 429, and static /library/chapters/* fallback
     const r2BeforeUnbounded = r2GetCount;
     const unboundedRes = await workerDefault.fetch(
       new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where text contains "grace"')}`),
@@ -4930,27 +4957,13 @@ async function run() {
       "unbounded full-Bible query without packs or chapter scope must fail fast with 422 and 0 R2 reads",
     );
 
-    const hugeRes = await workerDefault.fetch(
-      new Request("https://interleaf.bible/v1/library/query", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: "notes", packs: [], leaf: "a".repeat(70_000) }),
-      }),
-      mockEnv,
-    );
-    assert(hugeRes.status === 413, "inline .leaf > 64 KB must return 413");
-
-    blockPostRl = true;
+    blockGetRl = true;
     const rlRes = await workerDefault.fetch(
-      new Request("https://interleaf.bible/v1/library/query", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: "notes", packs: [], leaf: "v11n eng\nby human:dylan\n" }),
-      }),
+      new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent("notes where ref in ROM.8")}`),
       mockEnv,
     );
-    assert(rlRes.status === 429 && rlRes.headers.get("retry-after") !== null, "rate-limited POST must return 429 with Retry-After");
-    blockPostRl = false;
+    assert(rlRes.status === 429 && rlRes.headers.get("retry-after") !== null, "rate-limited GET must return 429 with Retry-After");
+    blockGetRl = false;
 
     const staticChRes = await workerDefault.fetch(
       new Request("https://interleaf.bible/library/chapters/ROM.8.leaf", { headers: { "Accept-Encoding": "br" } }),
@@ -5222,36 +5235,13 @@ async function run() {
 
     // 22l. Lossless `format=leaf` serialization: preserve `#tags`, `mark` quotes/tr, `<->` xrefs,
     // `read` plan/tr, `verified`/`via`/quoted actors, and clean `source:bsb` provenance on `verses`.
-    const richInlineLeaf = [
-      'title "Rich Inline Study"',
-      "v11n eng",
-      'by human:"Dylan Shade"',
-      "",
-      "@ROM.8.28",
-      '  mark blue "all things work together" #providence #sovereignty [tr BSB, date 2026-12-29]',
-      "  xref <-> ROM.5.1 [rel parallel, by ai:gemini, verified human:dylan 2026-12-29]",
-      '  read 2026-12-29 [plan "Bible in a Year", tr BSB]',
-      "  note: #providence #suffering [via tool:web]",
-      "    First paragraph on providence.",
-      "",
-      "    Second paragraph on suffering.",
-      "",
-    ].join("\n");
-
     const richLeafRes = await workerDefault.fetch(
-      new Request("https://interleaf.bible/v1/library/query", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          query: "artifacts where ref in ROM.8.28",
-          packs: ["john-calvin"],
-          format: "leaf",
-          leaf: richInlineLeaf,
-        }),
-      }),
+      new Request(
+        `https://interleaf.bible/v1/library/query?q=${encodeURIComponent("artifacts where ref in EPH.2.8")}&packs=rich-study,westminster_confession_of_faith&format=leaf`,
+      ),
       mockEnv,
     );
-    assert(richLeafRes.status === 200, "POST /v1/library/query format=leaf with rich inline .leaf must return 200");
+    assert(richLeafRes.status === 200, "GET /v1/library/query format=leaf with rich pack must return 200");
     const richLeafText = await richLeafRes.text();
     const richParsed = parseDocumentWasm(richLeafText);
     assert(
@@ -5273,7 +5263,7 @@ async function run() {
         richLeafText.includes('plan "Bible in a Year"') &&
         richLeafText.includes("tr BSB") &&
         richLeafText.includes('by human:"Dylan Shade"') &&
-        richLeafText.includes("by source:john-calvin"),
+        richLeafText.includes("by source:westminster_confession_of_faith"),
       `format=leaf must preserve tags, mark quote/tr, bidirectional xref, verified, read plan, and quoted actor; got:\n${richLeafText}`,
     );
 
@@ -5315,20 +5305,14 @@ async function run() {
       );
       assert(telGetRes.status === 200, "telemetry GET query must succeed");
 
-      const secretNoteText = "TOP_SECRET_PERSONAL_JOURNAL_TEXT_DO_NOT_LOG";
-      const telPostRes = await workerDefault.fetch(
-        new Request("https://interleaf.bible/v1/library/query", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Interleaf-Source": "ql-custom" },
-          body: JSON.stringify({
-            query: "notes where ref in ROM.8.28",
-            packs: ["john-calvin"],
-            leaf: `v11n eng\nby human:dylan\n\n@ROM.8.28\n  note: #private\n    ${secretNoteText}\n`,
-          }),
-        }),
+      const telPackRes = await workerDefault.fetch(
+        new Request(
+          `https://interleaf.bible/v1/library/query?q=${encodeURIComponent("notes where ref in ROM.8.28")}&packs=john-calvin`,
+          { headers: { "X-Interleaf-Source": "ql-custom" } },
+        ),
         mockEnv,
       );
-      assert(telPostRes.status === 200, "telemetry POST overlay query must succeed");
+      assert(telPackRes.status === 200, "telemetry GET pack-scoped query must succeed");
 
       const telUnboundedRes = await workerDefault.fetch(
         new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where text contains "grace"')}`),
@@ -5364,7 +5348,6 @@ async function run() {
               arguments: {
                 query: "notes where ref in ROM.8.28",
                 packs: ["john-calvin"],
-                leaf: `v11n eng\nby human:dylan\n\n@ROM.8.28\n  note:\n    ${secretNoteText}\n`,
               },
             },
           }),
@@ -5391,11 +5374,7 @@ async function run() {
       setLibraryTelemetrySinkForTest(null);
     }
 
-    assert(
-      !JSON.stringify(capturedTelemetry).includes("TOP_SECRET_PERSONAL_JOURNAL_TEXT_DO_NOT_LOG"),
-      "telemetry must never log private inline .leaf note contents",
-    );
-    const getEv = capturedTelemetry.find((e) => e.ev === "lib_api" && e.method === "GET" && e.status === 200);
+    const getEv = capturedTelemetry.find((e) => e.ev === "lib_api" && e.method === "GET" && e.status === 200 && e.mode === "corpus");
     assert(
       getEv?.ev === "lib_api" &&
         getEv.src === "ql-custom" &&
@@ -5405,16 +5384,16 @@ async function run() {
         getEv.mode === "corpus",
       `lib_api GET telemetry must record src, origin, format, strongs, and mode; got ${JSON.stringify(getEv)}`,
     );
-    const postEv = capturedTelemetry.find((e) => e.ev === "lib_api" && e.method === "POST");
-    assert(postEv?.ev === "lib_api" && postEv.inline === true && postEv.packCount === 1, "lib_api POST telemetry must record inline=true and packCount");
+    const packEv = capturedTelemetry.find((e) => e.ev === "lib_api" && e.method === "GET" && e.packCount === 1);
+    assert(packEv?.ev === "lib_api" && packEv.inline === false && packEv.packCount === 1, "lib_api GET pack telemetry must record packCount=1");
     const errEv = capturedTelemetry.find((e) => e.ev === "lib_api" && e.status === 422);
     assert(errEv?.ev === "lib_api" && errEv.err === "unbounded_422" && errEv.q.includes("grace"), "lib_api 422 telemetry must capture err bucket and query");
     const mcpInitEv = capturedTelemetry.find((e) => e.ev === "mcp_pub" && e.rpcMethod === "initialize");
     assert(mcpInitEv?.ev === "mcp_pub" && mcpInitEv.clientName === "claude-ai", "mcp_pub initialize must record clientInfo.name");
     const mcpCallEv = capturedTelemetry.find((e) => e.ev === "mcp_pub" && e.rpcMethod === "tools/call");
     assert(
-      mcpCallEv?.ev === "mcp_pub" && mcpCallEv.tool === "library_query" && mcpCallEv.ok && mcpCallEv.inline === true && mcpCallEv.clientName === "claude",
-      `mcp_pub tools/call must record tool, ok, inline, and UA client class; got ${JSON.stringify(mcpCallEv)}`,
+      mcpCallEv?.ev === "mcp_pub" && mcpCallEv.tool === "library_query" && mcpCallEv.ok && mcpCallEv.inline === false && mcpCallEv.clientName === "claude",
+      `mcp_pub tools/call must record tool, ok, and UA client class; got ${JSON.stringify(mcpCallEv)}`,
     );
     const uiEvs = capturedTelemetry.filter((e) => e.ev === "ql_ui");
     assert(
@@ -5498,7 +5477,7 @@ async function run() {
         return null;
       };
 
-      // 1. Live MCP tool exports match single-source contract 1-to-1
+      // 1. Live MCP tool exports match single-source contract 1-to-1 and expose no inline leaf merge param
       assert(
         JSON.stringify(MCP_TOOLS.map((t) => t.name)) === JSON.stringify(PRIVATE_MCP_TOOL_NAMES),
         `worker/mcp.ts MCP_TOOLS drifted from PRIVATE_MCP_TOOL_NAMES`,
@@ -5506,6 +5485,14 @@ async function run() {
       assert(
         JSON.stringify(PUBLIC_MCP_TOOLS.map((t) => t.name)) === JSON.stringify(PUBLIC_MCP_TOOL_NAMES),
         `worker/mcp-public.ts PUBLIC_MCP_TOOLS drifted from PUBLIC_MCP_TOOL_NAMES`,
+      );
+      assert(
+        !("leaf" in (PUBLIC_MCP_TOOLS.find((t) => t.name === "library_query")?.inputSchema.properties ?? {})),
+        "PUBLIC_MCP_TOOLS library_query must not expose inline leaf parameter",
+      );
+      assert(
+        !("leaf" in (MCP_TOOLS.find((t) => t.name === "library_query")?.inputSchema.properties ?? {})),
+        "MCP_TOOLS library_query must not expose inline leaf parameter",
       );
 
       // 2. Live GET /openapi.json matches buildOpenApiSpec() and API_VERSION
@@ -5643,64 +5630,30 @@ async function run() {
         new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent("verses where ref in ROM.8 and strongs = G4151")}`),
       );
       await verifyRoute(
+        "query GET >24 packs 400",
+        "/v1/library/query",
+        "get",
+        400,
+        new Request(
+          `https://interleaf.bible/v1/library/query?q=${encodeURIComponent("notes where ref in ROM.8")}&packs=${Array.from({ length: LIBRARY_API_LIMITS.maxPackIdsPerQuery + 1 }, (_, i) => `pack-${i}`).join(",")}`,
+        ),
+      );
+      await verifyRoute(
         "query GET 422",
         "/v1/library/query",
         "get",
         422,
         new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where text contains "grace"')}`),
       );
+      blockGetRl = true;
       await verifyRoute(
-        "query POST 200",
+        "query GET 429",
         "/v1/library/query",
-        "post",
-        200,
-        new Request("https://interleaf.bible/v1/library/query", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            query: 'notes where ref in ROM.8 and text contains "adoption" group by by',
-            packs: ["john-calvin"],
-          }),
-        }),
-      );
-      await verifyRoute(
-        "query POST >24 packs 400",
-        "/v1/library/query",
-        "post",
-        400,
-        new Request("https://interleaf.bible/v1/library/query", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            query: "notes where ref in ROM.8",
-            packs: Array.from({ length: LIBRARY_API_LIMITS.maxPackIdsPerQuery + 1 }, (_, i) => `pack-${i}`),
-          }),
-        }),
-      );
-      await verifyRoute(
-        "query POST 413",
-        "/v1/library/query",
-        "post",
-        413,
-        new Request("https://interleaf.bible/v1/library/query", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: "notes", packs: [], leaf: "x".repeat(LIBRARY_API_LIMITS.maxInlineLeafBytes + 512) }),
-        }),
-      );
-      blockPostRl = true;
-      await verifyRoute(
-        "query POST 429",
-        "/v1/library/query",
-        "post",
+        "get",
         429,
-        new Request("https://interleaf.bible/v1/library/query", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: "notes where ref in ROM.8" }),
-        }),
+        new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent("notes where ref in ROM.8")}`),
       );
-      blockPostRl = false;
+      blockGetRl = false;
     }
   }
 

@@ -55,7 +55,7 @@ interface Env {
   LIBRARY_BUCKET?: R2BucketLike;
   /** Native Cloudflare Workers Rate Limiting binding for public `/v1/library/*` GET misses (60/min/IP). */
   LIBRARY_GET_RL?: RateLimitBindingLike;
-  /** Native Cloudflare Workers Rate Limiting binding for uncacheable `POST /v1/library/query` (20/min/IP). */
+  /** Native Cloudflare Workers Rate Limiting binding for public `POST /mcp/public` (20/min/IP). */
   LIBRARY_POST_RL?: RateLimitBindingLike;
   /** Optional Service Binding to `route-bible` for legacy `/v2/circles*` & `/v2/profile*` transition forwarding. */
   ROUTE_BIBLE?: AssetsBinding;

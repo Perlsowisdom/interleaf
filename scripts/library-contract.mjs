@@ -29,7 +29,6 @@ export const LIBRARY_PASSAGE_TARGETS = [
 
 export const LIBRARY_API_LIMITS = {
   maxQueryLength: 512,
-  maxInlineLeafBytes: 65_536,
   maxPostBodyBytes: 98_304,
   maxChaptersPerQuery: 12,
   maxPackFilesPerQuery: 12,
@@ -46,7 +45,7 @@ export const LIBRARY_API_LIMITS = {
 
 export const LIBRARY_CORS = {
   allowOrigin: "*",
-  allowMethods: "GET, POST, HEAD, OPTIONS",
+  allowMethods: "GET, HEAD, OPTIONS",
   allowHeaders: "Content-Type, Accept, X-Interleaf-Source",
   maxAge: "86400",
 };

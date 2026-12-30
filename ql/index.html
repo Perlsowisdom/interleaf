@@ -190,16 +190,6 @@
                   <option value="greek">Greek</option>
                   <option value="hebrew">Hebrew</option>
                 </select>
-                <button
-                  type="button"
-                  id="ql-overlay-toggle"
-                  class="ql-btn-secondary"
-                  aria-expanded="false"
-                  aria-controls="ql-overlay-drawer"
-                  title="Include your own .leaf notes alongside library packs"
-                >
-                  Add .leaf
-                </button>
                 <button type="button" id="ql-run-btn" class="ql-btn-primary" title="Run query (⌘↵)">
                   Run query
                 </button>
@@ -229,31 +219,12 @@
               <div id="ql-packs-list" class="ql-packs-list" role="group" aria-label="Packs"></div>
             </div>
 
-            <div id="ql-overlay-drawer" class="ql-drawer" hidden>
-              <div class="ql-drawer-head">
-                <span id="ql-overlay-status" class="ql-drawer-label">Your .leaf notes</span>
-                <div class="ql-drawer-actions">
-                  <button type="button" id="ql-overlay-clear" class="ql-btn-quiet">Clear</button>
-                  <button type="button" id="ql-overlay-sample" class="ql-btn-quiet">Load example</button>
-                </div>
-              </div>
-              <label class="ql-sr-only" for="ql-overlay-textarea">Inline .leaf notes</label>
-              <textarea
-                id="ql-overlay-textarea"
-                class="ql-overlay-textarea"
-                rows="6"
-                spellcheck="false"
-                placeholder="v11n eng&#10;by human:you&#10;&#10;@ROM.8.29&#10;  note: #predestination&#10;    Your study note..."
-              ></textarea>
-            </div>
-
             <div id="ql-presets" class="ql-presets" aria-label="Examples">
               <button type="button" class="ql-preset-chip" data-preset="g4309" data-active="false">Predestination (G4309)</button>
               <button type="button" class="ql-preset-chip" data-preset="g4151" data-active="false">Spirit (G4151) in Romans 8</button>
               <button type="button" class="ql-preset-chip" data-preset="h430" data-active="false">Elohim (H430) in Genesis 1</button>
               <button type="button" class="ql-preset-chip" data-preset="h2617" data-active="false">Steadfast love (H2617) by book</button>
               <button type="button" class="ql-preset-chip" data-preset="isa53" data-active="false">Isaiah 53 chains</button>
-              <button type="button" class="ql-preset-chip" data-preset="overlay-post" data-active="false">Your notes with Calvin and Westminster</button>
             </div>
           </section>
 
