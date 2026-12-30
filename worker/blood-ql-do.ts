@@ -1,0 +1,212 @@
+/**
+ * Durable Object controller (`BloodQlDO`) for the persistent in-memory Blood 0.0.27
+ * Interleaf Library & QL Cloudflare Container (`interleaf-blood-ql`, `basic` 1 GiB RAM).
+ *
+ * Plain class with zero `cloudflare:workers` import so Bun/Node test harnesses import
+ * `worker/index.ts` directly without a special runtime shim.
+ *
+ * Lifecycle:
+ *   - Keeps 1 warm `basic` container (`maxInstances: 1`) running 24/7 via a 4-minute DO alarm
+ *     paired with a 10-minute container inactivity timeout.
+ *   - Preloads all 54 packs (1,045 `.leaf` files) + 13,116 Strong's codes in RAM (~616 ms boot,
+ *     ~637 MiB RSS) so novel cold chapter/Strong's/whole-Bible QL queries execute in 0.6–80 ms.
+ *   - Any startup error or transient failure returns 503 so `worker/library-api.ts` seamlessly
+ *     falls back to the static-shard Rust WASM engine with zero downtime.
+ */
+
+export interface BloodContainerFetcherLike {
+  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
+}
+
+export interface BloodContainerLike {
+  readonly running: boolean;
+  start(options?: { enableInternet?: boolean; env?: Record<string, string>; entrypoint?: string[] }): void;
+  monitor(): Promise<void>;
+  getTcpPort(port: number): BloodContainerFetcherLike;
+  setInactivityTimeout?(durationMs: number | bigint): Promise<void>;
+}
+
+export interface BloodQlDOStateLike {
+  readonly container?: BloodContainerLike;
+  readonly storage: {
+    setAlarm(scheduledTime: number | Date): Promise<void>;
+    getAlarm?(): Promise<number | null>;
+  };
+  waitUntil?(promise: Promise<unknown>): void;
+}
+
+const BLOOD_QL_PORT = 8789;
+const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
+const KEEPALIVE_INTERVAL_MS = 4 * 60 * 1000;
+const READY_TIMEOUT_MS = 15_000;
+
+export class BloodQlDO {
+  private readonly ctx: BloodQlDOStateLike;
+  private ready = false;
+  private bootPromise: Promise<BloodContainerFetcherLike> | null = null;
+  private lastKeepAliveAt = 0;
+
+  constructor(ctx: BloodQlDOStateLike, _env?: unknown) {
+    this.ctx = ctx;
+    const container = ctx.container;
+    if (container?.running) {
+      this.attachMonitor(container);
+      this.refreshInactivityAndAlarm(container);
+    }
+  }
+
+  private attachMonitor(container: BloodContainerLike): void {
+    try {
+      const p = container.monitor().then(
+        () => {
+          this.ready = false;
+          this.bootPromise = null;
+        },
+        () => {
+          this.ready = false;
+          this.bootPromise = null;
+        },
+      );
+      this.ctx.waitUntil?.(p);
+    } catch {
+      // Ignore if monitor() is unavailable in test stubs
+    }
+  }
+
+  private refreshInactivityAndAlarm(container: BloodContainerLike): void {
+    const now = Date.now();
+    if (now - this.lastKeepAliveAt < 60_000) return;
+    this.lastKeepAliveAt = now;
+    if (typeof container.setInactivityTimeout === "function") {
+      const p = container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+      this.ctx.waitUntil?.(p);
+    }
+    const alarmP = this.ctx.storage.setAlarm(now + KEEPALIVE_INTERVAL_MS).catch(() => {});
+    this.ctx.waitUntil?.(alarmP);
+  }
+
+  private async ensureReady(): Promise<BloodContainerFetcherLike> {
+    const container = this.ctx.container;
+    if (!container) {
+      throw new Error("Container binding unavailable on BloodQlDO.");
+    }
+    const port = container.getTcpPort(BLOOD_QL_PORT);
+    if (container.running && this.ready) {
+      this.refreshInactivityAndAlarm(container);
+      return port;
+    }
+    if (this.bootPromise) {
+      return await this.bootPromise;
+    }
+
+    this.bootPromise = (async () => {
+      if (!container.running) {
+        this.ready = false;
+        container.start({ enableInternet: false });
+        this.attachMonitor(container);
+      }
+      this.lastKeepAliveAt = 0;
+      this.refreshInactivityAndAlarm(container);
+
+      const deadline = Date.now() + READY_TIMEOUT_MS;
+      let delayMs = 120;
+      while (Date.now() < deadline) {
+        try {
+          const res = await port.fetch("http://container/health");
+          if (res.ok) {
+            await res.arrayBuffer().catch(() => {});
+            this.ready = true;
+            return port;
+          }
+          await res.arrayBuffer().catch(() => {});
+        } catch {
+          // Container still starting or preloading library (~616 ms)
+        }
+        await new Promise((r) => setTimeout(r, delayMs));
+        delayMs = Math.min(300, delayMs + 40);
+      }
+      throw new Error("Timed out waiting for Blood QL container port 8789.");
+    })();
+
+    try {
+      return await this.bootPromise;
+    } finally {
+      this.bootPromise = null;
+    }
+  }
+
+  async alarm(): Promise<void> {
+    // Always schedule the next keep-alive first so transient errors never break the loop
+    try {
+      await this.ctx.storage.setAlarm(Date.now() + KEEPALIVE_INTERVAL_MS);
+    } catch {
+      // Ignore storage alarm errors in minimal mocks
+    }
+    const container = this.ctx.container;
+    if (!container) return;
+    try {
+      const port = await this.ensureReady();
+      const res = await port.fetch("http://container/health");
+      await res.arrayBuffer().catch(() => {});
+      if (typeof container.setInactivityTimeout === "function") {
+        await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+      }
+    } catch {
+      this.ready = false;
+    }
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    if (!this.ctx.container) {
+      return new Response(JSON.stringify({ ok: false, error: "Blood QL container unavailable." }), {
+        status: 503,
+        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+
+    let port: BloodContainerFetcherLike;
+    try {
+      const readyP = this.ensureReady();
+      // Keep boot running to completion even if caller aborts on a cold deploy
+      this.ctx.waitUntil?.(readyP.catch(() => {}));
+      port = await readyP;
+    } catch (err) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error: err instanceof Error ? err.message : "Blood QL container starting.",
+        }),
+        {
+          status: 503,
+          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+        },
+      );
+    }
+
+    const reqUrl = new URL(request.url);
+    const targetUrl = `http://container${reqUrl.pathname}${reqUrl.search}`;
+    const headers = new Headers(request.headers);
+    headers.delete("host");
+    const forwarded = new Request(targetUrl, {
+      method: request.method,
+      headers,
+      body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+    });
+
+    try {
+      return await port.fetch(forwarded);
+    } catch (err) {
+      this.ready = false;
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error: err instanceof Error ? err.message : "Blood QL container connection failed.",
+        }),
+        {
+          status: 503,
+          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+        },
+      );
+    }
+  }
+}

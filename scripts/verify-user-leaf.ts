@@ -5654,6 +5654,131 @@ async function run() {
         new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent("notes where ref in ROM.8")}`),
       );
       blockGetRl = false;
+
+      // 5. Blood 0.0.27 Container DO routing, OpenAPI schema parity, WASM bypass for verses, and zero-downtime fallback
+      let bloodHits = 0;
+      let bloodFail = false;
+      const bloodSamplePayload = {
+        ok: true,
+        target: "notes",
+        groupBy: "by",
+        orderBy: null,
+        limit: 100,
+        total: 1,
+        totalBeforeLimit: 1,
+        count: 1,
+        items: [
+          {
+            kind: "note",
+            id: "n:0",
+            ref: "ROM.8.28",
+            toRef: null,
+            title: "ROM.8.28",
+            snippet: "All things work together for good.",
+            style: null,
+            rel: null,
+            blame: {
+              by: "source:john-calvin",
+              actorKind: "source",
+              actorId: "john-calvin",
+              via: null,
+              status: "proposed",
+              verifiedBy: null,
+              verifiedDate: null,
+              date: null,
+            },
+            date: null,
+            groupKey: "source:john-calvin",
+            file: "john-calvin.leaf",
+            line: null,
+            sourceLine: null,
+            sourceFile: "john-calvin.leaf",
+            strongs: [],
+          },
+        ],
+        query: 'notes where ref in ROM.8 and text contains "word" group by by',
+        groups: [{ key: "source:john-calvin", count: 1 }],
+        meta: {
+          engine: "blood-0.0.27",
+          mode: "chapters",
+          chapters: ["ROM.8"],
+          packsScanned: 54,
+          r2Reads: 0,
+          rawBytesEvaluated: 120000,
+          elapsedMs: 1,
+          shardCache: "l1",
+          corpusLoaded: true,
+          limits: LIBRARY_API_LIMITS,
+        },
+      };
+      const bloodEnv = {
+        ...mockEnv,
+        BLOOD_QL_DO: {
+          idFromName: (name: string) => name,
+          get: () => ({
+            fetch: async (_req: Request) => {
+              bloodHits += 1;
+              if (bloodFail) return new Response(JSON.stringify({ ok: false, error: "starting" }), { status: 503 });
+              return new Response(JSON.stringify(bloodSamplePayload), {
+                status: 200,
+                headers: { "content-type": "application/json", "x-query-us": "1240" },
+              });
+            },
+          }),
+        },
+      };
+
+      // Eligible note query (even with quoted "word" and by = source:*) routes to Blood and passes strict OpenAPI schema
+      const bloodRes = await workerDefault.fetch(
+        new Request(
+          `https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where ref in ROM.8 and by = source:john-calvin and text contains "word" group by by')}`,
+        ),
+        bloodEnv,
+      );
+      const bloodBody = (await bloodRes.json()) as { meta?: { engine?: string } };
+      assert(
+        bloodRes.status === 200 &&
+          bloodHits === 1 &&
+          bloodBody.meta?.engine === "blood-0.0.27" &&
+          bloodRes.headers.get("x-engine") === "blood-0.0.27" &&
+          (bloodRes.headers.get("server-timing") ?? "").includes("blood;dur="),
+        `Blood container route must serve eligible QL query; got status=${bloodRes.status}, hits=${bloodHits}, engine=${bloodBody.meta?.engine}`,
+      );
+      const bloodSchemaErr = validateSchema(
+        bloodBody,
+        liveSpec.paths["/v1/library/query"]!.get!.responses["200"]!.content!["application/json"]!.schema,
+        liveSpec,
+      );
+      assert(bloodSchemaErr === null, `Blood container response violated OpenAPI schema: ${bloodSchemaErr}`);
+
+      // Verses query bypasses Blood directly to WASM
+      const versesHitsBefore = bloodHits;
+      const versesViaBloodEnv = await workerDefault.fetch(
+        new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent("verses where ref in ROM.8 and strongs = G4151")}`),
+        bloodEnv,
+      );
+      const versesBody = (await versesViaBloodEnv.json()) as { meta?: { engine?: string } };
+      assert(
+        versesViaBloodEnv.status === 200 &&
+          bloodHits === versesHitsBefore &&
+          versesBody.meta?.engine === "interleaf-core-wasm",
+        "verses query must bypass Blood container and run in WASM",
+      );
+
+      // When Blood container returns 503 (e.g. rolling deploy), Worker seamlessly falls back to WASM
+      bloodFail = true;
+      const fallbackRes = await workerDefault.fetch(
+        new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent("notes where ref in ROM.8")}`),
+        bloodEnv,
+      );
+      const fallbackBody = (await fallbackRes.json()) as { ok?: boolean; meta?: { engine?: string } };
+      assert(
+        fallbackRes.status === 200 &&
+          fallbackBody.ok === true &&
+          fallbackBody.meta?.engine === "interleaf-core-wasm",
+        `Blood 503 must fall back seamlessly to WASM; got status=${fallbackRes.status}, engine=${fallbackBody.meta?.engine}`,
+      );
+      bloodFail = false;
     }
   }
 

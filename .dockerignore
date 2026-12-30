@@ -1,0 +1,6 @@
+*
+!containers/blood-ql/blood/package.blood
+!containers/blood-ql/blood/package.lock
+!containers/blood-ql/blood/src/
+!containers/blood-ql/blood/src/**
+!src/data/corpus.json

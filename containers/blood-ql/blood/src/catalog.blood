@@ -1,0 +1,59 @@
+namespace library_api
+
+@derive(std.Json)
+pub struct CatalogTotals {
+    pub packs: u64
+    pub publicDomainPacks: u64 = 0
+    pub cleanPacks: u64 = 0
+    pub files: u64
+    pub notes: u64
+    pub xrefs: u64
+    pub chains: u64
+    pub rawBytes: u64
+}
+
+@derive(std.Json)
+pub struct CatalogBookEntry {
+    pub path: str
+    pub notes: u64 = 0
+    pub xrefs: u64 = 0
+    pub chains: u64 = 0
+    pub rawBytes: u64 = 0
+}
+
+@derive(std.Json)
+pub struct CatalogPack {
+    pub id: str
+    pub category: str
+    pub title: str
+    pub shortTitle: str = ""
+    pub author: str = ""
+    pub by: str = ""
+    pub description: str = ""
+    pub license: str = ""
+    pub licenseUrl: str = ""
+    pub publicDomain: bool = false
+    pub quality: str = "clean"
+    pub kind: str = "single"
+    pub notes: u64 = 0
+    pub xrefs: u64 = 0
+    pub chains: u64 = 0
+    pub rawBytes: u64 = 0
+    pub bookCount: u64 = 0
+    pub path: Option<str>
+    pub books: Option<Map<str, CatalogBookEntry>>
+}
+
+@derive(std.Json)
+pub struct Catalog {
+    pub version: u64 = 1
+    pub updatedAt: str = ""
+    pub totals: CatalogTotals
+    pub packs: Vec<CatalogPack>
+}
+
+pub fn load_catalog(root_dir: str) -> Catalog needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = std.path.join(root_dir, "catalog.json")
+    let raw = std.sys.Fs.read_text(path)?
+    std.json.decode<Catalog>(raw)?
+}

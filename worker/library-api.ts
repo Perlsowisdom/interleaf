@@ -68,11 +68,17 @@ export interface LibraryAssetsFetcherLike {
   fetch(input: Request | string): Promise<Response>;
 }
 
+export interface BloodQlNamespaceLike {
+  idFromName(name: string): unknown;
+  get(id: unknown): { fetch(request: Request): Promise<Response> };
+}
+
 export interface LibraryApiEnv {
   ASSETS?: LibraryAssetsFetcherLike;
   LIBRARY_BUCKET?: LibraryR2BucketLike;
   LIBRARY_GET_RL?: RateLimitBindingLike;
   LIBRARY_POST_RL?: RateLimitBindingLike;
+  BLOOD_QL_DO?: BloodQlNamespaceLike;
 }
 
 interface CatalogBookShard {
@@ -1857,6 +1863,83 @@ function buildExecutionResponse(
   );
 }
 
+const BLOOD_QL_TIMEOUT_MS = 3_000;
+const BLOOD_UNSUPPORTED_QUERY_RE =
+  /\b(?:word|entity|tr|style|status|verified|trusted|via|date|plan|count)\s*(?:=|!=|<=|>=|<|>|\bin\b|\bnot\b|\bcontains\b)|\bhas\s+(?:no\s+)?(?:quote|date|plan|tr|via|verified)\b|\btext\s*\[|\bcontains\s*\/|~\s*\/|<=|>=/i;
+
+function isBloodQlEligible(
+  query: string,
+  format: "json" | "leaf",
+  packs: readonly string[] | null,
+): boolean {
+  if (format !== "json") return false;
+  const trimmed = query.trim();
+  if (!trimmed || trimmed.length > LIBRARY_API_LIMITS.maxQueryLength) return false;
+  if (packs && packs.length > LIBRARY_API_LIMITS.maxPackIdsPerQuery) return false;
+  const firstToken = (trimmed.split(/\s+/)[0] ?? "").toLowerCase();
+  if (
+    firstToken === "verses" ||
+    firstToken === "chapters" ||
+    firstToken === "marks" ||
+    firstToken === "reads" ||
+    firstToken === "drafts"
+  ) {
+    return false;
+  }
+  const withoutStrings = trimmed.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+  if (BLOOD_UNSUPPORTED_QUERY_RE.test(withoutStrings)) return false;
+  return true;
+}
+
+async function tryBloodQlContainer(
+  env: LibraryApiEnv,
+  pathAndQuery: string,
+  cacheControl: string,
+  rateLimit: number,
+): Promise<{ response: Response; elapsedMs: number; serverUs: number } | null> {
+  const ns = env.BLOOD_QL_DO;
+  if (!ns) return null;
+
+  const t0 = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), BLOOD_QL_TIMEOUT_MS);
+  try {
+    const stub = ns.get(ns.idFromName("primary"));
+    const upstream = await stub.fetch(
+      new Request(`https://blood-ql.internal${pathAndQuery}`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      }),
+    );
+    if (!upstream.ok) {
+      await upstream.arrayBuffer().catch(() => {});
+      return null;
+    }
+    const elapsedMs = Date.now() - t0;
+    const serverUs = Number(upstream.headers.get("x-query-us") ?? "0") || 0;
+    const serverMs = serverUs > 0 ? Math.round((serverUs / 1000) * 100) / 100 : elapsedMs;
+    const timing = `blood;dur=${serverMs}, ql;dur=${elapsedMs}`;
+    const body = await upstream.arrayBuffer();
+    const response = new Response(body, {
+      status: 200,
+      headers: corsHeaders({
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": cacheControl,
+        "Server-Timing": timing,
+        "X-Engine": "blood-0.0.27",
+        "X-RateLimit-Limit": String(rateLimit),
+        Vary: "Accept",
+      }),
+    });
+    return { response, elapsedMs, serverUs };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Main Worker router for `/v1/library/*`.
  */
@@ -2442,6 +2525,54 @@ export async function handlePublicLibraryApiRoute(
       whereClauses.push(`by = ${byFilter}`);
     }
     const ql = `${target} where ${whereClauses.join(" and ")} limit ${limit}`;
+    const passageCacheControl = "public, max-age=300, s-maxage=86400, stale-while-revalidate=604800";
+
+    if (
+      format === "json" &&
+      (target === "artifacts" || target === "notes" || target === "xrefs" || target === "chains") &&
+      isBloodQlEligible(ql, format, packs)
+    ) {
+      const qs = new URLSearchParams({ q: ql, limit: String(limit) });
+      if (packs && packs.length > 0) qs.set("packs", packs.join(","));
+      if (category) qs.set("category", category);
+      const blood = await tryBloodQlContainer(
+        env,
+        `/v1/library/query?${qs.toString()}`,
+        passageCacheControl,
+        rl.limit,
+      );
+      if (blood) {
+        emitLibraryTelemetry({
+          ev: "lib_api",
+          route: "passage",
+          method: request.method,
+          status: 200,
+          cache: "miss",
+          src,
+          origin: originHost,
+          format,
+          mode: "chapters",
+          target,
+          strongs: false,
+          grouped: false,
+          inline: false,
+          packCount: packs?.length ?? 0,
+          r2Reads: 0,
+          total: 0,
+          ms: Date.now() - reqStart,
+          q: parsedRef.canonical,
+          err: classifyApiError(200),
+        });
+        if (cache) {
+          const putP = cache.put(cacheKey, blood.response.clone());
+          if (ctx?.waitUntil) ctx.waitUntil(putP);
+        }
+        return request.method === "HEAD"
+          ? new Response(null, { status: blood.response.status, headers: blood.response.headers })
+          : blood.response;
+      }
+    }
+
     const exec = await executePublicLibraryQuery(env, {
       query: ql,
       packs,
@@ -2454,7 +2585,7 @@ export async function handlePublicLibraryApiRoute(
     const resp = buildExecutionResponse(
       exec,
       format,
-      "public, max-age=300, s-maxage=86400, stale-while-revalidate=604800",
+      passageCacheControl,
       { "X-RateLimit-Limit": String(rl.limit) },
     );
     emitLibraryTelemetry({
@@ -2567,6 +2698,50 @@ export async function handlePublicLibraryApiRoute(
       );
     }
 
+    const queryCacheControl = "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400";
+    if (isBloodQlEligible(q, format, packs)) {
+      const qs = new URLSearchParams({ q });
+      if (packs && packs.length > 0) qs.set("packs", packs.join(","));
+      if (category) qs.set("category", category);
+      if (limit) qs.set("limit", String(limit));
+      const blood = await tryBloodQlContainer(
+        env,
+        `/v1/library/query?${qs.toString()}`,
+        queryCacheControl,
+        rl.limit,
+      );
+      if (blood) {
+        emitLibraryTelemetry({
+          ev: "lib_api",
+          route: "query",
+          method: request.method,
+          status: 200,
+          cache: "miss",
+          src,
+          origin: originHost,
+          format,
+          mode: "blood",
+          target: q.split(/\s+/)[0]?.toLowerCase() ?? "",
+          strongs: hasStrongs,
+          grouped: hasGroupBy,
+          inline: false,
+          packCount: packs?.length ?? 0,
+          r2Reads: 0,
+          total: 0,
+          ms: Date.now() - reqStart,
+          q: qPreview,
+          err: classifyApiError(200),
+        });
+        if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength) {
+          const putP = cache.put(cacheKey, blood.response.clone());
+          if (ctx?.waitUntil) ctx.waitUntil(putP);
+        }
+        return request.method === "HEAD"
+          ? new Response(null, { status: blood.response.status, headers: blood.response.headers })
+          : blood.response;
+      }
+    }
+
     const exec = await executePublicLibraryQuery(env, {
       query: q,
       packs,
@@ -2579,7 +2754,7 @@ export async function handlePublicLibraryApiRoute(
     const resp = buildExecutionResponse(
       exec,
       format,
-      "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400",
+      queryCacheControl,
       { "X-RateLimit-Limit": String(rl.limit) },
     );
     emitLibraryTelemetry({

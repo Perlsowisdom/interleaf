@@ -1,4 +1,4 @@
-import { bindings, defineConfig, exports, triggers } from "cf/config";
+import { bindings, defineConfig, defineContainer, exports, triggers } from "cf/config";
 
 function envStr(key: string): string | undefined {
   const val = process.env[key]?.trim();
@@ -24,9 +24,24 @@ const LIBRARY_R2_BUCKET = envStr("INTERLEAF_LIBRARY_R2_BUCKET");
 const ROUTE_BIBLE_WORKER = envStr("INTERLEAF_ROUTE_BIBLE_WORKER");
 const EMAIL_INGEST_DOMAIN = envStr("INTERLEAF_CAPTURE_EMAIL_DOMAIN");
 const SSH_HOST = envStr("INTERLEAF_SSH_HOST");
+const DISABLE_BLOOD_CONTAINER = envStr("INTERLEAF_DISABLE_CONTAINER") === "1";
 
-export default defineConfig(({ mode }) => ({
-  worker: {
+const bloodQlContainer = defineContainer({
+  name: "interleaf-blood-ql",
+  image: {
+    dockerfile: "./containers/blood-ql/Dockerfile",
+    buildContext: ".",
+  },
+  instanceType: "basic",
+  maxInstances: 1,
+  observability: { enabled: true },
+});
+
+export default defineConfig(({ mode }) => {
+  const enableContainer = mode !== "preview" && !DISABLE_BLOOD_CONTAINER;
+  return {
+    ...(enableContainer ? { containers: [bloodQlContainer] } : {}),
+    worker: {
     name: WORKER_NAME,
     compatibilityDate: "2026-10-15",
     entrypoint: "worker/index.ts",
@@ -77,6 +92,10 @@ export default defineConfig(({ mode }) => ({
     },
     exports: {
       UserLeafDO: exports.durableObject({ storage: "sqlite" }),
+      BloodQlDO: exports.durableObject({
+        storage: "sqlite",
+        ...(enableContainer ? { container: bloodQlContainer } : {}),
+      }),
     },
     env: {
       ASSETS: bindings.assets(),
@@ -89,6 +108,7 @@ export default defineConfig(({ mode }) => ({
           }
         : {}),
       USER_LEAFS: bindings.durableObject({ worker: WORKER_NAME, exportName: "UserLeafDO" }),
+      BLOOD_QL_DO: bindings.durableObject({ worker: WORKER_NAME, exportName: "BloodQlDO" }),
       ...(OTA_R2_BUCKET ? { OTA_BUCKET: bindings.r2({ name: OTA_R2_BUCKET }) } : {}),
       ...(LIBRARY_R2_BUCKET ? { LIBRARY_BUCKET: bindings.r2({ name: LIBRARY_R2_BUCKET }) } : {}),
       LIBRARY_GET_RL: bindings.rateLimit({ namespace: "1001", simple: { limit: 60, period: 60 } }),
@@ -98,4 +118,5 @@ export default defineConfig(({ mode }) => ({
       ...(SSH_HOST ? { SSH_HOST: bindings.text(SSH_HOST) } : {}),
     },
   },
-}));
+  };
+});

@@ -20,6 +20,7 @@ import {
 } from "./auth/clients";
 import type { D1DatabaseLike, DurableObjectNamespaceLike as AuthDONamespace } from "./auth/types";
 import { PRESETS } from "../src/core/presets";
+import { BloodQlDO } from "./blood-ql-do";
 import { handlePublicLibraryApiRoute, type RateLimitBindingLike } from "./library-api";
 import { handleMcpRequest } from "./mcp";
 import { handlePublicMcpRequest } from "./mcp-public";
@@ -28,7 +29,7 @@ import { UserLeafDO } from "./user-leaf";
 import { humanRefLabelWasm } from "./wasm";
 import { handleYouVersionApi } from "./youversion";
 
-export { UserLeafDO };
+export { BloodQlDO, UserLeafDO };
 
 interface AssetsBinding {
   fetch(request: Request | string): Promise<Response>;
@@ -48,6 +49,8 @@ interface R2BucketLike {
 interface Env {
   ASSETS: AssetsBinding;
   USER_LEAFS?: AuthDONamespace;
+  /** Optional Durable Object managing the persistent in-memory Blood 0.0.27 QL container. */
+  BLOOD_QL_DO?: AuthDONamespace;
   DB?: D1DatabaseLike;
   /** Optional R2 bucket hosting Ad-Hoc signed iOS OTA artifacts at `/ios/*`. */
   OTA_BUCKET?: R2BucketLike;
@@ -1652,6 +1655,10 @@ export default {
   ): Promise<void> {
     if (env.DB) {
       ctx.waitUntil(pruneAuthDirectory(env.DB, Date.now()));
+    }
+    if (env.BLOOD_QL_DO) {
+      const stub = env.BLOOD_QL_DO.get(env.BLOOD_QL_DO.idFromName("primary"));
+      ctx.waitUntil(stub.fetch(new Request("https://blood-ql.internal/health")).catch(() => {}));
     }
   },
 };
