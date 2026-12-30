@@ -240,7 +240,7 @@ function setSelectedPacksFromCsv(csv: string): void {
 async function ensureCatalogPacks(): Promise<void> {
   if (catalogPacksCache || catalogPacksLoading) return;
   catalogPacksLoading = true;
-  packsListEl.innerHTML = '<div class="ql-pack-opt-meta" style="padding:6px">Loading 49 packs…</div>';
+  packsListEl.innerHTML = '<div class="ql-pack-opt-meta" style="padding:6px">Loading 54 packs…</div>';
   try {
     const res = await fetch(`${API_ORIGIN}/v1/library/catalog`);
     const json = (await res.json()) as QlApiResponse;
@@ -349,7 +349,7 @@ function syncModeChrome(): void {
     passage: "ROM.8.28 or Romans 8:28-30",
     lexicon: "G4309, H2617, or search keyword (e.g. grace, chesed)",
     interlinear: "ROM.8.28-30 or John 1:1-5",
-    catalog: "Filter 49 packs (e.g. calvin, augustine, creed, tsk)...",
+    catalog: "Filter 54 packs (e.g. calvin, augustine, rashi, creed, tsk)...",
   };
   mainInput.placeholder = placeholders[mode];
 
@@ -391,7 +391,7 @@ function validateInputLocally(): boolean {
   }
 
   if (mode === "catalog") {
-    validationBar.innerHTML = '<span class="ql-val-ok">49 open-licensed packs · 1,338 chapter shards · 13,282 Strong’s entries</span>';
+    validationBar.innerHTML = '<span class="ql-val-ok">54 open-licensed packs · 1,338 chapter shards · 13,282 Strong’s entries</span>';
     return true;
   }
 

@@ -113,7 +113,7 @@ export const QUERY_PRESETS: readonly QlPreset[] = [
 ];
 
 export const PASSAGE_PRESETS: readonly QlPreset[] = [
-  { id: "p-rom828", label: "ROM.8.28 (all 49 packs)", mode: "passage", input: "ROM.8.28", limit: 100 },
+  { id: "p-rom828", label: "ROM.8.28 (all 54 packs)", mode: "passage", input: "ROM.8.28", limit: 100 },
   { id: "p-psa23", label: "PSA.23.1 (Spurgeon, Augustine, Calvin)", mode: "passage", input: "PSA.23.1", limit: 100 },
   { id: "p-jhn11", label: "John 1:1 (Catena Aurea + Fathers)", mode: "passage", input: "John 1:1", limit: 100 },
   { id: "p-isa53", label: "ISA.53.5 (creeds & commentaries)", mode: "passage", input: "ISA.53.5", limit: 100 },

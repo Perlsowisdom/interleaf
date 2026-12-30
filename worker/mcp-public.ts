@@ -41,11 +41,11 @@ interface JsonRpcRes {
 }
 
 const PUBLIC_MCP_INSTRUCTIONS = [
-  "Interleaf Public Library MCP (zero-auth, read-only) is SQL for Scripture + 1,800 years of church study: 31,086 BSB/KJV verses with Greek/Hebrew Strong's alignment, 13,282 OpenScriptures lexicon entries, and 49 open-licensed `.leaf` packs (325k notes, 406k xrefs, 8.5k chains).",
+  "Interleaf Public Library MCP (zero-auth, read-only) is SQL for Scripture + 1,800 years of church study: 31,086 BSB/KJV verses with Greek/Hebrew Strong's alignment, 13,282 OpenScriptures lexicon entries, and 54 open-licensed `.leaf` packs (335k notes, 408k xrefs, 8.6k chains).",
   "Prefer `library_query` with Interleaf QL whenever answering research questions:",
   "(1) Original-language verse search: `verses where ref in ROM.8 and strongs = G4151` or `verses where strongs = H2617 and testament = OT limit 50`.",
   "(2) Multi-author passage study: `notes where ref in ROM.8 and text contains \"adoption\" group by by`.",
-  "(3) Whole-Bible OT-in-NT quotations/fulfillments: `xrefs where NT -> OT and rel = fulfills limit 50`.",
+  "(3) Whole-Bible OT-in-NT quotations: `xrefs where NT -> OT and rel = quotes limit 50`.",
   "(4) Whole-Bible topical/confessional chains: `chains where links in ISA.53 limit 25`.",
   "(5) Author-wide search: `notes where by = source:augustine* and text contains \"grace\" limit 25`.",
   "(6) Overlay personal `.leaf` notes with historical commentaries via POST `leaf` parameter.",
@@ -57,7 +57,7 @@ export const PUBLIC_MCP_TOOLS = [
   {
     name: "library_catalog",
     description:
-      "List or search all 49 open-licensed `.leaf` packs (Church Fathers, Calvin, Matthew Henry, Aquinas Catena Aurea, Spurgeon, Haydock, Westminster, TSK, etc.) with categories, licenses, and query bounds.",
+      "List or search all 54 open-licensed `.leaf` packs (Church Fathers, Calvin, Matthew Henry, Aquinas Catena Aurea, Spurgeon, Haydock, Rashi, Westminster, Belgic, 39 Articles, TSK, etc.) with categories, licenses, and query bounds.",
     inputSchema: {
       type: "object",
       properties: {
@@ -75,7 +75,7 @@ export const PUBLIC_MCP_TOOLS = [
   {
     name: "library_passage",
     description:
-      "Fetch merged commentaries, Church Fathers, creeds, cross-references, and topical chains for any OSIS (`ROM.8.28`, `PSA.23`) or human (`Romans 8:28-30`) Scripture reference across all 49 packs.",
+      "Fetch merged commentaries, Church Fathers, creeds, cross-references, and topical chains for any OSIS (`ROM.8.28`, `PSA.23`) or human (`Romans 8:28-30`) Scripture reference across all 54 packs.",
     inputSchema: {
       type: "object",
       required: ["ref"],
@@ -100,7 +100,7 @@ export const PUBLIC_MCP_TOOLS = [
   {
     name: "library_query",
     description:
-      "SQL for Scripture + Personal Study: evaluate full Interleaf Query Language (QL) via single-source Rust WASM over the 31,086-verse BSB/KJV+Strong's corpus, 49 open `.leaf` packs, and optional caller inline `.leaf`. Recipes: (1) `verses where ref in ROM.8 and strongs = G4151`; (2) `verses where strongs = H2617 group by book`; (3) `notes where ref in ROM.8 and text contains \"adoption\" group by by`; (4) `xrefs where NT -> OT and rel = fulfills limit 50`; (5) `chains where links in ISA.53 limit 25`; (6) `notes where by = source:augustine* and text contains \"grace\" limit 25`. Grammar (avoid E016): `<target> [where <expr>] [group by <field>] [order by <field>] [limit <n>]`; targets: `verses|chapters|notes|xrefs|chains|marks|reads|artifacts`; fields: `ref|links|book|testament|section|by|actor|tag|rel|strongs|word|entity|text|text[KJV]|file`.",
+      "SQL for Scripture + Personal Study: evaluate full Interleaf Query Language (QL) via single-source Rust WASM over the 31,086-verse BSB/KJV+Strong's corpus, 54 open `.leaf` packs, and optional caller inline `.leaf`. Recipes: (1) `verses where ref in ROM.8 and strongs = G4151`; (2) `verses where strongs = H2617 group by book`; (3) `notes where ref in ROM.8 and text contains \"adoption\" group by by`; (4) `xrefs where NT -> OT and rel = quotes limit 50`; (5) `chains where links in ISA.53 limit 25`; (6) `notes where by = source:augustine* and text contains \"grace\" limit 25`. Grammar (avoid E016): `<target> [where <expr>] [group by <field>] [order by <field>] [limit <n>]`; targets: `verses|chapters|notes|xrefs|chains|marks|reads|artifacts`; fields: `ref|links|book|testament|section|by|actor|tag|rel|strongs|word|entity|text|text[KJV]|file`.",
     inputSchema: {
       type: "object",
       required: ["query"],

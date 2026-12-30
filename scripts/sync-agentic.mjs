@@ -167,7 +167,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 - [Add .leaf to Your App (/docs/automate/build-a-client)](/docs/automate/build-a-client): Primary Bible-app integration guide covering Part I (\`v1.0-rc1\`) \`.leaf\` import & export across SwiftPM \`InterleafCore\`, Android \`interleaf-android\`, npm \`interleaf\` WASM, Rust \`interleaf-core\`, Python \`interleaf-core\`, Go \`cli/leaf\`, pure-Blood \`dpshde/leaf-blood\`, and Git repos
 - [Live Sync Preview (/docs/automate/live-sync)](/docs/automate/live-sync): Upcoming public cross-app live \`.leaf\` sync over \`/v1/leaf\` using OAuth 2.1 + PKCE or scoped user API keys (\`ETag\`/\`If-Match\`, \`interleaf-poke-v1\` WebSocket pokes)
 - [Interactive QL & Library Workbench (/ql)](/ql): Live zero-auth web playground for Interleaf QL, Passage lookup, Greek/Hebrew Strong's Lexicon, Interlinear, inline \`.leaf\` overlays, and shareable query URLs
-- [Open Library & QL API (/docs/automate/library-api)](/docs/automate/library-api): Keyless HTTP & zero-auth \`/mcp/public\` guide for querying 49 commentary/patristic/creed/TSK packs, 31,086 BSB/KJV+Strong's verses, and 13,282 Greek/Hebrew lexicon entries
+- [Open Library & QL API (/docs/automate/library-api)](/docs/automate/library-api): Keyless HTTP & zero-auth \`/mcp/public\` guide for querying 54 commentary/patristic/creed/TSK packs, 31,086 BSB/KJV+Strong's verses, and 13,282 Greek/Hebrew lexicon entries
 - [Interactive Tour (/docs/learn-in-y-minutes)](/docs/learn-in-y-minutes): Interactive tour of \`.leaf\` with a live editable \`<interleaf-passage>\`, Part I summary, and optional Part II query runner
 - [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt): Every documentation page concatenated into one plain-text Markdown file
 - [Docs Search Index (search.json)](/docs/search.json): Structured section index (supports \`?q=<terms>\` filtering)
@@ -179,22 +179,22 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 
 ## Open API & MCP Access
 
-- **Two-Layer Open Scripture Stack:** Pair stateless context & routing (\`https://route.bible/api/v1/*\`) with \`https://interleaf.bible\` (49-pack historical commentary QL, 13,282-entry Greek/Hebrew Strong's lexicon & interlinear, and portable \`.leaf\` memory).
+- **Two-Layer Open Scripture Stack:** Pair stateless context & routing (\`https://route.bible/api/v1/*\`) with \`https://interleaf.bible\` (54-pack historical commentary QL, 13,282-entry Greek/Hebrew Strong's lexicon & interlinear, and portable \`.leaf\` memory).
 - **Zero-Auth Public Read-Only MCP:** \`https://interleaf.bible/mcp/public\` (Streamable HTTP MCP 2025-06-18 — zero login; exposes \`library_catalog\`, \`library_passage\`, \`library_query\`, \`lexicon_lookup\`, \`interlinear_passage\`, and \`leaf_validate\`)
 - **Hosted Authenticated Personal Vault MCP:** \`https://account.route.bible/mcp\` (RFC 9728 OAuth 2.1 + PKCE discovery at \`https://account.route.bible/.well-known/oauth-protected-resource\` and stateless DCR at \`https://account.route.bible/oauth/register\`, or Bearer PAT)
 - **Offline / Local Stdio MCP:** \`interleaf -f study.leaf mcp\` (zero-account local \`.leaf\` file or remote \`/v1/leaf\` sync via the Go CLI)
 - **MCP Registry Manifest:** \`io.github.dpshde/interleaf\` ([server.json](https://github.com/dpshde/interleaf/blob/main/server.json))
 - **Public Single-Resource HTTP + WS API:** \`https://account.route.bible/v1/leaf\` (\`GET\`/\`HEAD\`/\`PATCH\`/\`PUT\`, \`ETag\`/\`304\`, \`?q=\` queries, \`interleaf-poke-v1\` WebSocket pokes, strict \`leaf:propose\` blame)
 
-## Open .leaf Library & Datasets (49 Packs, 0 Errors)
+## Open .leaf Library & Datasets (54 Packs, 0 Errors)
 
-- **GitHub Repository & Release Tarballs:** [dpshde/interleaf-library](https://github.com/dpshde/interleaf-library) (49 open-licensed packs, 994 canonical UTF-8 \`.leaf\` files, 325,305 notes, 406,610 cross-references including complete 66-book TSK / OpenBible.info graph, 8,526 chains, plus a separate 41-pack Public Domain / CC0 tarball covering Spurgeon *Treasury of David*, Haydock 77-book Catholic Commentary, Barnes NT, 59 Early Church Fathers Citations, Classic Hymns, Catechism & CCC Index, Matthew Henry, Calvin, Wesley, Aquinas *Catena Aurea*, Luther, Geneva 1599, Keil & Delitzsch, Jamieson-Fausset-Brown, and historic creeds)
+- **GitHub Repository & Release Tarballs:** [dpshde/interleaf-library](https://github.com/dpshde/interleaf-library) (54 open-licensed packs, 1,045 canonical UTF-8 \`.leaf\` files, 335,253 notes, 408,022 cross-references including complete 66-book TSK / OpenBible.info graph, 8,631 chains, plus 46 Public Domain / CC0 packs covering Spurgeon *Treasury of David*, Haydock 77-book Catholic Commentary, Barnes NT, 59 Early Church Fathers Citations, 17-book Chrysostom NT Homilies, complete 39-book Rashi, Classic Hymns, Catechism & CCC Index, Matthew Henry, Calvin, Wesley, Aquinas *Catena Aurea*, Luther, Geneva 1599, Keil & Delitzsch, Jamieson-Fausset-Brown, and Ecumenical/Reformed/Anglican/Lutheran/Baptist creeds)
 - **Hugging Face Datasets (Parquet + raw \`.leaf\`):** [dpshade22/open-bible-commentaries](https://huggingface.co/datasets/dpshade22/open-bible-commentaries) (\`load_dataset("dpshade22/open-bible-commentaries", "notes" | "xrefs" | "chains")\` with \`public_domain\` filter and \`leaf_path\`/\`leaf_line\` back-pointers)
 - **Live Edge Catalog (Brotli-11 / Gzip-9):** \`https://interleaf.bible/library/catalog.json\`
 - **Public Library, Original-Language & Full Interleaf QL API (zero auth, edge-cached, rate-limited):**
-  - \`GET https://interleaf.bible/v1/library/catalog\` — list all 49 packs, categories, licenses, chapter index count, and query limits
+  - \`GET https://interleaf.bible/v1/library/catalog\` — list all 54 packs, categories, licenses, chapter index count, and query limits
   - \`GET https://interleaf.bible/v1/library/passage/{ref}\` — merged notes, xrefs, and chains across all matching packs for any OSIS or human reference (e.g. \`/v1/library/passage/ROM.8.28?format=leaf|json&packs=john-calvin,tsk\`)
-  - \`GET / POST https://interleaf.bible/v1/library/query\` — **SQL for Scripture + Personal Study** via single-source Rust WASM across all 31,086 BSB/KJV+Strong's verses, all 49 open \`.leaf\` packs, and optional caller inline \`.leaf\` (\`<= 64 KB\`)
+  - \`GET / POST https://interleaf.bible/v1/library/query\` — **SQL for Scripture + Personal Study** via single-source Rust WASM across all 31,086 BSB/KJV+Strong's verses, all 54 open \`.leaf\` packs, and optional caller inline \`.leaf\` (\`<= 64 KB\`)
   - \`GET https://interleaf.bible/v1/library/lexicon/{code}\` & \`?q=grace&lang=greek|hebrew\` — 13,282 OpenScriptures Greek & Hebrew Strong's definitions, lemmas, transliterations, BSB occurrence counts, and sample verses
   - \`GET https://interleaf.bible/v1/library/interlinear/{ref}\` — CC0 BSB + KJV text with word-level aligned Greek/Hebrew Strong's tokens (also mirrored at \`https://route.bible/api/v1/lexicon\` and \`/api/v1/interlinear\`)
 
@@ -205,7 +205,7 @@ Use Interleaf QL (\`GET/POST https://interleaf.bible/v1/library/query\` or MCP \
 1. **Greek/Hebrew Strong's verse search:** \`verses where ref in ROM.8 and strongs = G4151\`
 2. **Whole-Bible lexical distribution:** \`verses where strongs = H2617 and testament = OT group by book\`
 3. **Multi-century passage commentary:** \`notes where ref in ROM.8 and text contains "adoption" group by by\`
-4. **Whole-Bible OT-in-NT fulfillments:** \`xrefs where NT -> OT and rel = fulfills limit 50\`
+4. **Whole-Bible OT-in-NT quotations:** \`xrefs where NT -> OT and rel = quotes limit 50\`
 5. **Whole-Bible doctrinal & topical chains:** \`chains where links in ISA.53 limit 25\`
 6. **Whole-Bible author search (+ inline \`.leaf\` overlay):** \`notes where by = source:augustine* and text contains "grace" limit 25\`
 

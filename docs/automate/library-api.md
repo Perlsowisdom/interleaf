@@ -1,20 +1,20 @@
 ---
 title: "Open Library & QL API"
 seoTitle: "Interleaf Open Library, Strong's Lexicon, Interlinear & QL API — Zero-Auth HTTP & MCP"
-description: "Query 49 open-licensed Bible commentaries, Church Fathers, creeds, TSK cross-references, 31,086 BSB/KJV+Strong's verses, and 13,282 Greek/Hebrew lexicon entries via zero-auth REST, Interleaf QL, or /mcp/public."
+description: "Query 54 open-licensed Bible commentaries, Church Fathers, creeds, TSK cross-references, 31,086 BSB/KJV+Strong's verses, and 13,282 Greek/Hebrew lexicon entries via zero-auth REST, Interleaf QL, or /mcp/public."
 section: "For Bible Apps"
 order: 6
 ---
 
 # Open Library & QL API
 
-Keyless, edge-cached HTTP and MCP access to the 49-pack [Open `.leaf` Library](https://github.com/dpshde/interleaf-library) (325k margin notes, 406k cross-references, 8.5k chains), 31,086 BSB/KJV verses with Strong's alignment, and 13,282 Greek/Hebrew OpenScriptures lexicon entries — evaluated by the same single-source Rust WASM engine as the CLI and SDKs. Try queries live with shareable links in the **[Interleaf QL Workbench](/ql)** (alias [`/query`](/query)); full schema at [`/openapi.json`](/openapi.json).
+Keyless, edge-cached HTTP and MCP access to the 54-pack [Open `.leaf` Library](https://github.com/dpshde/interleaf-library) (335k margin notes, 408k cross-references, 8.6k chains), 31,086 BSB/KJV verses with Strong's alignment, and 13,282 Greek/Hebrew OpenScriptures lexicon entries — evaluated by the same single-source Rust WASM engine as the CLI and SDKs. Try queries live with shareable links in the **[Interleaf QL Workbench](/ql)** (alias [`/query`](/query)); full schema at [`/openapi.json`](/openapi.json).
 
 ## Endpoints
 
 | Endpoint | Purpose | Cache / Limit |
 | --- | --- | --- |
-| `GET /v1/library/catalog` | List/filter all 49 packs (`?category=`, `?q=`), licenses, and bounds | `1h` edge · `60/min` |
+| `GET /v1/library/catalog` | List/filter all 54 packs (`?category=`, `?q=`), licenses, and bounds | `1h` edge · `60/min` |
 | `GET /v1/library/passage/{ref}` | Merged notes, xrefs & chains for any OSIS or human ref (`?packs=`, `?format=json\|leaf`) | `24h` edge · `60/min` |
 | `GET /v1/library/query` | Full Interleaf QL over BSB+Strong's, chapter shards, global chains/xrefs, or packs | `1h` edge · `60/min` |
 | `POST /v1/library/query` | Full QL merging library packs with caller inline `.leaf` (`leaf <= 64 KB`, `packs: []` for inline-only) | uncached · `20/min` |
@@ -39,7 +39,7 @@ curl -sS --get --data-urlencode 'q=verses where ref in ROM.8 and strongs = G4151
 curl -sS --get --data-urlencode 'q=verses where strongs = H2617 and testament = OT group by book' \
   "https://interleaf.bible/v1/library/query"
 
-# 3. Join 49 commentary packs with Greek Strong's G4151 (pneuma)
+# 3. Join 54 commentary packs with Greek Strong's G4151 (pneuma)
 curl -sS --get --data-urlencode 'q=notes where ref in ROM.8 and strongs = G4151 group by by' \
   "https://interleaf.bible/v1/library/query"
 
@@ -47,8 +47,8 @@ curl -sS --get --data-urlencode 'q=notes where ref in ROM.8 and strongs = G4151 
 curl -sS --get --data-urlencode 'q=notes where ref in ROM.8 and text contains "adoption" group by by' \
   "https://interleaf.bible/v1/library/query"
 
-# 5. Whole-Bible OT-in-NT fulfillments & topical/confessional chains (no packs= needed)
-curl -sS --get --data-urlencode 'q=xrefs where NT -> OT and rel = fulfills limit 50' \
+# 5. Whole-Bible OT-in-NT quotations & topical/confessional chains (no packs= needed)
+curl -sS --get --data-urlencode 'q=xrefs where NT -> OT and rel = quotes limit 50' \
   "https://interleaf.bible/v1/library/query"
 curl -sS --get --data-urlencode 'q=chains where links in ISA.53 limit 25' \
   "https://interleaf.bible/v1/library/query"

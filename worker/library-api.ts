@@ -794,7 +794,7 @@ export async function executePublicLibraryQuery(
     return {
       status: 400,
       error: "Invalid Interleaf query syntax.",
-      hint: 'Try e.g. `notes where ref in ROM.8 and text contains "adoption" group by by` or `xrefs where NT -> OT and rel = fulfills limit 50`.',
+      hint: 'Try e.g. `notes where ref in ROM.8 and text contains "adoption" group by by` or `xrefs where NT -> OT and rel = quotes limit 50`.',
     };
   }
 
@@ -1191,7 +1191,7 @@ export async function executePublicLibraryQuery(
   return {
     status: 422,
     error: "Query requires a chapter/passage scope (up to 12 chapters), an author `by = source:*` filter, a `chains` / typed `xrefs` target, or an explicit `packs` / `category` filter.",
-    hint: 'Examples: `notes where ref in ROM.8 and text contains "adoption" group by by`, `chains where links in ISA.53`, `xrefs where NT -> OT and rel = fulfills limit 50`, or `notes where by = source:augustine* and text contains "grace"`. For unbounded 260 MB full-Bible scans, query the Parquet mirror with DuckDB.',
+    hint: 'Examples: `notes where ref in ROM.8 and text contains "adoption" group by by`, `chains where links in ISA.53`, `xrefs where NT -> OT and rel = quotes limit 50`, or `notes where by = source:augustine* and text contains "grace"`. For unbounded 260 MB full-Bible scans, query the Parquet mirror with DuckDB.',
     limits: LIBRARY_API_LIMITS,
     parquetUrl: HF_DATASET_URL,
   };
@@ -1246,7 +1246,7 @@ export async function executePublicLibraryCatalog(
         `${params.origin}/v1/library/passage/ROM.8.28`,
         `${params.origin}/v1/library/query?q=${encodeURIComponent("verses where ref in ROM.8 and strongs = G4151")}`,
         `${params.origin}/v1/library/query?q=${encodeURIComponent('notes where ref in ROM.8 and text contains "adoption" group by by')}`,
-        `${params.origin}/v1/library/query?q=${encodeURIComponent("xrefs where NT -> OT and rel = fulfills limit 50")}`,
+        `${params.origin}/v1/library/query?q=${encodeURIComponent("xrefs where NT -> OT and rel = quotes limit 50")}`,
         `${params.origin}/v1/library/query?q=${encodeURIComponent("chains where links in ISA.53 limit 25")}`,
         `${params.origin}/v1/library/query?q=${encodeURIComponent('notes where by = source:augustine* and text contains "grace" limit 25')}`,
         `${params.origin}/v1/library/lexicon/G5485`,
