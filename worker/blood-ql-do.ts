@@ -39,38 +39,43 @@ const BLOOD_QL_PORT = 8789;
 const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
 const KEEPALIVE_INTERVAL_MS = 4 * 60 * 1000;
 const READY_TIMEOUT_MS = 15_000;
+// Global cap on cache-miss queries entering the single Firecracker container per minute.
+// Excess requests return 503 so the Worker seamlessly falls back to static-asset WASM,
+// bounding worst-case container active CPU cost to ~$0.00-$0.25/mo even under a botnet flood.
+const MAX_CONTAINER_REQ_PER_MIN = 120;
 
 export class BloodQlDO {
   private readonly ctx: BloodQlDOStateLike;
   private ready = false;
   private bootPromise: Promise<BloodContainerFetcherLike> | null = null;
   private lastKeepAliveAt = 0;
+  private windowStartMs = 0;
+  private windowCount = 0;
 
   constructor(ctx: BloodQlDOStateLike, _env?: unknown) {
     this.ctx = ctx;
+    // Do NOT attach `ctx.waitUntil(container.monitor())` here — keeping a long-lived
+    // unresolved waitUntil promise prevents DO hibernation and would bill 336k GB-s/mo
+    // of DO duration. Without it, BloodQlDO hibernates between requests (~$0/mo DO cost).
     const container = ctx.container;
     if (container?.running) {
-      this.attachMonitor(container);
       this.refreshInactivityAndAlarm(container);
     }
   }
 
-  private attachMonitor(container: BloodContainerLike): void {
-    try {
-      const p = container.monitor().then(
-        () => {
-          this.ready = false;
-          this.bootPromise = null;
-        },
-        () => {
-          this.ready = false;
-          this.bootPromise = null;
-        },
-      );
-      this.ctx.waitUntil?.(p);
-    } catch {
-      // Ignore if monitor() is unavailable in test stubs
+  private checkGlobalBudget(pathname: string): boolean {
+    if (pathname === "/health") return true;
+    const now = Date.now();
+    if (now - this.windowStartMs >= 60_000) {
+      this.windowStartMs = now;
+      this.windowCount = 1;
+      return true;
     }
+    if (this.windowCount >= MAX_CONTAINER_REQ_PER_MIN) {
+      return false;
+    }
+    this.windowCount += 1;
+    return true;
   }
 
   private refreshInactivityAndAlarm(container: BloodContainerLike): void {
@@ -103,7 +108,6 @@ export class BloodQlDO {
       if (!container.running) {
         this.ready = false;
         container.start({ enableInternet: false });
-        this.attachMonitor(container);
       }
       this.lastKeepAliveAt = 0;
       this.refreshInactivityAndAlarm(container);
@@ -164,6 +168,14 @@ export class BloodQlDO {
       });
     }
 
+    const reqUrl = new URL(request.url);
+    if (!this.checkGlobalBudget(reqUrl.pathname)) {
+      return new Response(JSON.stringify({ ok: false, error: "Blood QL container budget saturated; falling back." }), {
+        status: 503,
+        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+
     let port: BloodContainerFetcherLike;
     try {
       const readyP = this.ensureReady();
@@ -183,7 +195,6 @@ export class BloodQlDO {
       );
     }
 
-    const reqUrl = new URL(request.url);
     const targetUrl = `http://container${reqUrl.pathname}${reqUrl.search}`;
     const headers = new Headers(request.headers);
     headers.delete("host");
