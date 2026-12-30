@@ -117,39 +117,62 @@ const conv = leaf.convertDraftBlocks(sliceText, { today: "2026-12-21", headerSou
 
 ## 2. Optional Reference Sync API (`/v1/leaf`)
 
-`.leaf` files require no server—sync via local files, iCloud/Dropbox, or Git freely. If you also want hosted cross-device live sync, Interleaf ships an optional reference `/v1/leaf` protocol (hosted at `account.route.bible/v1/leaf` or self-hostable via `worker/`).
+`.leaf` files require no server—sync via local files, iCloud/Dropbox, or Git freely. If you also want hosted cross-device live sync, Interleaf ships an optional reference `/v1/leaf` HTTP/WS API (`https://account.route.bible`, `CORS: *`, self-hostable via `worker/`, full schema in [`/openapi.json`](/openapi.json)).
 
-Approved auth methods (both issue the same `Authorization: Bearer sv2.*` token, `CORS: *`, with full integration CRUD via `GET`/`POST`/`PATCH`/`DELETE /api/me/grants` in Interleaf **Sync → Integrations** and `account.route.bible`):
-- **User API Key (zero OAuth code):** Ask the user for a scoped `sv2.*` key (`leaf:propose`, `leaf:read`, or `leaf:write`) minted in **Sync → Integrations** or `interleaf token create <app> --scope propose`. See the ~190-line zero-dependency [`examples/flat-list.html`](https://github.com/dpshde/interleaf/blob/main/examples/flat-list.html).
-- **Zero-Registration OAuth 2.1 + PKCE:** 1-click user sign-in via `/.well-known/oauth-authorization-server` + HTTPS `client_id` (`https://your-app.com`), `127.0.0.1` loopback, or stateless `POST /oauth/register`. Scopes: `leaf:read`, `leaf:propose`, `leaf:write`, or `{highlights,notes,schedules}:write`.
+### Choose the Right Scope
 
-| Endpoint | Purpose |
+| Scope | Who It's For | Allowed Writes |
+| --- | --- | --- |
+| **`leaf:read`** (`Read`) | Viewers, search, dashboards, backups | None (read, query, export, live WS pokes only) |
+| **`leaf:propose`** (`Propose`) | **AI agents, MCP, automated importers** | Append-only `PATCH /v1/leaf` (`Content-Type: text/plain`) with `by ai:<id>`, `tool:<id>`, or `source:<id>`. Rejects `by human:*`, `verified`, and JSON `ops` (`403`). Items land in the user's **Verify** queue and can never edit or delete existing human notes. |
+| **`leaf:write`** (`Full`) | **Human editors & Bible apps** (Obsidian, CLI, custom note apps) | Full read, edit, and delete as the user's verified human actor via JSON `PATCH /v1/leaf` (`ops`), `text/plain` `PATCH`, or `PUT /v1/leaf` (`If-Match`). Granular `{highlights,notes,schedules}:write` scopes also work for matching JSON `ops`. |
+
+### Auth (Both Issue `Authorization: Bearer sv2.*`)
+
+- **User API Key (zero OAuth code):** Ask the user for a scoped `sv2.*` key created in Interleaf (**Sync → Connect → Apps & Keys**), [`route.bible/account`](https://route.bible/account) (**Connected apps**), or `interleaf token create <app> --scope write|propose|read`. See the ~190-line zero-dependency reference client [`examples/flat-list.html`](https://github.com/dpshde/interleaf/blob/main/examples/flat-list.html).
+- **Zero-Registration OAuth 2.1 + PKCE:** 1-click sign-in via `/.well-known/oauth-authorization-server` using an HTTPS `client_id` (`https://your-app.com`), `127.0.0.1` loopback, or stateless `POST /oauth/register`.
+
+### Endpoints
+
+| Endpoint | Contract |
 | --- | --- |
-| `GET /auth/me` | Inspect user display name and active key scopes (`["leaf:read"]`, `["leaf:propose"]`, `["leaf:write"]`) |
-| `GET` / `HEAD /v1/leaf` | `Accept`: `text/plain`, `application/json` (AST), `text/markdown`; `If-None-Match` → `304`; `?q=<query>` → JSON; `ETag: "<rev>"` |
-| `PATCH /v1/leaf` | `application/json` structured `ops` (`mark.set`, `note.set`, `read.set`, `xref.add`, …; optional `If-Match` → `412` on stale rev) or `text/plain` additive union merge (`Idempotency-Key`) |
-| `PUT /v1/leaf` | Full `.leaf` commit requiring `If-Match: "<rev>"` (`428` if missing); server 3-way merges or returns `412` with current `source` + `ETag` |
-| `GET /v1/leaf` *(WS)* | Optional live pokes: subprotocol `interleaf-poke-v1` (+ `token.<sv2>` in browsers) streaming `{"rev": N}` (stop on close code `4001`) |
+| `GET /auth/me` | Returns `{ user: { id, email, name }, scopes: [...] }` so clients can detect `leaf:read` vs `leaf:propose` vs `leaf:write` up front. |
+| `GET` / `HEAD /v1/leaf` | Negotiates `Accept`: `text/plain` (canonical `.leaf`), `application/json` (`{ rev, header, artifacts: [{ kind, id, ref, style, text, tags, from, to, rel, date, blame }], chains, rules, diagnostics }`), or `text/markdown`. Returns quoted `ETag: "<rev>"` (`Access-Control-Expose-Headers: ETag`); send `If-None-Match` for `304`, or `?q=<query>` for filtered JSON. |
+| `PATCH /v1/leaf` | **`leaf:write` (`application/json`):** `{ ops: [...] }` supporting `mark.set`, `mark.remove`, `note.set`, `note.remove`, `read.set`, `read.clearPlan`, `xref.add`, `xref.remove`, `library.rename` (optional `If-Match` → `412` on stale rev). **`leaf:propose` / `leaf:write` (`text/plain`):** additive union merge (`Idempotency-Key` supported on both). |
+| `PUT /v1/leaf` | Full `.leaf` commit (`leaf:write`) requiring `If-Match: "<rev>"` (`428` if missing). Server 3-way merges or returns `412` with current `.leaf` + `ETag` (and `409` shrink guard on large drops unless `X-Leaf-Allow-Shrink: true`). |
+| `GET /v1/leaf` *(WS)* | Optional live pokes: subprotocol `interleaf-poke-v1` (+ `token.<sv2>` in browsers) streams `{"rev": N}`; refetch via `GET /v1/leaf` with `If-None-Match` when `N` advances, and stop reconnecting on close code `4001`. |
 
 ```js
 const API = "https://account.route.bible/v1/leaf";
 let etag = null;
 
-// Thin read + guarded structured write + optional live poke (zero WASM, zero OAuth)
-const res = await fetch(API, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(etag ? { "If-None-Match": etag } : {}) } });
-if (res.status === 200) { etag = res.headers.get("ETag"); const ast = await res.json(); }
+// 1. Read JSON AST (zero WASM; ETag is quoted, pass verbatim to If-None-Match / If-Match)
+const res = await fetch(API, {
+  headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(etag ? { "If-None-Match": etag } : {}) },
+});
+if (res.status === 200) { etag = res.headers.get("ETag"); const { rev, artifacts } = await res.json(); }
 
+// 2A. Propose with a `leaf:propose` key (AI / agents / bots -> text/plain, non-human `by`)
+await fetch(API, {
+  method: "PATCH",
+  headers: { Authorization: `Bearer ${token}`, "Content-Type": "text/plain; charset=utf-8", "Idempotency-Key": crypto.randomUUID() },
+  body: "by ai:my-agent\n\n@ROM.8.1\n  note: Forensic acquittal in Christ. #justification\n",
+});
+
+// 2B. Direct human edit with a `leaf:write` key (editors / Bible apps -> JSON ops + If-Match)
 const writeRes = await fetch(API, {
   method: "PATCH",
   headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID(), ...(etag ? { "If-Match": etag } : {}) },
   body: JSON.stringify({ ops: [{ op: "note.set", ref: "ROM.8.1", text: "Forensic acquittal." }] }),
 });
-if (writeRes.status === 412) { /* refresh via GET /v1/leaf before retrying */ }
+if (writeRes.status === 412) { /* stale ETag — refetch via GET /v1/leaf before retrying */ }
 
+// 3. Live updates: refetch on rev pokes; stop on 4001 (revoked/expired)
 const ws = new WebSocket("wss://account.route.bible/v1/leaf", ["interleaf-poke-v1", `token.${token}`]);
+ws.onmessage = (e) => { const { rev } = JSON.parse(e.data); if (`"${rev}"` !== etag) { /* GET /v1/leaf */ } };
 ```
 
-For full offline-first `PUT`: track `(baseSource, baseEtag, localSource)`; on `412`, merge via `leaf.mergeForSync(localSource, remote.source, baseSource).merged` and retry `PUT` once.
+For full offline-first `PUT`: track `(baseSource, baseEtag, localSource)`; on `412`, merge via `leaf.mergeForSync(localSource, remote.source, baseSource).merged` and retry `PUT` once. Full request/response schemas live in [`/openapi.json`](/openapi.json).
 
 ## 3. `.leaf` Git Repositories
 

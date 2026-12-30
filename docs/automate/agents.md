@@ -50,7 +50,7 @@ Both expose the same 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_v
 
 ## 3. User API Keys, OAuth 2.1 & Direct HTTP Edits (`/v1/leaf`)
 
-Both **User API Keys** (`sv2.*`) and **zero-registration OAuth 2.1 + PKCE** are approved for `/v1/leaf` and `/mcp`. Create, edit scopes, rotate, or revoke any integration in **Sync → Integrations** (Interleaf Web/iOS), on `account.route.bible`, or via `interleaf token create study-agent --scope propose`. Full schema: [`/openapi.json`](/openapi.json).
+Both **User API Keys** (`sv2.*`) and **zero-registration OAuth 2.1 + PKCE** are approved for `/v1/leaf` and `/mcp`. Create, rotate, or revoke keys and connected apps in **Sync → Connect** (Interleaf Web/iOS), on [`route.bible/account`](https://route.bible/account) (**Connected apps**), or via `interleaf token create study-agent --scope propose` (`propose` for AI/agents -> Verify queue; `write` for human editors). Full schema: [`/openapi.json`](/openapi.json).
 
 ```bash
 # Append-only proposal (`leaf:propose`, union-merged)
