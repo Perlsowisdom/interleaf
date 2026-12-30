@@ -3,7 +3,7 @@ import type { InterleafEngine, OrderMode } from "../../../packages/interleaf/ind
 import { displayActor, normalizeActorSetting, todayIso } from "./engine.js";
 import { createInitialNavState, renderCanonPreview, type CanonNavState } from "./canon-preview.js";
 import { RawLeafEditor } from "./raw-editor.js";
-import { isReadOnlySyncedFile, type RemoteSyncStateSnapshot } from "./remote-sync-core.js";
+import { isReadOnlySyncedFile, nextDuplicateLeafPath, type RemoteSyncStateSnapshot } from "./remote-sync-core.js";
 import type { InterleafSettings, LeafViewMode } from "./settings.js";
 
 export const LEAF_VIEW_TYPE = "interleaf-leaf-view";
@@ -23,6 +23,8 @@ export class LeafFileView extends TextFileView {
   private mode: LeafViewMode;
 
   private modeActionEl: HTMLElement | null = null;
+  private copyActionEl: HTMLElement | null = null;
+  private duplicateActionEl: HTMLElement | null = null;
   private actionsAdded = false;
   private readingWrapEl!: HTMLDivElement;
   private previewViewEl!: HTMLDivElement;
@@ -62,14 +64,34 @@ export class LeafFileView extends TextFileView {
   onPaneMenu(menu: Menu, source: string): void {
     super.onPaneMenu(menu, source);
 
-    if (!this.isReadOnly()) {
-      menu.addSeparator();
-      menu.addItem((item) =>
-        item
-          .setTitle(this.mode === "reading" ? "Edit .leaf source" : "Reading view")
-          .setIcon(this.mode === "reading" ? "pencil" : "book-open")
-          .onClick(() => this.toggleViewMode()),
-      );
+    const readOnly = this.isReadOnly();
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle(
+          this.mode === "reading"
+            ? readOnly
+              ? "View .leaf source (read-only)"
+              : "Edit .leaf source"
+            : "Reading view",
+        )
+        .setIcon(this.mode === "reading" ? (readOnly ? "code" : "pencil") : "book-open")
+        .onClick(() => this.toggleViewMode()),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Duplicate to editable local copy")
+        .setIcon("files")
+        .onClick(() => void this.duplicateToLocalCopy()),
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("Copy .leaf source")
+        .setIcon("copy")
+        .onClick(() => void this.copySourceToClipboard()),
+    );
+
+    if (!readOnly) {
       menu.addItem((item) =>
         item
           .setTitle("Format .leaf")
@@ -115,6 +137,16 @@ export class LeafFileView extends TextFileView {
     await super.onOpen();
     if (!this.actionsAdded) {
       this.actionsAdded = true;
+      this.duplicateActionEl = this.addAction(
+        "files",
+        "Duplicate to editable local copy",
+        () => void this.duplicateToLocalCopy(),
+      );
+      this.copyActionEl = this.addAction(
+        "copy",
+        "Copy .leaf source",
+        () => void this.copySourceToClipboard(),
+      );
       this.modeActionEl = this.addAction(
         this.mode === "reading" ? "pencil" : "book-open",
         this.mode === "reading" ? "Edit .leaf source" : "Reading view",
@@ -205,14 +237,12 @@ export class LeafFileView extends TextFileView {
   }
 
   toggleViewMode(): void {
-    if (this.isReadOnly()) return;
     this.setViewMode(this.mode === "reading" ? "source" : "reading");
   }
 
   setViewMode(next: LeafViewMode): void {
-    if (next === "source" && this.isReadOnly()) return;
     if (this.mode === next) return;
-    if (this.rawEditor) {
+    if (this.rawEditor && !this.isReadOnly()) {
       this.data = this.rawEditor.getValue();
       this.lastKnownData = this.data;
     }
@@ -220,6 +250,39 @@ export class LeafFileView extends TextFileView {
     this.syncModeChrome();
     this.renderActiveMode();
     if (this.mode === "source") this.rawEditor?.focus();
+  }
+
+  async copySourceToClipboard(): Promise<void> {
+    const text = this.getViewData();
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        new Notice("Copied .leaf source to clipboard.");
+        return;
+      }
+      throw new Error("Clipboard API unavailable");
+    } catch (err) {
+      new Notice(`Copy failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async duplicateToLocalCopy(): Promise<string | null> {
+    try {
+      const copyPath = nextDuplicateLeafPath(this.file?.path, (candidate) =>
+        Boolean(this.app.vault.getAbstractFileByPath(candidate)),
+      );
+      const created = await this.app.vault.create(copyPath, this.getViewData());
+      const leaf = this.app.workspace.getLeaf("tab");
+      await leaf.openFile(created);
+      if (leaf.view instanceof LeafFileView) {
+        leaf.view.setViewMode(this.mode);
+      }
+      new Notice(`Created editable local copy: ${copyPath}`);
+      return copyPath;
+    } catch (err) {
+      new Notice(`Duplicate failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
   }
 
   async formatDocument(): Promise<void> {
@@ -260,12 +323,9 @@ export class LeafFileView extends TextFileView {
     const readOnly = this.isReadOnly();
     const changed = readOnly !== this.lastReadOnly;
     this.lastReadOnly = readOnly;
-    if (readOnly && this.mode !== "reading") {
-      this.mode = "reading";
-      if (this.rawEditor) {
-        this.rawEditor.destroy();
-        this.rawEditor = null;
-      }
+    if (this.rawEditor && this.rawEditor.isReadOnly !== readOnly) {
+      this.rawEditor.destroy();
+      this.rawEditor = null;
     }
     this.syncModeChrome();
     if (rerender && changed && this.engine && this.readingWrapEl) {
@@ -276,16 +336,25 @@ export class LeafFileView extends TextFileView {
 
   private syncModeChrome(): void {
     const readOnly = this.isReadOnly();
-    const effectiveMode: LeafViewMode = readOnly ? "reading" : this.mode;
-    if (this.readingWrapEl) this.readingWrapEl.hidden = effectiveMode !== "reading";
-    if (this.sourceWrapEl) this.sourceWrapEl.hidden = effectiveMode !== "source";
+    if (this.readingWrapEl) this.readingWrapEl.hidden = this.mode !== "reading";
+    if (this.sourceWrapEl) this.sourceWrapEl.hidden = this.mode !== "source";
     if (this.modeActionEl) {
-      this.modeActionEl.hidden = readOnly;
-      this.modeActionEl.style.display = readOnly ? "none" : "";
-      this.modeActionEl.setAttribute("aria-hidden", String(readOnly));
-      const isReading = effectiveMode === "reading";
-      setIcon(this.modeActionEl, isReading ? "pencil" : "book-open");
-      this.modeActionEl.setAttribute("aria-label", isReading ? "Edit .leaf source" : "Reading view");
+      const isReading = this.mode === "reading";
+      setIcon(this.modeActionEl, isReading ? (readOnly ? "code" : "pencil") : "book-open");
+      this.modeActionEl.setAttribute(
+        "aria-label",
+        isReading
+          ? readOnly
+            ? "View .leaf source (read-only)"
+            : "Edit .leaf source"
+          : "Reading view",
+      );
+    }
+    for (const el of [this.copyActionEl, this.duplicateActionEl]) {
+      if (!el) continue;
+      el.hidden = !readOnly;
+      el.style.display = readOnly ? "" : "none";
+      el.setAttribute("aria-hidden", String(!readOnly));
     }
   }
 
@@ -293,14 +362,14 @@ export class LeafFileView extends TextFileView {
     if (this.isReadOnly()) return;
     this.data = nextSource;
     this.lastKnownData = nextSource;
-    if (this.rawEditor) this.rawEditor.setValue(nextSource);
+    if (this.rawEditor && !this.rawEditor.isReadOnly) this.rawEditor.setValue(nextSource);
     this.requestSave();
     this.renderActiveMode();
   }
 
   private renderActiveMode(): void {
     if (!this.engine || !this.readingWrapEl) return;
-    if (this.mode === "source" && !this.isReadOnly()) {
+    if (this.mode === "source") {
       this.ensureRawEditor();
       return;
     }
@@ -312,10 +381,14 @@ export class LeafFileView extends TextFileView {
   }
 
   private ensureRawEditor(): void {
-    if (this.isReadOnly()) return;
-    if (this.rawEditor) {
+    const readOnly = this.isReadOnly();
+    if (this.rawEditor && this.rawEditor.isReadOnly === readOnly) {
       this.rawEditor.setValue(this.data);
       return;
+    }
+    if (this.rawEditor) {
+      this.rawEditor.destroy();
+      this.rawEditor = null;
     }
     this.sourceWrapEl.empty();
     this.rawEditor = new RawLeafEditor({
@@ -323,9 +396,11 @@ export class LeafFileView extends TextFileView {
       initialValue: this.data,
       readableLineLength: this.app.vault.getConfig?.("readableLineLength") !== false,
       showLineNumbers: Boolean(this.app.vault.getConfig?.("showLineNumber")),
+      readOnly,
       getEngine: () => this.engine,
       getActor: () => this.host.settings.actor,
       onChange: (next) => {
+        if (this.isReadOnly()) return;
         this.data = next;
         this.lastKnownData = next;
         this.requestSave();

@@ -21,6 +21,7 @@ import {
   buildObsidianAuthorizeUrl,
   formatAuthKindLabel,
   isReadOnlySyncedFile,
+  nextDuplicateLeafPath,
   normalizeRemoteOrigin,
   normalizeRemoteSyncConfig,
   parseEtagRev,
@@ -318,6 +319,19 @@ assert(
   "Missing file path must not report read-only",
 );
 
+// Duplicate local-copy path naming (never collides with synced file or existing vault copies)
+assert(
+  nextDuplicateLeafPath("study.leaf", () => false) === "study (copy).leaf",
+  "nextDuplicateLeafPath must produce '<stem> (copy).leaf' at vault root",
+);
+assert(
+  nextDuplicateLeafPath(
+    "Bible/study.leaf",
+    (p) => p === "Bible/study (copy).leaf" || p === "Bible/study (copy 2).leaf",
+  ) === "Bible/study (copy 3).leaf",
+  "nextDuplicateLeafPath must preserve parent folder and increment copy suffix on collision",
+);
+
 const syncBase = 'title "Study"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n';
 const syncLocal = 'title "Study"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n  note "Obsidian note"\n';
 const syncRemote = 'title "Study"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n\n@JHN.3.16\n  mark blue\n';
@@ -410,6 +424,7 @@ Module._resolveFilename = function (request, ...rest) {
   return origResolve.call(this, request, ...rest);
 };
 let cmInstances = 0;
+let cmReadOnlyValues = [];
 for (const cm of CM_EXTERNALS) {
   require.cache[cm] = {
     id: cm,
@@ -417,13 +432,17 @@ for (const cm of CM_EXTERNALS) {
     loaded: true,
     exports: {
       Annotation: { define: () => ({ of: (v) => v }) },
-      EditorState: { tabSize: { of: () => ({}) }, create: () => ({}) },
+      EditorState: {
+        tabSize: { of: () => ({}) },
+        readOnly: { of: (v) => { cmReadOnlyValues.push(v); return { __readOnly: v }; } },
+        create: ({ doc }) => ({ doc: { toString: () => doc || "" } }),
+      },
       RangeSetBuilder: class {},
       Decoration: { none: {}, mark: () => ({}), line: () => ({}) },
       EditorView: class {
         static lineWrapping = {};
         static updateListener = { of: () => ({}) };
-        constructor() { cmInstances++; }
+        constructor({ state }) { this.state = state; cmInstances++; }
         destroy() {}
         focus() {}
         dispatch() {}
@@ -576,15 +595,33 @@ if (typeof obsExports.default !== "function") {
 const sampleDoc = process.argv[2];
 (async () => {
   const manifest = { id: "interleaf", name: "Interleaf", version: "0.0.0", minAppVersion: "1.4.0", dir: ".obsidian/plugins/interleaf" };
+  const vaultFiles = new Map();
+  const openedFiles = [];
+  let copiedClipboard = "";
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { clipboard: { writeText: async (txt) => { copiedClipboard = txt; } } },
+  });
   const app = {
     vault: {
       configDir: ".obsidian",
       on: (name) => name,
+      getAbstractFileByPath: (path) => vaultFiles.get(path) || null,
+      create: async (path, content) => {
+        const f = { path, basename: path.replace(/^.*\\//, "").replace(/\\.leaf$/i, ""), content };
+        vaultFiles.set(path, f);
+        return f;
+      },
       adapter: { exists: async () => false, read: async () => "", write: async () => {}, remove: async () => {} },
     },
     workspace: {
       on: (name) => name,
       getActiveViewOfType: () => activeView,
+      getLeaf: (kind) => ({
+        kind,
+        view: null,
+        openFile: async (f) => { openedFiles.push({ kind, file: f }); },
+      }),
     },
   };
   const p = new obsExports.default(app, manifest);
@@ -603,16 +640,24 @@ const sampleDoc = process.argv[2];
   if (!registered.protocols.includes("interleaf-auth")) {
     throw new Error("Plugin did not register obsidian://interleaf-auth protocol handler");
   }
-  const expectedCommands = ["new-leaf-file", "toggle-view-mode", "format-leaf", "pull-remote-leaf", "sync-remote-leaf"];
+  const expectedCommands = [
+    "new-leaf-file",
+    "toggle-view-mode",
+    "duplicate-leaf-copy",
+    "copy-leaf-source",
+    "format-leaf",
+    "pull-remote-leaf",
+    "sync-remote-leaf",
+  ];
   if (
     registered.commands.length !== expectedCommands.length ||
     !expectedCommands.every((id) => registered.commands.includes(id))
   ) {
-    throw new Error("Expected exact 5 trimmed commands, got " + JSON.stringify(registered.commands));
+    throw new Error("Expected exact 7 commands, got " + JSON.stringify(registered.commands));
   }
 
-  // Verify read-only synced mirror blocks editor view, pane menu edits, commands, and saves
-  p.settings.defaultViewMode = "source";
+  // Verify read-only synced mirror allows read-only raw source + copy + duplicate, while blocking all edits
+  p.settings.defaultViewMode = "reading";
   p.settings.remoteSync = {
     ...p.settings.remoteSync,
     mode: "pull",
@@ -630,56 +675,89 @@ const sampleDoc = process.argv[2];
   view.setViewData(aiDoc, true);
   await new Promise((r) => setTimeout(r, 0));
   if (!view.isReadOnly()) throw new Error("Synced pull-only study.leaf must report isReadOnly() === true");
-  if (cmInstances !== 0) throw new Error("Read-only synced file must never mount CodeMirror RawLeafEditor");
-  if (!view.actions[0] || !view.actions[0].hidden || view.actions[0].style.display !== "none") {
-    throw new Error("Read-only synced file must hide the Edit .leaf source header icon");
-  }
   if (createdEls.some((el) => el.cls === "il-verify-btn" || el.text === "Edit source")) {
     throw new Error("Read-only Reading view must not render Verify buttons or Edit source links");
   }
+  const dupBtn = view.actions.find((a) => a.icon === "files");
+  const copyBtn = view.actions.find((a) => a.icon === "copy");
+  const modeBtn = view.actions.find((a) => a.icon === "pencil" || a.icon === "book-open");
+  if (!dupBtn || dupBtn.hidden || dupBtn.style.display === "none") {
+    throw new Error("Read-only synced file must show Duplicate to local copy header icon");
+  }
+  if (!copyBtn || copyBtn.hidden || copyBtn.style.display === "none") {
+    throw new Error("Read-only synced file must show Copy .leaf source header icon");
+  }
+  if (!modeBtn || modeBtn.attrs["aria-label"] !== "View .leaf source (read-only)") {
+    throw new Error("Read-only synced file header toggle must be labeled View .leaf source (read-only)");
+  }
+  // Toggle into read-only raw Source mode — must mount CM6 with EditorState.readOnly(true) and never save
   view.toggleViewMode();
-  view.setViewMode("source");
+  if (cmInstances !== 1 || !cmReadOnlyValues.includes(true)) {
+    throw new Error("Read-only Source mode must mount CodeMirror with EditorState.readOnly.of(true)");
+  }
   await view.formatDocument();
   await view.orderDocument("recent");
-  if (cmInstances !== 0 || view.saveCount !== 0) {
-    throw new Error("Read-only synced file must reject toggle/source/format/order mutations without saving");
+  if (view.saveCount !== 0) {
+    throw new Error("Read-only synced file must reject format/order mutations without saving");
+  }
+  // Copy & Duplicate from read-only mirror
+  await view.copySourceToClipboard();
+  if (copiedClipboard !== aiDoc) {
+    throw new Error("Copy .leaf source must copy exact raw .leaf content to clipboard");
+  }
+  const dupPath = await view.duplicateToLocalCopy();
+  if (
+    dupPath !== "study (copy).leaf" ||
+    !vaultFiles.has("study (copy).leaf") ||
+    vaultFiles.get("study (copy).leaf").content !== aiDoc ||
+    openedFiles.length !== 1 ||
+    openedFiles[0].kind !== "tab"
+  ) {
+    throw new Error("Duplicate to editable local copy must create study (copy).leaf and open it in a new tab");
   }
   const { Menu } = require("obsidian");
   const roMenu = new Menu();
   view.onPaneMenu(roMenu, "more-options");
-  if (roMenu.titles.some((t) => /Edit \\.leaf|Format \\.leaf|Order:/i.test(t))) {
-    throw new Error("Read-only pane menu must omit mutating entries, got " + JSON.stringify(roMenu.titles));
+  if (roMenu.titles.some((t) => /Format \\.leaf|Order:/i.test(t))) {
+    throw new Error("Read-only pane menu must omit mutating Format/Order entries, got " + JSON.stringify(roMenu.titles));
   }
   if (
-    registered.commandMap["toggle-view-mode"].checkCallback(true) !== false ||
+    !roMenu.titles.includes("Duplicate to editable local copy") ||
+    !roMenu.titles.includes("Copy .leaf source")
+  ) {
+    throw new Error("Read-only pane menu must include Duplicate and Copy entries, got " + JSON.stringify(roMenu.titles));
+  }
+  if (
+    registered.commandMap["toggle-view-mode"].checkCallback(true) !== true ||
+    registered.commandMap["duplicate-leaf-copy"].checkCallback(true) !== true ||
+    registered.commandMap["copy-leaf-source"].checkCallback(true) !== true ||
     registered.commandMap["format-leaf"].checkCallback(true) !== false
   ) {
-    throw new Error("Edit commands must be disabled for read-only synced .leaf files");
+    throw new Error("Command palette gating mismatch for read-only synced .leaf file");
   }
-  // Unrelated local .leaf file in the same vault must stay editable (and render Verify buttons)
-  p.settings.defaultViewMode = "reading";
+  // Unrelated local .leaf file in the same vault must stay editable (and hide read-only copy/dup header buttons)
   view.file = { path: "local.leaf", basename: "local" };
   createdEls.length = 0;
   view.setViewData(aiDoc, true);
   await new Promise((r) => setTimeout(r, 0));
   if (view.isReadOnly()) throw new Error("Unrelated local .leaf file must not be locked read-only");
-  if (!view.actions[0] || view.actions[0].hidden || view.actions[0].style.display !== "") {
-    throw new Error("Editable local .leaf file must show the Edit .leaf source header icon");
+  if (!dupBtn.hidden || dupBtn.style.display !== "none" || !copyBtn.hidden || copyBtn.style.display !== "none") {
+    throw new Error("Editable local .leaf file should keep header chrome clean (copy/duplicate in pane menu & palette)");
+  }
+  if (modeBtn.attrs["aria-label"] !== "Edit .leaf source") {
+    throw new Error("Editable local .leaf file must label mode toggle as Edit .leaf source");
   }
   if (!createdEls.some((el) => el.cls === "il-verify-btn")) {
     throw new Error("Editable local .leaf file must render Verify buttons on AI-proposed entries");
   }
-  if (
-    registered.commandMap["toggle-view-mode"].checkCallback(true) !== true ||
-    registered.commandMap["format-leaf"].checkCallback(true) !== true
-  ) {
-    throw new Error("Edit commands must stay enabled for unrelated local .leaf files");
+  if (registered.commandMap["format-leaf"].checkCallback(true) !== true) {
+    throw new Error("Format command must stay enabled for unrelated local .leaf files");
   }
   await view.onClose();
 })().catch((err) => { console.error(err); process.exit(1); });
 `;
 run("node", ["-e", smokeScript, obsBundlePath, docSrc]);
-checks += 12;
+checks += 18;
 
 // 8. Verify standalone Obsidian Community Plugins mirror staging has zero monorepo imports
 const mirrorTmp = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-obs-mirror-check-"));

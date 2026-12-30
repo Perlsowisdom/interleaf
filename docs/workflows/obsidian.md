@@ -48,7 +48,7 @@ Install **[Interleaf for Obsidian](https://github.com/dpshde/obsidian-interleaf)
 - **CodeMirror 6 Source Mode:** Syntax-highlighted raw `.leaf` editing with inline diagnostics, color washes, and Rust IntelliSense.
 - **Inline Fenced Blocks:** Embed ```` ```leaf ```` or ```` ```interleaf ```` blocks inside regular `.md` sermon or research notes.
 - **Open Commentaries in Vault:** Drop any `.leaf` file from [`dpshde/interleaf-library`](https://github.com/dpshde/interleaf-library) directly into your vault to browse it offline.
-- **Optional Live Sync:** Connect your vault's `study.leaf` to `route.bible` / Interleaf via **route.bible OAuth** (`obsidian://interleaf-auth`) or a scoped **User API Key** (`sv2.*`, `Write` for two-way Rust 3-way merge or `Read` for pull-only mirror, which locks the synced file to Reading view so local edits cannot drift).
+- **Optional Live Sync:** Connect your vault's `study.leaf` to `route.bible` / Interleaf via **route.bible OAuth** (`obsidian://interleaf-auth`) or a scoped **User API Key** (`sv2.*`, `Write` for two-way Rust 3-way merge or `Read` for pull-only mirror, which stays read-only with read-only raw `.leaf` viewing plus one-click Copy and Duplicate to an editable local copy).
 
 ### 2. Import an Existing Obsidian Bible Folder into One `.leaf` File
 

@@ -47,6 +47,7 @@ declare module "@codemirror/state" {
     readonly doc: Text;
     readonly selection: EditorSelection;
     static tabSize: { of(value: number): Extension };
+    static readOnly: { of(value: boolean): Extension };
     static create(config: { doc?: string; extensions?: Extension[] }): EditorState;
   }
 }

@@ -94,6 +94,22 @@ export function isReadOnlySyncedFile(
   return normalizeSyncedVaultPath(filePath) === normalizeSyncedVaultPath(snap.vaultPath);
 }
 
+export function nextDuplicateLeafPath(
+  sourcePath: string | null | undefined,
+  exists: (candidate: string) => boolean,
+): string {
+  const normalized = normalizeSyncedVaultPath(sourcePath);
+  const slash = normalized.lastIndexOf("/");
+  const prefix = slash >= 0 ? normalized.slice(0, slash + 1) : "";
+  const fileName = slash >= 0 ? normalized.slice(slash + 1) : normalized;
+  const stem = fileName.replace(/\.leaf$/i, "") || "study";
+  let candidate = `${prefix}${stem} (copy).leaf`;
+  for (let i = 2; exists(candidate); i++) {
+    candidate = `${prefix}${stem} (copy ${i}).leaf`;
+  }
+  return candidate;
+}
+
 export function normalizeLineEndings(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();
 }

@@ -162,8 +162,32 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
       icon: "book-open",
       checkCallback: (checking) => {
         const view = this.app.workspace.getActiveViewOfType(LeafFileView);
-        if (!view || view.isReadOnly()) return false;
+        if (!view) return false;
         if (!checking) view.toggleViewMode();
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "duplicate-leaf-copy",
+      name: "Duplicate .leaf to editable local copy",
+      icon: "files",
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(LeafFileView);
+        if (!view) return false;
+        if (!checking) void view.duplicateToLocalCopy();
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "copy-leaf-source",
+      name: "Copy .leaf source",
+      icon: "copy",
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(LeafFileView);
+        if (!view) return false;
+        if (!checking) void view.copySourceToClipboard();
         return true;
       },
     });
