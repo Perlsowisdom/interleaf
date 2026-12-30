@@ -1,6 +1,6 @@
 import { Component, Menu, Notice, TextFileView, WorkspaceLeaf, setIcon } from "obsidian";
 import type { InterleafEngine, MarkStyle, OrderMode } from "../../../packages/interleaf/index.js";
-import { extractChapterLeafSlice, type BsbCorpus } from "./bsb-usfm.js";
+import { extractScopedLeafSlice, type BsbCorpus } from "./bsb-usfm.js";
 import { createInitialNavState, renderCanonPreview, type CanonNavState } from "./canon-preview.js";
 import { displayActor, normalizeActorSetting, todayIso } from "./engine.js";
 import { RawLeafEditor } from "./raw-editor.js";
@@ -24,7 +24,7 @@ const MAX_SPLIT_RATIO = 0.72;
 const DEFAULT_SPLIT_RATIO = 0.5;
 const LIVE_PREVIEW_DEBOUNCE_MS = 140;
 
-export type RawPaneScope = "chapter" | "all";
+export type RawPaneScope = "chapter" | "all" | "query";
 
 export interface LeafViewHost {
   readonly settings: InterleafSettings;
@@ -42,6 +42,7 @@ export class LeafFileView extends TextFileView {
   private bsbCorpus: BsbCorpus | null = null;
   private mode: LeafViewMode;
   private rawScope: RawPaneScope = "chapter";
+  private activeRawQuery = "";
   private splitRatio = DEFAULT_SPLIT_RATIO;
 
   private splitActionEl: HTMLElement | null = null;
@@ -347,6 +348,18 @@ export class LeafFileView extends TextFileView {
     if (this.mode === "source") this.rawEditor?.focus();
   }
 
+  openQueryCreator(): void {
+    this.scriptureState.queryOpen = true;
+    this.scriptureState.pickerOpen = false;
+    if (this.mode === "source" || this.mode === "ledger") {
+      this.mode = "split";
+      this.syncModeChrome();
+      this.renderActiveMode();
+      return;
+    }
+    void this.renderScripturePane();
+  }
+
   openRefInReader(rawRef: string): void {
     if (!this.engine) return;
     const parsed = this.engine.parseRef(rawRef);
@@ -459,8 +472,8 @@ export class LeafFileView extends TextFileView {
     return this.mode === "split" && !this.isNarrow;
   }
 
-  private isChapterScopedRaw(): boolean {
-    return this.isSplitActive() && this.rawScope === "chapter";
+  private isScopedRaw(): boolean {
+    return this.isSplitActive() && (this.rawScope === "chapter" || (this.rawScope === "query" && this.activeRawQuery.length > 0));
   }
 
   private activeChapterRef(): string {
@@ -468,8 +481,11 @@ export class LeafFileView extends TextFileView {
   }
 
   private getRawEditorDisplayText(): string {
-    if (!this.isChapterScopedRaw() || !this.engine) return this.data;
-    return extractChapterLeafSlice(this.engine, this.data, this.activeChapterRef()).text;
+    if (!this.isScopedRaw() || !this.engine) return this.data;
+    if (this.rawScope === "query") {
+      return extractScopedLeafSlice(this.engine, this.data, "query", this.activeRawQuery).text;
+    }
+    return extractScopedLeafSlice(this.engine, this.data, "chapter", this.activeChapterRef()).text;
   }
 
   private bindSplitDividerDrag(): void {
@@ -589,6 +605,30 @@ export class LeafFileView extends TextFileView {
       });
     }
 
+    if (this.rawScope === "query" && this.activeRawQuery) {
+      const qTag = segGroup.createSpan({
+        cls: "il-raw-scope-btn is-active is-query",
+        attr: { title: this.activeRawQuery },
+      });
+      const shortQ =
+        this.activeRawQuery.length > 28
+          ? `${this.activeRawQuery.slice(0, 27)}…`
+          : this.activeRawQuery;
+      qTag.createSpan({ text: shortQ });
+      const clearQ = qTag.createEl("button", {
+        cls: "il-q-tok-x-btn",
+        type: "button",
+        text: "×",
+        attr: { "aria-label": "Clear query scope", title: "Return to chapter scope" },
+      });
+      clearQ.addEventListener("click", () => {
+        this.activeRawQuery = "";
+        this.rawScope = "chapter";
+        this.renderRawScopeBar();
+        this.ensureRawEditor();
+      });
+    }
+
     if (this.isReadOnly()) {
       this.rawScopeBarEl.createSpan({ cls: "il-raw-ro-tag", text: "Read-only" });
     }
@@ -650,12 +690,17 @@ export class LeafFileView extends TextFileView {
     const readOnly = this.isReadOnly();
     const displayText = this.getRawEditorDisplayText();
 
-    if (readOnly && this.isChapterScopedRaw() && !displayText.trim()) {
+    if (readOnly && this.isScopedRaw() && !displayText.trim()) {
       this.destroyRawEditor();
       this.sourceWrapEl.empty();
       const empty = this.sourceWrapEl.createDiv({ cls: "il-raw-empty" });
-      const chLabel = this.engine ? this.engine.humanRefLabel(this.activeChapterRef()) : this.activeChapterRef();
-      empty.createDiv({ cls: "il-raw-empty-msg", text: `No annotations in ${chLabel} yet.` });
+      const scopeLabel =
+        this.rawScope === "query"
+          ? `query “${this.activeRawQuery}”`
+          : this.engine
+            ? this.engine.humanRefLabel(this.activeChapterRef())
+            : this.activeChapterRef();
+      empty.createDiv({ cls: "il-raw-empty-msg", text: `No annotations in ${scopeLabel} yet.` });
       const allBtn = empty.createEl("button", {
         cls: "il-dock-btn",
         type: "button",
@@ -692,13 +737,13 @@ export class LeafFileView extends TextFileView {
       onChange: (editedText) => {
         if (this.isReadOnly()) return;
         let nextFull = editedText;
-        if (this.isChapterScopedRaw() && this.engine) {
+        if (this.isScopedRaw() && this.engine) {
           try {
             nextFull = this.engine.applyMutation({
               op: "spliceScopedScript",
               source: this.data,
-              scopeKind: "chapter",
-              scopeRef: this.activeChapterRef(),
+              scopeKind: this.rawScope === "query" ? "query" : "chapter",
+              scopeRef: this.rawScope === "query" ? this.activeRawQuery : this.activeChapterRef(),
               editedText,
               activeTranslation: "BSB",
             });
@@ -760,7 +805,9 @@ export class LeafFileView extends TextFileView {
       sourcePath: this.file?.path ?? "",
       component: comp,
       state: this.scriptureState,
+      activeActor: this.host.settings.actor,
       readOnly,
+      canScopeRaw: !this.isNarrow,
       isStale: () => seq !== this.renderSeq,
       onNavigate: (book, chapter, focusVerse) => {
         const chapterChanged =
@@ -780,6 +827,21 @@ export class LeafFileView extends TextFileView {
       onStateChange: () => void this.renderScripturePane(),
       onOpenLedger: () => this.setViewMode("ledger"),
       onDuplicateCopy: readOnly ? () => void this.duplicateToLocalCopy() : undefined,
+      onPinRule: readOnly ? undefined : (whereExpr, style, queryText) => this.pinQueryAsRule(whereExpr, style, queryText),
+      onOpenQueryInRaw: (queryText) => {
+        this.activeRawQuery = queryText;
+        this.rawScope = "query";
+        this.scriptureState.queryOpen = false;
+        if (this.mode !== "split") {
+          this.mode = "split";
+          this.syncModeChrome();
+          this.renderActiveMode();
+          return;
+        }
+        this.renderRawScopeBar();
+        this.ensureRawEditor();
+        void this.renderScripturePane();
+      },
       onApplyMark: readOnly ? undefined : (ref, style, quote) => this.applyMark(ref, style, quote),
       onAddNote: readOnly ? undefined : (ref, text) => this.addNote(ref, text),
       onAddXref: readOnly ? undefined : (fromRef, toRef) => this.addXref(fromRef, toRef),
@@ -908,6 +970,24 @@ export class LeafFileView extends TextFileView {
     if (next !== this.getViewData()) {
       this.commitDocumentMutation(next);
       new Notice(`Verified as ${displayActor(verifier)}.`);
+    }
+  }
+
+  private pinQueryAsRule(whereExpr: string, style: MarkStyle, queryText: string): void {
+    if (!this.engine || this.isReadOnly()) return;
+    const actor = normalizeActorSetting(this.engine, this.host.settings.actor);
+    const ruleName = whereExpr.replace(/\s+/g, " ").trim().slice(0, 48) || queryText.slice(0, 48);
+    const next = this.engine.applyMutation({
+      op: "applyRule",
+      source: this.getViewData(),
+      ruleName,
+      whereExpr,
+      style,
+      actor,
+    });
+    if (next !== this.getViewData()) {
+      this.commitDocumentMutation(next);
+      new Notice(`Saved live ${style} rule: "${ruleName}"`);
     }
   }
 

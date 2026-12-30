@@ -195,6 +195,18 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
     });
 
     this.addCommand({
+      id: "open-query-creator",
+      name: "Open .leaf Query Creator",
+      icon: "search",
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(LeafFileView);
+        if (!view) return false;
+        if (!checking) view.openQueryCreator();
+        return true;
+      },
+    });
+
+    this.addCommand({
       id: "toggle-view-mode",
       name: "Toggle .leaf Reading view / Source mode",
       icon: "book-open",

@@ -22,6 +22,14 @@ import {
   stepChapter,
 } from "../editors/obsidian/src/bsb-usfm.js";
 import {
+  applyQueryCompletion,
+  buildQueryFilterOptions,
+  extractDocQueryMeta,
+  setQueryGroupBy,
+  setQueryTarget,
+  toggleQueryClause,
+} from "../editors/obsidian/src/query-helpers.js";
+import {
   DEFAULT_REMOTE_ORIGIN,
   OBSIDIAN_OAUTH_CLIENT_ID,
   OBSIDIAN_OAUTH_REDIRECT_URI,
@@ -266,6 +274,79 @@ const emptyChSlice = extractChapterLeafSlice(engine, docSrc, "JHN.15");
 assert(
   emptyChSlice.blockCount === 0 && emptyChSlice.text === "",
   `extractChapterLeafSlice for unannotated chapter must return empty text, got ${JSON.stringify(emptyChSlice)}`,
+);
+
+// Verify Query Creator helpers & single-source Rust Query IntelliSense against full 31,086-verse BSB corpus
+const loadedBsbVerses = engine.loadCorpus(bsbCorpus.toWasmCorpusTsv());
+assert(loadedBsbVerses === 31086, `Expected 31,086 BSB verses loaded into WASM corpus, got ${loadedBsbVerses}`);
+const docMeta = extractDocQueryMeta(parsedWritten);
+assert(
+  docMeta.tags.includes("#justification") &&
+    docMeta.actors.includes("human:dylan") &&
+    docMeta.plans.includes("Church 2026"),
+  `extractDocQueryMeta must collect tags, actors, and plans: ${JSON.stringify(docMeta)}`,
+);
+const qBuilt1 = toggleQueryClause(engine, "", "tag = #justification", "notes");
+assert(
+  qBuilt1 === "notes where tag = #justification",
+  `toggleQueryClause on empty query failed: ${qBuilt1}`,
+);
+const qBuilt2 = toggleQueryClause(engine, qBuilt1, "ref in ROM", "notes");
+assert(
+  qBuilt2 === "notes where tag = #justification and ref in ROM",
+  `toggleQueryClause append failed: ${qBuilt2}`,
+);
+assert(
+  setQueryTarget(engine, qBuilt2, "marks") === "marks where tag = #justification and ref in ROM",
+  "setQueryTarget must preserve where clauses",
+);
+assert(
+  setQueryGroupBy(engine, qBuilt2, "book") === "notes where tag = #justification and ref in ROM group by book",
+  "setQueryGroupBy must append group by clause",
+);
+assert(
+  toggleQueryClause(engine, qBuilt2, "ref in ROM", "notes") === "notes where tag = #justification",
+  "toggleQueryClause must remove an existing clause cleanly",
+);
+const filterOptsDefault = buildQueryFilterOptions(engine, "", parsedWritten, "human:dylan");
+const filterOptsRom = buildQueryFilterOptions(engine, "romans", parsedWritten, "human:dylan");
+assert(
+  filterOptsRom.some((o) => o.value === "ref in ROM"),
+  "buildQueryFilterOptions must expose all 66 books via Rust booksCatalog()",
+);
+for (const opt of [...filterOptsDefault, ...filterOptsRom]) {
+  const builtQ =
+    opt.kind === "target"
+      ? setQueryTarget(engine, "", opt.value)
+      : opt.kind === "group"
+        ? setQueryGroupBy(engine, "", opt.value)
+        : toggleQueryClause(engine, "", opt.value, opt.defaultTarget ?? "artifacts");
+  const evalRes = engine.query(docSrc, builtQ, { activeTranslation: "BSB", includeComputedRules: true });
+  assert(evalRes.ok, `Query Creator filter chip '${opt.label}' produced invalid query '${builtQ}': ${evalRes.error}`);
+}
+const queryAc = engine.completeLeaf({
+  mode: "query",
+  text: "notes where ",
+  cursor: 12,
+  manual: true,
+  activeActor: "human:dylan",
+  todayIso: "2026-12-21",
+  source: docSrc,
+  provider: { tags: docMeta.tags, actors: docMeta.actors, plans: docMeta.plans },
+});
+assert(
+  queryAc.items.length > 0,
+  "Rust completeLeaf(mode: 'query') must return field completions after 'notes where '",
+);
+const appliedAc = applyQueryCompletion('verses where word ', {
+  replaceStart: 18,
+  replaceEnd: 18,
+  insertText: '""',
+  caretOffset: 20,
+});
+assert(
+  appliedAc.text === 'verses where word ""' && appliedAc.cursor === 19,
+  `applyQueryCompletion must place caret inside empty quotes, got ${JSON.stringify(appliedAc)}`,
 );
 
 // Diagnostic quick-fix helper
@@ -560,8 +641,11 @@ function makeEl(tag, opts) {
     hidden: false,
     style: {},
     scrollTop: 0,
-    attrs: {},
+    attrs: { ...((opts && opts.attr) || {}) },
     listeners: {},
+    value: (opts && opts.attr && opts.attr.value) || "",
+    focus() {},
+    setSelectionRange() {},
     empty() {},
     remove() {},
     append() {},
@@ -768,6 +852,7 @@ const sampleDoc = process.argv[2];
   const expectedCommands = [
     "new-leaf-file",
     "toggle-split-view",
+    "open-query-creator",
     "toggle-view-mode",
     "duplicate-leaf-copy",
     "copy-leaf-source",
@@ -779,7 +864,7 @@ const sampleDoc = process.argv[2];
     registered.commands.length !== expectedCommands.length ||
     !expectedCommands.every((id) => registered.commands.includes(id))
   ) {
-    throw new Error("Expected exact 8 commands, got " + JSON.stringify(registered.commands));
+    throw new Error("Expected exact 9 commands, got " + JSON.stringify(registered.commands));
   }
   const bsb = await p.ensureBsbCorpus();
   if (bsb.chapterCount !== 1189 || !(bsb.getVerseText("ROM", 8, 1) || "").includes("no condemnation")) {
@@ -844,6 +929,67 @@ const sampleDoc = process.argv[2];
   }
   if (!createdEls.some((el) => el.cls === "il-verse-dock-ref" && el.text === "John 3:18")) {
     throw new Error("Clicking JHN.3.18 in Raw pane must select John 3:18 in reader");
+  }
+  // Open Query Creator via command, type partial structured query, verify live Rust IntelliSense pills,
+  // Tab acceptance, visual Filter Builder, offline BSB word query, read-only Rule gating, and Open in Raw
+  createdEls.length = 0;
+  view.openQueryCreator();
+  await new Promise((r) => setTimeout(r, 20));
+  const qInput = createdEls.find((el) => el.cls === "il-query-input");
+  const filterBtn = createdEls.find((el) => el.attrs && el.attrs["aria-label"] === "Toggle filter builder");
+  if (!qInput || !qInput.listeners.input || !qInput.listeners.keydown || !filterBtn) {
+    throw new Error("openQueryCreator must mount interactive Query Creator input and filter toggle");
+  }
+  qInput.value = "notes where ";
+  qInput.selectionStart = qInput.value.length;
+  createdEls.length = 0;
+  qInput.listeners.input[0]();
+  if (!createdEls.some((el) => el.cls && el.cls.includes("il-q-sug-pill"))) {
+    throw new Error("Query Creator must render live Rust IntelliSense suggestion pills while typing");
+  }
+  // Tab accepts the top Rust IntelliSense completion into the query input
+  qInput.listeners.keydown[0]({ key: "Tab", shiftKey: false, preventDefault() {} });
+  if (qInput.value === "notes where " || !qInput.value.startsWith("notes where ")) {
+    throw new Error("Tab in Query Creator must accept active IntelliSense pill, got: " + qInput.value);
+  }
+  // Toggle visual Filter Builder and confirm chips render
+  createdEls.length = 0;
+  filterBtn.listeners.click[0]();
+  if (!createdEls.some((el) => el.cls === "il-q-filter-chip")) {
+    throw new Error("Filter Builder toggle must render visual filter chips");
+  }
+  // Offline BSB corpus word query must match across 31,086 verses (and hide Rule pin on read-only mirrors)
+  qInput.value = 'verses where word = "shepherd"';
+  qInput.selectionStart = qInput.value.length;
+  createdEls.length = 0;
+  qInput.listeners.input[0]();
+  if (!createdEls.some((el) => el.cls === "il-q-count" && /matches/.test(el.text))) {
+    throw new Error('Query Creator must match offline BSB verses for word = "shepherd"');
+  }
+  if (createdEls.some((el) => el.cls === "il-q-pin-rule")) {
+    throw new Error("Read-only synced file must not expose Rule pinning swatches in Query Creator");
+  }
+  // Structured annotation query + Open in Raw handoff
+  qInput.value = "notes where tag = #justification";
+  qInput.selectionStart = qInput.value.length;
+  createdEls.length = 0;
+  qInput.listeners.input[0]();
+  if (!createdEls.some((el) => el.cls === "il-q-count" && el.text.includes("1 match"))) {
+    throw new Error("Query Creator must execute Rust query and display live match count");
+  }
+  const openRawBtn = createdEls.find((el) => el.cls === "il-q-raw-btn" && el.text === "Open in Raw");
+  if (!openRawBtn) {
+    throw new Error("Query Creator must expose Open in Raw handoff for matched structured queries");
+  }
+  createdEls.length = 0;
+  openRawBtn.listeners.click[0]();
+  await new Promise((r) => setTimeout(r, 20));
+  if (!createdEls.some((el) => el.cls && el.cls.includes("is-query"))) {
+    throw new Error("Open in Raw must display active Query scope pill in Raw pane bar");
+  }
+  const queryScopedDoc = cmDocs[cmDocs.length - 1] || "";
+  if (!queryScopedDoc.includes("#justification") || queryScopedDoc.trim().startsWith("{")) {
+    throw new Error("Open in Raw must display unwrapped query-scoped .leaf text, got: " + queryScopedDoc.slice(0, 120));
   }
   const dupBtn = view.actions.find((a) => a.icon === "files");
   const copyBtn = view.actions.find((a) => a.icon === "copy");
@@ -921,6 +1067,23 @@ const sampleDoc = process.argv[2];
   }
   if (!createdEls.some((el) => el.cls === "il-verify-btn")) {
     throw new Error("Editable local .leaf file must render Verify buttons on AI-proposed entries in Scripture view");
+  }
+  // Editable local .leaf file exposes Rule pinning in Query Creator and persists a live rule via Rust applyRule
+  createdEls.length = 0;
+  view.openQueryCreator();
+  await new Promise((r) => setTimeout(r, 20));
+  const editQInput = createdEls.find((el) => el.cls === "il-query-input");
+  editQInput.value = 'verses where word = "condemnation"';
+  editQInput.selectionStart = editQInput.value.length;
+  createdEls.length = 0;
+  editQInput.listeners.input[0]();
+  const pinGold = createdEls.find((el) => el.cls === "il-dock-swatch is-gold" && el.attrs["aria-label"] === "Pin as gold rule");
+  if (!pinGold) {
+    throw new Error("Editable .leaf file must expose Rule pinning swatches for matched verse queries");
+  }
+  pinGold.listeners.click[0]();
+  if (!view.getViewData().includes("rule ") || view.saveCount < 1) {
+    throw new Error("Clicking a Rule swatch in Query Creator must save a live rule into the .leaf document");
   }
   if (registered.commandMap["format-leaf"].checkCallback(true) !== true) {
     throw new Error("Format command must stay enabled for unrelated local .leaf files");

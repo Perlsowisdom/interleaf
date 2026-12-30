@@ -439,19 +439,20 @@ export interface ExtractedChapterSlice {
 
 /**
  * Unwraps the JSON `{ text, lineMap, blockCount }` payload returned by Rust WASM
- * `applyMutation({ op: "extractScopedScript", ... })`.
+ * `applyMutation({ op: "extractScopedScript", ... })` for chapter or query scopes.
  */
-export function extractChapterLeafSlice(
+export function extractScopedLeafSlice(
   engine: InterleafEngine,
   source: string,
-  chapterRef: string,
+  scopeKind: "chapter" | "query",
+  scopeRef: string,
 ): ExtractedChapterSlice {
   try {
     const raw = engine.applyMutation({
       op: "extractScopedScript",
       source,
-      scopeKind: "chapter",
-      scopeRef: chapterRef,
+      scopeKind,
+      scopeRef,
       activeTranslation: "BSB",
       includeHeader: false,
     });
@@ -463,4 +464,12 @@ export function extractChapterLeafSlice(
   } catch {
     return { text: "", blockCount: 0 };
   }
+}
+
+export function extractChapterLeafSlice(
+  engine: InterleafEngine,
+  source: string,
+  chapterRef: string,
+): ExtractedChapterSlice {
+  return extractScopedLeafSlice(engine, source, "chapter", chapterRef);
 }

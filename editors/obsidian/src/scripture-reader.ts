@@ -19,6 +19,11 @@ import {
   type BsbSegment,
 } from "./bsb-usfm.js";
 import { STRONGS_CODE_RE, displayActor, isAiProposed, strongsDefinitionUrl } from "./engine.js";
+import {
+  createInitialQueryCreatorState,
+  mountQueryCreator,
+  type QueryCreatorState,
+} from "./query-creator.js";
 
 export const MARK_STYLES: readonly MarkStyle[] = [
   "gold",
@@ -38,7 +43,7 @@ export interface ScriptureNavState {
   pickerTestament: "OT" | "NT";
   pickerBook: string | null;
   queryOpen: boolean;
-  queryText: string;
+  query: QueryCreatorState;
   selectedRefs: string[];
   selectedQuote: string | null;
   composerMode: "none" | "note" | "xref";
@@ -54,7 +59,7 @@ export function createInitialScriptureState(): ScriptureNavState {
     pickerTestament: "NT",
     pickerBook: null,
     queryOpen: false,
-    queryText: "",
+    query: createInitialQueryCreatorState(),
     selectedRefs: [],
     selectedQuote: null,
     composerMode: "none",
@@ -72,12 +77,16 @@ export interface RenderScriptureReaderOptions {
   readonly sourcePath: string;
   readonly component: Component;
   readonly state: ScriptureNavState;
+  readonly activeActor: string;
   readonly readOnly: boolean;
+  readonly canScopeRaw: boolean;
   readonly isStale?: () => boolean;
   readonly onNavigate: (book: string, chapter: number, focusVerse?: number | null) => void;
   readonly onStateChange: () => void;
   readonly onOpenLedger: () => void;
   readonly onDuplicateCopy?: () => void;
+  readonly onPinRule?: (whereExpr: string, style: MarkStyle, queryText: string) => void;
+  readonly onOpenQueryInRaw?: (queryText: string) => void;
   readonly onApplyMark?: (ref: string, style: MarkStyle, quote: string | null) => void;
   readonly onAddNote?: (ref: string, text: string) => void;
   readonly onAddXref?: (fromRef: string, toRef: string) => void;
@@ -231,12 +240,16 @@ export async function renderScriptureReader(opts: RenderScriptureReaderOptions):
     sourcePath,
     component,
     state,
+    activeActor,
     readOnly,
+    canScopeRaw,
     isStale,
     onNavigate,
     onStateChange,
     onOpenLedger,
     onDuplicateCopy,
+    onPinRule,
+    onOpenQueryInRaw,
     onApplyMark,
     onAddNote,
     onAddXref,
@@ -443,82 +456,26 @@ export async function renderScriptureReader(opts: RenderScriptureReaderOptions):
     }
   }
 
-  // 3. Collapsible .leaf Query & Ref Jump bar
+  // 3. Interactive .leaf Query Creator + live caret-anchored Rust Query IntelliSense
   if (state.queryOpen) {
-    const qBox = root.createDiv({ cls: "il-query-drawer" });
-    const qRow = qBox.createDiv({ cls: "il-query-row" });
-    const qInput = qRow.createEl("input", {
-      cls: "il-query-input",
-      type: "text",
-      attr: {
-        placeholder: 'Jump (Rom 8:28) or query (notes where tag #grace, where word "shepherd")',
-        value: state.queryText,
-      },
-    });
-    const resultsEl = qBox.createDiv({ cls: "il-query-results" });
-
-    const renderQueryResults = (raw: string): void => {
-      resultsEl.empty();
-      const q = raw.trim();
-      if (!q) return;
-
-      const parsedRef = engine.parseRef(q);
-      if (parsedRef && bookMap.has(parsedRef.book)) {
-        const jumpItem = resultsEl.createEl("button", {
-          cls: "il-query-hit is-jump",
-          type: "button",
-        });
-        jumpItem.createSpan({ cls: "il-query-hit-ref", text: engine.humanRefLabel(parsedRef.canonical) });
-        jumpItem.createSpan({ cls: "il-query-hit-txt", text: "Open passage in BSB" });
-        jumpItem.addEventListener("click", () => {
-          state.queryOpen = false;
-          jumpToRef(parsedRef.canonical);
-        });
-      }
-
-      const lifted = engine.liftQuery(q) ?? q;
-      const res = engine.query(source, lifted, { activeTranslation: "BSB", includeComputedRules: true });
-      if (!res.ok) {
-        if (!parsedRef) {
-          resultsEl.createDiv({ cls: "il-query-empty", text: res.hint || res.error || "No matches." });
-        }
-        return;
-      }
-      if (res.items.length === 0) {
-        if (!parsedRef) resultsEl.createDiv({ cls: "il-query-empty", text: "No matching passages or notes." });
-        return;
-      }
-      for (const item of res.items.slice(0, 24)) {
-        const hitBtn = resultsEl.createEl("button", { cls: "il-query-hit", type: "button" });
-        hitBtn.createSpan({ cls: "il-query-hit-ref", text: engine.humanRefLabel(item.ref) });
-        hitBtn.createSpan({ cls: "il-query-hit-kind", text: item.kind });
-        hitBtn.createSpan({ cls: "il-query-hit-txt", text: item.snippet || item.title });
-        hitBtn.addEventListener("click", () => {
-          state.queryOpen = false;
-          jumpToRef(item.ref);
-        });
-      }
-    };
-
-    qInput.addEventListener("input", () => {
-      state.queryText = qInput.value;
-      renderQueryResults(state.queryText);
-    });
-    qInput.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") {
-        const p = engine.parseRef(qInput.value.trim());
-        if (p && bookMap.has(p.book)) {
-          ev.preventDefault();
-          state.queryOpen = false;
-          jumpToRef(p.canonical);
-        }
-      } else if (ev.key === "Escape") {
+    mountQueryCreator({
+      container: root,
+      engine,
+      source,
+      doc,
+      bookMap,
+      activeActor,
+      readOnly,
+      canScopeRaw,
+      state: state.query,
+      onJumpRef: (ref) => jumpToRef(ref),
+      onClose: () => {
         state.queryOpen = false;
         onStateChange();
-      }
+      },
+      onPinRule: readOnly ? undefined : onPinRule,
+      onOpenInRaw: onOpenQueryInRaw,
     });
-    renderQueryResults(state.queryText);
-    window.setTimeout(() => qInput.focus(), 0);
   }
 
   // 4. Scripture Reading Column

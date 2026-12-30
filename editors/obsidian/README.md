@@ -18,6 +18,7 @@ Your highlights, margin notes, cross-references, chains, smart rules, and readin
 
 - **Create new .leaf file** — Creates a new `.leaf` file in the current folder and opens it in Source mode.
 - **Toggle .leaf Dual view (Scripture + Source)** — Opens or closes side-by-side BSB USFM Scripture + chapter-scoped Raw `.leaf` view.
+- **Open .leaf Query Creator** — Opens the visual Query Creator with live caret-anchored Rust Query IntelliSense, filter builder, live `Rule` pinning, and query-scoped Raw view.
 - **Toggle .leaf Reading view / Source mode** — Switches the active `.leaf` pane between Scripture reader and Source mode (read-only on pull-only mirrors).
 - **Duplicate .leaf to editable local copy** — Creates a sibling `<name> (copy).leaf` file and opens it in a new editable tab.
 - **Copy .leaf source** — Copies the active `.leaf` file's raw source to the clipboard.
