@@ -68,6 +68,7 @@ declare module "obsidian" {
     create(path: string, data: string): Promise<TFile>;
     createFolder(path: string): Promise<TFolder>;
     on(name: "modify", callback: (file: TAbstractFile) => unknown): EventRef;
+    on(name: "rename", callback: (file: TAbstractFile, oldPath: string) => unknown): EventRef;
   }
 
   export interface Workspace {

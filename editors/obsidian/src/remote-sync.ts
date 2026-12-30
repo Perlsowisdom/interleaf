@@ -243,6 +243,7 @@ export class RemoteSyncManager {
 
   async clearBaseSource(): Promise<void> {
     await this.writeBase(null);
+    this.emit();
   }
 
   private bindResumeListeners(): void {
@@ -280,6 +281,7 @@ export class RemoteSyncManager {
   restart(): void {
     this.closeSocket(false);
     this.start();
+    this.emit();
   }
 
   destroy(): void {

@@ -85,6 +85,15 @@ export function formatAuthKindLabel(authKind: "oauth" | "pat" | "", canWrite: bo
   return "";
 }
 
+export function isReadOnlySyncedFile(
+  filePath: string | null | undefined,
+  snap: Pick<RemoteSyncStateSnapshot, "connected" | "mode" | "canWrite" | "vaultPath">,
+): boolean {
+  if (!filePath || !snap.connected || snap.mode === "off") return false;
+  if (snap.mode !== "pull" && snap.canWrite) return false;
+  return normalizeSyncedVaultPath(filePath) === normalizeSyncedVaultPath(snap.vaultPath);
+}
+
 export function normalizeLineEndings(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();
 }

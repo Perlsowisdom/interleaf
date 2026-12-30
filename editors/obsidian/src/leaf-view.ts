@@ -3,7 +3,7 @@ import type { InterleafEngine, OrderMode } from "../../../packages/interleaf/ind
 import { displayActor, normalizeActorSetting, todayIso } from "./engine.js";
 import { createInitialNavState, renderCanonPreview, type CanonNavState } from "./canon-preview.js";
 import { RawLeafEditor } from "./raw-editor.js";
-import type { RemoteSyncStateSnapshot } from "./remote-sync-core.js";
+import { isReadOnlySyncedFile, type RemoteSyncStateSnapshot } from "./remote-sync-core.js";
 import type { InterleafSettings, LeafViewMode } from "./settings.js";
 
 export const LEAF_VIEW_TYPE = "interleaf-leaf-view";
@@ -12,6 +12,7 @@ export interface LeafViewHost {
   readonly settings: InterleafSettings;
   ensureEngine(): Promise<InterleafEngine>;
   getRemoteSyncState(): RemoteSyncStateSnapshot;
+  subscribeRemoteSync(fn: (snap: RemoteSyncStateSnapshot) => void): () => void;
   pullRemoteLeaf(): Promise<void>;
   syncRemoteLeaf(): Promise<void>;
 }
@@ -29,9 +30,11 @@ export class LeafFileView extends TextFileView {
   private sourceWrapEl!: HTMLDivElement;
   private rawEditor: RawLeafEditor | null = null;
   private renderComponent: Component | null = null;
+  private unsubRemoteSync: (() => void) | null = null;
   private navState: CanonNavState = createInitialNavState();
 
   private lastKnownData = "";
+  private lastReadOnly = false;
   private renderSeq = 0;
 
   constructor(leaf: WorkspaceLeaf, host: LeafViewHost) {
@@ -52,34 +55,40 @@ export class LeafFileView extends TextFileView {
     return "book-open";
   }
 
+  isReadOnly(): boolean {
+    return isReadOnlySyncedFile(this.file?.path, this.host.getRemoteSyncState());
+  }
+
   onPaneMenu(menu: Menu, source: string): void {
     super.onPaneMenu(menu, source);
 
-    menu.addSeparator();
-    menu.addItem((item) =>
-      item
-        .setTitle(this.mode === "reading" ? "Edit .leaf source" : "Reading view")
-        .setIcon(this.mode === "reading" ? "pencil" : "book-open")
-        .onClick(() => this.toggleViewMode()),
-    );
-    menu.addItem((item) =>
-      item
-        .setTitle("Format .leaf")
-        .setIcon("wand-2")
-        .onClick(() => void this.formatDocument()),
-    );
-    menu.addSeparator();
-    for (const [label, icon, orderMode] of [
-      ["Order: Canonical (Gen–Rev)", "arrow-up-down", "canonical"],
-      ["Order: Chronological", "calendar", "chronological"],
-      ["Order: Recent first", "clock", "recent"],
-    ] as const) {
+    if (!this.isReadOnly()) {
+      menu.addSeparator();
       menu.addItem((item) =>
         item
-          .setTitle(label)
-          .setIcon(icon)
-          .onClick(() => void this.orderDocument(orderMode)),
+          .setTitle(this.mode === "reading" ? "Edit .leaf source" : "Reading view")
+          .setIcon(this.mode === "reading" ? "pencil" : "book-open")
+          .onClick(() => this.toggleViewMode()),
       );
+      menu.addItem((item) =>
+        item
+          .setTitle("Format .leaf")
+          .setIcon("wand-2")
+          .onClick(() => void this.formatDocument()),
+      );
+      menu.addSeparator();
+      for (const [label, icon, orderMode] of [
+        ["Order: Canonical (Gen–Rev)", "arrow-up-down", "canonical"],
+        ["Order: Chronological", "calendar", "chronological"],
+        ["Order: Recent first", "clock", "recent"],
+      ] as const) {
+        menu.addItem((item) =>
+          item
+            .setTitle(label)
+            .setIcon(icon)
+            .onClick(() => void this.orderDocument(orderMode)),
+        );
+      }
     }
 
     const remote = this.host.getRemoteSyncState();
@@ -126,10 +135,20 @@ export class LeafFileView extends TextFileView {
     });
 
     this.sourceWrapEl = this.contentEl.createDiv({ cls: "interleaf-source-host" });
-    this.syncModeChrome();
+    this.unsubRemoteSync?.();
+    this.unsubRemoteSync = this.host.subscribeRemoteSync(() => this.syncReadOnlyState(true));
+    if (typeof this.app.vault.on === "function") {
+      this.registerEvent(
+        this.app.vault.on("rename", (file) => {
+          if (file === this.file) this.syncReadOnlyState(true);
+        }),
+      );
+    }
+    this.syncReadOnlyState(false);
 
     try {
       this.engine = await this.host.ensureEngine();
+      this.syncReadOnlyState(false);
       this.renderActiveMode();
     } catch (err) {
       this.sizerEl.empty();
@@ -138,7 +157,9 @@ export class LeafFileView extends TextFileView {
   }
 
   async onClose(): Promise<void> {
-    if (this.rawEditor) {
+    this.unsubRemoteSync?.();
+    this.unsubRemoteSync = null;
+    if (this.rawEditor && !this.isReadOnly()) {
       this.data = this.rawEditor.getValue();
       this.lastKnownData = this.data;
     }
@@ -150,7 +171,7 @@ export class LeafFileView extends TextFileView {
   }
 
   getViewData(): string {
-    return this.rawEditor ? this.rawEditor.getValue() : this.data;
+    return this.rawEditor && !this.isReadOnly() ? this.rawEditor.getValue() : this.data;
   }
 
   setViewData(data: string, clear: boolean): void {
@@ -160,13 +181,15 @@ export class LeafFileView extends TextFileView {
     this.lastKnownData = normalized;
 
     if (clear) {
+      this.mode = this.host.settings.defaultViewMode;
       this.navState = createInitialNavState();
       this.unloadRenderComponent();
       this.rawEditor?.destroy();
       this.rawEditor = null;
     }
 
-    if (isEcho) return;
+    const readOnlyChanged = this.syncReadOnlyState(false);
+    if (isEcho && !readOnlyChanged) return;
     if (this.rawEditor) this.rawEditor.setValue(normalized);
     this.renderActiveMode();
   }
@@ -182,10 +205,12 @@ export class LeafFileView extends TextFileView {
   }
 
   toggleViewMode(): void {
+    if (this.isReadOnly()) return;
     this.setViewMode(this.mode === "reading" ? "source" : "reading");
   }
 
   setViewMode(next: LeafViewMode): void {
+    if (next === "source" && this.isReadOnly()) return;
     if (this.mode === next) return;
     if (this.rawEditor) {
       this.data = this.rawEditor.getValue();
@@ -198,6 +223,7 @@ export class LeafFileView extends TextFileView {
   }
 
   async formatDocument(): Promise<void> {
+    if (this.isReadOnly()) return;
     try {
       const engine = await this.host.ensureEngine();
       this.engine = engine;
@@ -214,6 +240,7 @@ export class LeafFileView extends TextFileView {
   }
 
   async orderDocument(orderMode: OrderMode): Promise<void> {
+    if (this.isReadOnly()) return;
     try {
       const engine = await this.host.ensureEngine();
       this.engine = engine;
@@ -229,17 +256,41 @@ export class LeafFileView extends TextFileView {
     }
   }
 
+  private syncReadOnlyState(rerender: boolean): boolean {
+    const readOnly = this.isReadOnly();
+    const changed = readOnly !== this.lastReadOnly;
+    this.lastReadOnly = readOnly;
+    if (readOnly && this.mode !== "reading") {
+      this.mode = "reading";
+      if (this.rawEditor) {
+        this.rawEditor.destroy();
+        this.rawEditor = null;
+      }
+    }
+    this.syncModeChrome();
+    if (rerender && changed && this.engine && this.readingWrapEl) {
+      this.renderActiveMode();
+    }
+    return changed;
+  }
+
   private syncModeChrome(): void {
-    if (this.readingWrapEl) this.readingWrapEl.hidden = this.mode !== "reading";
-    if (this.sourceWrapEl) this.sourceWrapEl.hidden = this.mode !== "source";
+    const readOnly = this.isReadOnly();
+    const effectiveMode: LeafViewMode = readOnly ? "reading" : this.mode;
+    if (this.readingWrapEl) this.readingWrapEl.hidden = effectiveMode !== "reading";
+    if (this.sourceWrapEl) this.sourceWrapEl.hidden = effectiveMode !== "source";
     if (this.modeActionEl) {
-      const isReading = this.mode === "reading";
+      this.modeActionEl.hidden = readOnly;
+      this.modeActionEl.style.display = readOnly ? "none" : "";
+      this.modeActionEl.setAttribute("aria-hidden", String(readOnly));
+      const isReading = effectiveMode === "reading";
       setIcon(this.modeActionEl, isReading ? "pencil" : "book-open");
       this.modeActionEl.setAttribute("aria-label", isReading ? "Edit .leaf source" : "Reading view");
     }
   }
 
   private commitDocumentMutation(nextSource: string): void {
+    if (this.isReadOnly()) return;
     this.data = nextSource;
     this.lastKnownData = nextSource;
     if (this.rawEditor) this.rawEditor.setValue(nextSource);
@@ -249,7 +300,7 @@ export class LeafFileView extends TextFileView {
 
   private renderActiveMode(): void {
     if (!this.engine || !this.readingWrapEl) return;
-    if (this.mode === "source") {
+    if (this.mode === "source" && !this.isReadOnly()) {
       this.ensureRawEditor();
       return;
     }
@@ -261,6 +312,7 @@ export class LeafFileView extends TextFileView {
   }
 
   private ensureRawEditor(): void {
+    if (this.isReadOnly()) return;
     if (this.rawEditor) {
       this.rawEditor.setValue(this.data);
       return;
@@ -299,6 +351,7 @@ export class LeafFileView extends TextFileView {
     comp.load();
     this.renderComponent = comp;
 
+    const readOnly = this.isReadOnly();
     await renderCanonPreview({
       app: this.app,
       engine,
@@ -310,8 +363,8 @@ export class LeafFileView extends TextFileView {
       navState: this.navState,
       isStale: () => seq !== this.renderSeq,
       onStateChange: () => void this.renderReadingView(),
-      onVerifyLine: (line) => this.verifyLine(line),
-      onSwitchToSource: () => this.setViewMode("source"),
+      onVerifyLine: readOnly ? undefined : (line) => this.verifyLine(line),
+      onSwitchToSource: readOnly ? undefined : () => this.setViewMode("source"),
     });
 
     if (seq === this.renderSeq) {
@@ -320,7 +373,7 @@ export class LeafFileView extends TextFileView {
   }
 
   private verifyLine(lineNum: number): void {
-    if (!this.engine) return;
+    if (!this.engine || this.isReadOnly()) return;
     const verifier = normalizeActorSetting(this.engine, this.host.settings.actor);
     const next = this.engine.applyMutation({
       op: "verifyLine",

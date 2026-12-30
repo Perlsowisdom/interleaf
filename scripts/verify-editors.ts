@@ -20,6 +20,7 @@ import {
   OBSIDIAN_OAUTH_REDIRECT_URI,
   buildObsidianAuthorizeUrl,
   formatAuthKindLabel,
+  isReadOnlySyncedFile,
   normalizeRemoteOrigin,
   normalizeRemoteSyncConfig,
   parseEtagRev,
@@ -283,6 +284,40 @@ assert(
   "normalizeRemoteSyncConfig must trim token and preserve valid scopes",
 );
 
+// Read-only synced mirror guard (prevents local edits & drift on pull-only / read-only PAT mirrors)
+assert(
+  isReadOnlySyncedFile("study.leaf", { connected: true, mode: "pull", canWrite: false, vaultPath: "study.leaf" }),
+  "Read-only API key synced file must be locked read-only",
+);
+assert(
+  isReadOnlySyncedFile("Bible/study.leaf", { connected: true, mode: "pull", canWrite: true, vaultPath: "/Bible\\study" }),
+  "Pull-only mirror mode must lock matching synced file read-only regardless of path slashes/extension",
+);
+assert(
+  isReadOnlySyncedFile("study.leaf", { connected: true, mode: "two-way", canWrite: false, vaultPath: "study.leaf" }),
+  "Non-writable token must stay read-only even if mode was tampered to two-way",
+);
+assert(
+  !isReadOnlySyncedFile("study.leaf", { connected: true, mode: "two-way", canWrite: true, vaultPath: "study.leaf" }),
+  "Two-way writable synced file must remain editable",
+);
+assert(
+  !isReadOnlySyncedFile("study.leaf", { connected: true, mode: "off", canWrite: false, vaultPath: "study.leaf" }),
+  "Paused (off) sync mode must allow local editing",
+);
+assert(
+  !isReadOnlySyncedFile("study.leaf", { connected: false, mode: "pull", canWrite: false, vaultPath: "study.leaf" }),
+  "Disconnected file must remain editable",
+);
+assert(
+  !isReadOnlySyncedFile("notes/local.leaf", { connected: true, mode: "pull", canWrite: false, vaultPath: "study.leaf" }),
+  "Unrelated local .leaf files in the same vault must remain editable",
+);
+assert(
+  !isReadOnlySyncedFile(null, { connected: true, mode: "pull", canWrite: false, vaultPath: "study.leaf" }),
+  "Missing file path must not report read-only",
+);
+
 const syncBase = 'title "Study"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n';
 const syncLocal = 'title "Study"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n  note "Obsidian note"\n';
 const syncRemote = 'title "Study"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold\n\n@JHN.3.16\n  mark blue\n';
@@ -374,6 +409,7 @@ Module._resolveFilename = function (request, ...rest) {
   if (request === "obsidian" || CM_EXTERNALS.has(request)) return request;
   return origResolve.call(this, request, ...rest);
 };
+let cmInstances = 0;
 for (const cm of CM_EXTERNALS) {
   require.cache[cm] = {
     id: cm,
@@ -384,7 +420,14 @@ for (const cm of CM_EXTERNALS) {
       EditorState: { tabSize: { of: () => ({}) }, create: () => ({}) },
       RangeSetBuilder: class {},
       Decoration: { none: {}, mark: () => ({}), line: () => ({}) },
-      EditorView: class { static lineWrapping = {}; static updateListener = { of: () => ({}) }; },
+      EditorView: class {
+        static lineWrapping = {};
+        static updateListener = { of: () => ({}) };
+        constructor() { cmInstances++; }
+        destroy() {}
+        focus() {}
+        dispatch() {}
+      },
       ViewPlugin: { fromClass: () => ({}) },
       highlightActiveLine: () => ({}),
       lineNumbers: () => ({}),
@@ -406,6 +449,44 @@ for (const cm of CM_EXTERNALS) {
     },
   };
 }
+const createdEls = [];
+function makeEl(tag, opts) {
+  const el = {
+    tag: tag || "div",
+    cls: (opts && opts.cls) || "",
+    text: (opts && opts.text) || "",
+    hidden: false,
+    style: {},
+    scrollTop: 0,
+    attrs: {},
+    empty() {},
+    remove() {},
+    append() {},
+    appendChild(c) { return c; },
+    insertAdjacentElement() {},
+    replaceChild() {},
+    closest() { return null; },
+    contains() { return false; },
+    addClass() {},
+    setText(t) { this.text = t; },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    addEventListener() {},
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    createDiv(o) { return makeEl("div", o); },
+    createSpan(o) { return makeEl("span", o); },
+    createEl(t, o) { return makeEl(t, o); },
+  };
+  createdEls.push(el);
+  return el;
+}
+globalThis.activeDocument = {
+  createTextNode: (t) => t,
+  createTreeWalker: () => ({ nextNode: () => null }),
+};
+globalThis.createEl = (t, o) => makeEl(t, o);
+globalThis.createFragment = () => makeEl("fragment");
 class MockComponent {
   load() {}
   onload() {}
@@ -417,7 +498,8 @@ class MockComponent {
 class MockBase extends MockComponent {
   constructor(app, manifest) { super(); this.app = app; this.manifest = manifest; }
 }
-const registered = { views: [], exts: [], blocks: [], commands: [], protocols: [] };
+const registered = { views: [], viewCreators: {}, exts: [], blocks: [], commands: [], commandMap: {}, protocols: [] };
+let activeView = null;
 require.cache["obsidian"] = {
   id: "obsidian",
   filename: "obsidian",
@@ -429,28 +511,57 @@ require.cache["obsidian"] = {
     Plugin: class extends MockBase {
       loadData() { return Promise.resolve({}); }
       saveData() { return Promise.resolve(); }
-      addCommand(c) { registered.commands.push(c.id); return c; }
-      addStatusBarItem() {
-        return {
-          hidden: false,
-          addClass() {},
-          setText() {},
-          setAttribute() {},
-          addEventListener() {},
-        };
-      }
+      addCommand(c) { registered.commands.push(c.id); registered.commandMap[c.id] = c; return c; }
+      addStatusBarItem() { return makeEl(); }
       addSettingTab() {}
-      registerView(t) { registered.views.push(t); }
+      registerView(t, creator) { registered.views.push(t); registered.viewCreators[t] = creator; }
       registerExtensions(exts, t) { registered.exts.push([exts, t]); }
       registerObsidianProtocolHandler(action) { registered.protocols.push(action); }
       registerMarkdownCodeBlockProcessor(lang) { registered.blocks.push(lang); }
     },
-    TextFileView: class extends MockComponent {},
+    TextFileView: class extends MockComponent {
+      constructor(leaf) {
+        super();
+        this.leaf = leaf;
+        this.app = leaf && leaf.app;
+        this.contentEl = makeEl();
+        this.data = "";
+        this.file = null;
+        this.saveCount = 0;
+        this.actions = [];
+      }
+      async onOpen() {}
+      async onClose() {}
+      onPaneMenu() {}
+      addAction(icon, title, cb) {
+        const el = makeEl();
+        el.icon = icon;
+        el.title = title;
+        el.cb = cb;
+        this.actions.push(el);
+        return el;
+      }
+      requestSave() { this.saveCount++; }
+    },
     WorkspaceLeaf: class {},
     PluginSettingTab: class {},
     Setting: class {},
     Notice: class {},
-    Menu: class {},
+    Menu: class {
+      constructor() { this.titles = []; }
+      addSeparator() { return this; }
+      addItem(cb) {
+        const item = {
+          title: "",
+          setTitle(t) { this.title = t; return this; },
+          setIcon() { return this; },
+          onClick() { return this; },
+        };
+        cb(item);
+        this.titles.push(item.title);
+        return this;
+      }
+    },
     TFile: class {},
     TFolder: class {},
     requestUrl: async () => ({ status: 200, headers: {}, arrayBuffer: new ArrayBuffer(0), json: {}, text: "" }),
@@ -465,14 +576,18 @@ if (typeof obsExports.default !== "function") {
 const sampleDoc = process.argv[2];
 (async () => {
   const manifest = { id: "interleaf", name: "Interleaf", version: "0.0.0", minAppVersion: "1.4.0", dir: ".obsidian/plugins/interleaf" };
-  const p = new obsExports.default({
+  const app = {
     vault: {
       configDir: ".obsidian",
       on: (name) => name,
       adapter: { exists: async () => false, read: async () => "", write: async () => {}, remove: async () => {} },
     },
-    workspace: { on: (name) => name },
-  }, manifest);
+    workspace: {
+      on: (name) => name,
+      getActiveViewOfType: () => activeView,
+    },
+  };
+  const p = new obsExports.default(app, manifest);
   await p.onload();
   const e = await p.ensureEngine();
   const parsed = e.parse(sampleDoc);
@@ -495,10 +610,76 @@ const sampleDoc = process.argv[2];
   ) {
     throw new Error("Expected exact 5 trimmed commands, got " + JSON.stringify(registered.commands));
   }
+
+  // Verify read-only synced mirror blocks editor view, pane menu edits, commands, and saves
+  p.settings.defaultViewMode = "source";
+  p.settings.remoteSync = {
+    ...p.settings.remoteSync,
+    mode: "pull",
+    vaultPath: "study.leaf",
+    accessToken: "sv2.u_1.readonly",
+    authKind: "pat",
+    scopes: ["leaf:read"],
+  };
+  const view = registered.viewCreators["interleaf-leaf-view"]({ app });
+  activeView = view;
+  view.file = { path: "study.leaf", basename: "study" };
+  await view.onOpen();
+  const aiDoc = sampleDoc + "\\n@JHN.3.16\\n  note \\"AI draft\\" [by ai:claude-sonnet-4]\\n";
+  createdEls.length = 0;
+  view.setViewData(aiDoc, true);
+  await new Promise((r) => setTimeout(r, 0));
+  if (!view.isReadOnly()) throw new Error("Synced pull-only study.leaf must report isReadOnly() === true");
+  if (cmInstances !== 0) throw new Error("Read-only synced file must never mount CodeMirror RawLeafEditor");
+  if (!view.actions[0] || !view.actions[0].hidden || view.actions[0].style.display !== "none") {
+    throw new Error("Read-only synced file must hide the Edit .leaf source header icon");
+  }
+  if (createdEls.some((el) => el.cls === "il-verify-btn" || el.text === "Edit source")) {
+    throw new Error("Read-only Reading view must not render Verify buttons or Edit source links");
+  }
+  view.toggleViewMode();
+  view.setViewMode("source");
+  await view.formatDocument();
+  await view.orderDocument("recent");
+  if (cmInstances !== 0 || view.saveCount !== 0) {
+    throw new Error("Read-only synced file must reject toggle/source/format/order mutations without saving");
+  }
+  const { Menu } = require("obsidian");
+  const roMenu = new Menu();
+  view.onPaneMenu(roMenu, "more-options");
+  if (roMenu.titles.some((t) => /Edit \\.leaf|Format \\.leaf|Order:/i.test(t))) {
+    throw new Error("Read-only pane menu must omit mutating entries, got " + JSON.stringify(roMenu.titles));
+  }
+  if (
+    registered.commandMap["toggle-view-mode"].checkCallback(true) !== false ||
+    registered.commandMap["format-leaf"].checkCallback(true) !== false
+  ) {
+    throw new Error("Edit commands must be disabled for read-only synced .leaf files");
+  }
+  // Unrelated local .leaf file in the same vault must stay editable (and render Verify buttons)
+  p.settings.defaultViewMode = "reading";
+  view.file = { path: "local.leaf", basename: "local" };
+  createdEls.length = 0;
+  view.setViewData(aiDoc, true);
+  await new Promise((r) => setTimeout(r, 0));
+  if (view.isReadOnly()) throw new Error("Unrelated local .leaf file must not be locked read-only");
+  if (!view.actions[0] || view.actions[0].hidden || view.actions[0].style.display !== "") {
+    throw new Error("Editable local .leaf file must show the Edit .leaf source header icon");
+  }
+  if (!createdEls.some((el) => el.cls === "il-verify-btn")) {
+    throw new Error("Editable local .leaf file must render Verify buttons on AI-proposed entries");
+  }
+  if (
+    registered.commandMap["toggle-view-mode"].checkCallback(true) !== true ||
+    registered.commandMap["format-leaf"].checkCallback(true) !== true
+  ) {
+    throw new Error("Edit commands must stay enabled for unrelated local .leaf files");
+  }
+  await view.onClose();
 })().catch((err) => { console.error(err); process.exit(1); });
 `;
 run("node", ["-e", smokeScript, obsBundlePath, docSrc]);
-checks += 5;
+checks += 12;
 
 // 8. Verify standalone Obsidian Community Plugins mirror staging has zero monorepo imports
 const mirrorTmp = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-obs-mirror-check-"));

@@ -162,7 +162,7 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
       icon: "book-open",
       checkCallback: (checking) => {
         const view = this.app.workspace.getActiveViewOfType(LeafFileView);
-        if (!view) return false;
+        if (!view || view.isReadOnly()) return false;
         if (!checking) view.toggleViewMode();
         return true;
       },
@@ -174,7 +174,7 @@ export default class InterleafPlugin extends Plugin implements LeafViewHost {
       icon: "wand-2",
       checkCallback: (checking) => {
         const view = this.app.workspace.getActiveViewOfType(LeafFileView);
-        if (!view) return false;
+        if (!view || view.isReadOnly()) return false;
         if (!checking) void view.formatDocument();
         return true;
       },
