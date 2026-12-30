@@ -871,27 +871,12 @@ struct StudyControlsSheet: View {
                                 .padding(.vertical, 1)
                                 .background(key.isApiKey ? p.subtle : p.aiSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             Spacer(minLength: 4)
-                            Menu {
-                                ForEach(RouteBibleApiKeyScope.allCases) { s in
-                                    Button {
-                                        store.updateApiKey(id: key.id, scope: s)
-                                    } label: {
-                                        if key.scopePreset == s {
-                                            Label(s.label, systemImage: "checkmark")
-                                        } else {
-                                            Text(s.label)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                Text(key.scopeLabel)
-                                    .font(InterleafFonts.mono(10.5, weight: .semibold))
-                                    .foregroundStyle(p.inkSoft)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(p.subtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            }
-                            .disabled(store.apiKeysBusy)
+                            Text(key.scopeLabel)
+                                .font(InterleafFonts.mono(10.5, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(p.subtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             if key.isApiKey {
                                 Button {
                                     store.updateApiKey(id: key.id, rotate: true)

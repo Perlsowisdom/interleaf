@@ -1657,22 +1657,28 @@ export function renderSyncHistoryTab(
                               }
                               return undefined;
                             }),
-                          h.select
-                            .class("api-keys-select")
-                            .attr("aria-label", "API key scope")
-                            .prop("value", model.apiKeyScopeDraft)
-                            .on("change", (e) => {
-                              const v = e.value;
-                              if (v === "propose" || v === "read" || v === "write") {
-                                return Msg.ApiKeyScopeChange({ scope: v });
-                              }
-                              return undefined;
-                            })
-                            .children(
-                              h.option.attr("value", "propose").children("Propose"),
-                              h.option.attr("value", "read").children("Read"),
-                              h.option.attr("value", "write").children("Write"),
-                            ),
+                          h.span.class("api-keys-select-wrap").children(
+                            h.select
+                              .class("api-keys-select")
+                              .attr("aria-label", "API key scope")
+                              .prop("value", model.apiKeyScopeDraft)
+                              .on("change", (e) => {
+                                const v = e.value;
+                                if (v === "propose" || v === "read" || v === "write") {
+                                  return Msg.ApiKeyScopeChange({ scope: v });
+                                }
+                                return undefined;
+                              })
+                              .children(
+                                h.option.attr("value", "propose").children("Propose"),
+                                h.option.attr("value", "read").children("Read"),
+                                h.option.attr("value", "write").children("Write"),
+                              ),
+                            h.span
+                              .class("api-keys-select-caret")
+                              .attr("aria-hidden", "true")
+                              .children(icon(h, I.caret, 11)),
+                          ),
                           h.button
                             .class("drop-pill", model.apiKeyNameDraft.trim() ? "is-active" : "")
                             .attr("type", "button")
@@ -1718,11 +1724,11 @@ export function renderSyncHistoryTab(
                         model.apiKeys.length > 0
                           ? h.div.class("api-keys-list").children(
                               ...model.apiKeys.map((k) => {
-                                const scopeVal: "propose" | "read" | "write" = k.scopes.includes("leaf:write")
-                                  ? "write"
+                                const scopeLabel = k.scopes.includes("leaf:write")
+                                  ? "Full"
                                   : k.scopes.includes("leaf:propose")
-                                    ? "propose"
-                                    : "read";
+                                    ? "Propose"
+                                    : "Read";
                                 return h.div.class("api-keys-item").children(
                                   h.span
                                     .class("api-keys-name")
@@ -1731,23 +1737,7 @@ export function renderSyncHistoryTab(
                                   h.span
                                     .class("api-keys-scope", k.kind === "oauth" ? "is-ai" : "")
                                     .children(k.kind === "oauth" ? "OAuth" : "Key"),
-                                  h.select
-                                    .class("api-keys-row-select")
-                                    .attr("aria-label", `Scope for ${k.name}`)
-                                    .attr("disabled", model.apiKeysBusy ? "true" : undefined)
-                                    .prop("value", scopeVal)
-                                    .on("change", (e) => {
-                                      const v = e.value;
-                                      if (v === "propose" || v === "read" || v === "write") {
-                                        return Msg.ApiKeyUpdate({ id: k.id, scope: v });
-                                      }
-                                      return undefined;
-                                    })
-                                    .children(
-                                      h.option.attr("value", "propose").children("Propose"),
-                                      h.option.attr("value", "read").children("Read"),
-                                      h.option.attr("value", "write").children("Write"),
-                                    ),
+                                  h.span.class("api-keys-scope").children(scopeLabel),
                                   k.kind === "api_key"
                                     ? h.button
                                         .class("space-row-export")
