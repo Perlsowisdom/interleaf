@@ -1,11 +1,5 @@
 /**
- * Interleaf QL & Public Library API Workbench (`/ql`).
- *
- * - 0 ms client-side QL / ref / `.leaf` validation via single-source `interleaf_wasm.wasm`
- * - Shareable URLs (`?q=`, `?mode=`, `?packs=`, `?limit=`, `?tab=`)
- * - 5 endpoint modes (`query`, `passage`, `lexicon`, `interlinear`, `catalog`)
- * - 4 output tabs (`study`, `leaf`, `json`, `copy`)
- * - Collapsible Sumi Ink inline `.leaf` overlay drawer (`POST /v1/library/query`)
+ * Interleaf Query (`/ql`) — minimal interactive Scripture & library workbench.
  */
 
 import "./ql.css";
@@ -32,7 +26,6 @@ import {
 
 interface QlResultItem {
   readonly kind: string;
-  readonly id?: string;
   readonly ref: string;
   readonly toRef?: string | null;
   readonly title?: string;
@@ -40,15 +33,12 @@ interface QlResultItem {
   readonly rel?: string | null;
   readonly blame?: { readonly by?: string; readonly status?: string } | null;
   readonly groupKey?: string;
-  readonly sourceFile?: string | null;
 }
 
 interface QlApiResponse {
   readonly ok?: boolean;
   readonly error?: string;
   readonly hint?: string;
-  readonly query?: string;
-  readonly target?: string;
   readonly groupBy?: string | null;
   readonly total?: number;
   readonly totalBeforeLimit?: number;
@@ -59,28 +49,21 @@ interface QlApiResponse {
     readonly r2Reads?: number;
     readonly elapsedMs?: number;
     readonly packsScanned?: number;
-    readonly corpusLoaded?: boolean;
   };
-  // Lexicon / Interlinear / Catalog fields
   readonly entry?: LexiconItem;
   readonly entries?: readonly LexiconItem[];
   readonly verses?: readonly InterlinearVerseItem[];
   readonly packs?: readonly CatalogPackItem[];
-  readonly totals?: { readonly packs?: number; readonly notes?: number; readonly xrefs?: number; readonly chains?: number };
-  readonly chaptersIndexed?: number;
 }
 
 interface LexiconItem {
   readonly code: string;
-  readonly language: string;
   readonly lemma: string;
   readonly transliteration: string;
   readonly gloss: string;
   readonly definition: string;
-  readonly derivation: string;
   readonly occurrences: number;
   readonly sampleRefs: readonly string[];
-  readonly leafRule?: string;
 }
 
 interface InterlinearVerseItem {
@@ -91,8 +74,6 @@ interface InterlinearVerseItem {
     readonly phrase: string;
     readonly strongs: string;
     readonly lemma?: string | null;
-    readonly transliteration?: string | null;
-    readonly gloss?: string | null;
   }[];
 }
 
@@ -101,9 +82,7 @@ interface CatalogPackItem {
   readonly category: string;
   readonly title: string;
   readonly author: string;
-  readonly by: string;
   readonly description: string;
-  readonly license: string;
   readonly notes: number;
   readonly xrefs: number;
   readonly chains: number;
@@ -117,6 +96,14 @@ const API_ORIGIN =
       ? window.location.origin
       : "https://interleaf.bible";
 
+const ARROW_SVG =
+  '<svg width="12" height="12" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z"/></svg>';
+const CHEVRON_RIGHT_SVG =
+  '<svg class="ql-row-cue" width="12" height="12" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>';
+
+const GROUPS_INITIAL_CAP = 6;
+const ITEMS_PAGE_SIZE = 25;
+
 // DOM references
 const mainInput = document.getElementById("ql-main-input") as HTMLInputElement;
 const packsToggle = document.getElementById("ql-packs-toggle") as HTMLButtonElement;
@@ -129,7 +116,6 @@ const packsListEl = document.getElementById("ql-packs-list") as HTMLDivElement;
 const packsClearBtn = document.getElementById("ql-packs-clear") as HTMLButtonElement;
 const packsApplyBtn = document.getElementById("ql-packs-apply") as HTMLButtonElement;
 const langSelect = document.getElementById("ql-lang-select") as HTMLSelectElement;
-const limitInput = document.getElementById("ql-limit-input") as HTMLInputElement;
 const overlayToggle = document.getElementById("ql-overlay-toggle") as HTMLButtonElement;
 const overlayDrawer = document.getElementById("ql-overlay-drawer") as HTMLDivElement;
 const overlayTextarea = document.getElementById("ql-overlay-textarea") as HTMLTextAreaElement;
@@ -138,25 +124,25 @@ const overlayClear = document.getElementById("ql-overlay-clear") as HTMLButtonEl
 const overlaySample = document.getElementById("ql-overlay-sample") as HTMLButtonElement;
 const copyMcpUrlBtn = document.getElementById("ql-copy-mcp-url") as HTMLButtonElement;
 const agentToggleBtn = document.getElementById("ql-agent-toggle") as HTMLButtonElement;
+const agentCloseBtn = document.getElementById("ql-agent-close") as HTMLButtonElement;
 const agentDrawer = document.getElementById("ql-agent-drawer") as HTMLDivElement;
-const agentDescEl = document.getElementById("ql-agent-desc") as HTMLParagraphElement;
 const agentCodeEl = document.getElementById("ql-agent-code") as HTMLPreElement;
 const agentCopySnippetBtn = document.getElementById("ql-agent-copy-snippet") as HTMLButtonElement;
 const agentTabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-agent-tab]"));
 const runBtn = document.getElementById("ql-run-btn") as HTMLButtonElement;
 const shareBtn = document.getElementById("ql-share-btn") as HTMLButtonElement;
 const themeBtn = document.getElementById("ql-theme-btn") as HTMLButtonElement;
-const validationBar = document.getElementById("ql-validation-bar") as HTMLDivElement;
+const errorBar = document.getElementById("ql-error-bar") as HTMLDivElement;
 const presetsEl = document.getElementById("ql-presets") as HTMLDivElement;
-const telemetryEl = document.getElementById("ql-telemetry") as HTMLDivElement;
+const summaryEl = document.getElementById("ql-summary") as HTMLDivElement;
 
 const panelStudy = document.getElementById("ql-panel-study") as HTMLDivElement;
 const panelLeaf = document.getElementById("ql-panel-leaf") as HTMLDivElement;
 const panelJson = document.getElementById("ql-panel-json") as HTMLDivElement;
 const panelCopy = document.getElementById("ql-panel-copy") as HTMLDivElement;
 
-const modeTabs = Array.from(document.querySelectorAll<HTMLButtonElement>(".ql-mode-tab"));
-const viewTabs = Array.from(document.querySelectorAll<HTMLButtonElement>(".ql-view-tab"));
+const modeTabs = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-mode]"));
+const viewTabs = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-tab]"));
 
 // State
 let mode: QlMode = "query";
@@ -164,6 +150,9 @@ let activeTab: OutputTab = "study";
 let copyLang: CopyLang = "curl";
 let activePresetId: string | null = "g4309";
 let activeGroupFilter: string | null = null;
+let showAllGroups = false;
+let visibleItemLimit = ITEMS_PAGE_SIZE;
+let queryLimit = 250;
 let catalogCategoryFilter = "";
 let selectedPacks = new Set<string>();
 let catalogPacksCache: readonly CatalogPackItem[] | null = null;
@@ -212,16 +201,13 @@ function getSelectedPacksCsv(): string {
 function updatePacksTriggerUi(): void {
   const n = selectedPacks.size;
   if (n === 0) {
-    packsLabel.textContent = "Packs (all)";
+    packsLabel.textContent = "All packs";
     packsToggle.dataset.active = "false";
   } else if (n === 1) {
-    const only = Array.from(selectedPacks)[0];
-    const meta = catalogPacksCache?.find((p) => p.id === only);
-    const shortName = meta ? meta.title.slice(0, 14) : only.slice(0, 14);
-    packsLabel.textContent = `${shortName} (1)`;
+    packsLabel.textContent = "1 pack";
     packsToggle.dataset.active = "true";
   } else {
-    packsLabel.textContent = `Packs (${n})`;
+    packsLabel.textContent = `${n} packs`;
     packsToggle.dataset.active = "true";
   }
 }
@@ -240,7 +226,7 @@ function setSelectedPacksFromCsv(csv: string): void {
 async function ensureCatalogPacks(): Promise<void> {
   if (catalogPacksCache || catalogPacksLoading) return;
   catalogPacksLoading = true;
-  packsListEl.innerHTML = '<div class="ql-pack-opt-meta" style="padding:6px">Loading 54 packs…</div>';
+  packsListEl.innerHTML = '<div class="ql-skeleton"><div class="ql-skel-row"></div><div class="ql-skel-row ql-skel-short"></div></div>';
   try {
     const res = await fetch(`${API_ORIGIN}/v1/library/catalog`);
     const json = (await res.json()) as QlApiResponse;
@@ -257,10 +243,11 @@ async function ensureCatalogPacks(): Promise<void> {
 function renderPacksDrawer(): void {
   const cats = [
     { id: "", label: "All" },
-    { id: "commentary", label: "Commentaries" },
-    { id: "patristic", label: "Fathers" },
+    { id: "commentaries", label: "Commentaries" },
+    { id: "church-fathers", label: "Church Fathers" },
     { id: "creeds", label: "Creeds" },
-    { id: "cross-references", label: "Cross-Refs" },
+    { id: "study-notes", label: "Study notes" },
+    { id: "xrefs", label: "Cross-references" },
   ];
   packsCats.innerHTML = cats
     .map(
@@ -273,7 +260,10 @@ function renderPacksDrawer(): void {
   if (sel.length > 0) {
     packsSelectedEl.hidden = false;
     packsSelectedEl.innerHTML = sel
-      .map((id) => `<button type="button" class="ql-pack-tag" data-remove-pack="${escapeHtml(id)}" title="Remove ${escapeHtml(id)}">${escapeHtml(id)} ×</button>`)
+      .map((id) => {
+        const meta = catalogPacksCache?.find((p) => p.id === id);
+        return `<button type="button" class="ql-pack-tag" data-remove-pack="${escapeHtml(id)}">${escapeHtml(meta?.title ?? id)} ×</button>`;
+      })
       .join("");
   } else {
     packsSelectedEl.hidden = true;
@@ -293,7 +283,7 @@ function renderPacksDrawer(): void {
   });
 
   if (filtered.length === 0) {
-    packsListEl.innerHTML = '<div class="ql-pack-opt-meta" style="padding:6px">No packs match filter.</div>';
+    packsListEl.innerHTML = '<div class="ql-notice">No matching packs.</div>';
     return;
   }
 
@@ -303,11 +293,11 @@ function renderPacksDrawer(): void {
       const count = p.notes + p.xrefs + p.chains;
       const countStr = count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count);
       return `<label class="ql-pack-opt" data-checked="${checked}">
-        <input type="checkbox" data-pack-check="${escapeHtml(p.id)}" ${checked ? "checked" : ""} />
-        <span class="ql-pack-opt-body">
+        <span class="ql-pack-opt-left">
+          <input type="checkbox" data-pack-check="${escapeHtml(p.id)}" ${checked ? "checked" : ""} />
           <span class="ql-pack-opt-title">${escapeHtml(p.title)}</span>
-          <span class="ql-pack-opt-meta">${escapeHtml(p.category)} · ${countStr}</span>
         </span>
+        <span class="ql-pack-opt-count">${countStr}</span>
       </label>`;
     })
     .join("");
@@ -317,9 +307,17 @@ function renderAgentSetup(): void {
   for (const btn of agentTabBtns) {
     btn.setAttribute("aria-selected", String(btn.dataset.agentTab === activeAgentTab));
   }
-  const setup = getAgentSetup(activeAgentTab, API_ORIGIN);
-  agentDescEl.textContent = setup.desc;
-  agentCodeEl.textContent = setup.code;
+  agentCodeEl.textContent = getAgentSetup(activeAgentTab, API_ORIGIN);
+}
+
+function setErrorBar(html: string | null): void {
+  if (!html) {
+    errorBar.hidden = true;
+    errorBar.innerHTML = "";
+  } else {
+    errorBar.hidden = false;
+    errorBar.innerHTML = html;
+  }
 }
 
 function syncModeChrome(): void {
@@ -327,7 +325,6 @@ function syncModeChrome(): void {
     btn.setAttribute("aria-selected", String(btn.dataset.mode === mode));
   }
   const showPacks = mode === "query" || mode === "passage";
-  const showLimit = mode === "query" || mode === "passage" || mode === "lexicon";
   const showOverlay = mode === "query";
   const showLang = mode === "lexicon";
 
@@ -336,7 +333,6 @@ function syncModeChrome(): void {
     packsDrawer.hidden = true;
     packsToggle.setAttribute("aria-expanded", "false");
   }
-  limitInput.hidden = !showLimit;
   overlayToggle.hidden = !showOverlay;
   langSelect.hidden = !showLang;
   if (!showOverlay) {
@@ -345,15 +341,23 @@ function syncModeChrome(): void {
   }
 
   const placeholders: Record<QlMode, string> = {
-    query: 'notes where ref in (ACT.4, ROM.8, 1CO.2, EPH.1) and strongs = G4309 group by by',
+    query: "notes where ref in (ACT.4, ROM.8, 1CO.2, EPH.1) and strongs = G4309 group by by",
     passage: "ROM.8.28 or Romans 8:28-30",
-    lexicon: "G4309, H2617, or search keyword (e.g. grace, chesed)",
+    lexicon: "G4309, H2617, or keyword",
     interlinear: "ROM.8.28-30 or John 1:1-5",
-    catalog: "Filter 54 packs (e.g. calvin, augustine, rashi, creed, tsk)...",
+    catalog: "Filter packs by author or title",
   };
   mainInput.placeholder = placeholders[mode];
 
-  // Disable `.leaf` output tab when mode doesn't emit `.leaf`
+  const runLabels: Record<QlMode, string> = {
+    query: "Run query",
+    passage: "Load passage",
+    lexicon: "Look up",
+    interlinear: "Load passage",
+    catalog: "Filter packs",
+  };
+  runBtn.textContent = runLabels[mode];
+
   const leafTabBtn = viewTabs.find((b) => b.dataset.tab === "leaf");
   if (leafTabBtn) {
     const supportsLeaf = mode === "query" || mode === "passage";
@@ -385,19 +389,9 @@ function setOutputTab(tab: OutputTab): void {
 
 function validateInputLocally(): boolean {
   const raw = mainInput.value.trim();
-  if (!isWasmReady()) {
-    validationBar.innerHTML = "<span>Loading WASM validator…</span>";
+  if (!isWasmReady() || mode === "catalog" || mode === "lexicon" || !raw) {
+    setErrorBar(null);
     return true;
-  }
-
-  if (mode === "catalog") {
-    validationBar.innerHTML = '<span class="ql-val-ok">54 open-licensed packs · 1,338 chapter shards · 13,282 Strong’s entries</span>';
-    return true;
-  }
-
-  if (!raw) {
-    validationBar.innerHTML = "<span>Enter a query or pick a preset below.</span>";
-    return false;
   }
 
   if (mode === "query") {
@@ -405,95 +399,79 @@ function validateInputLocally(): boolean {
       ok: boolean;
       target: string;
       whereExpr: string;
-      groupBy: string | null;
     };
-    let lifted = "";
     if (!parts.ok) {
-      lifted = callWasm("wasm_lift_query", raw).trim();
+      const lifted = callWasm("wasm_lift_query", raw).trim();
       if (lifted) {
         parts = JSON.parse(callWasm("wasm_parse_query_parts", lifted)) as typeof parts;
       }
     }
     if (!parts.ok) {
-      validationBar.innerHTML =
-        '<span class="ql-val-err">E016 · Invalid QL syntax — expected <code>&lt;target&gt; where &lt;expr&gt; [group by ...] [limit N]</code></span>';
+      setErrorBar('E016: expected <code>&lt;target&gt; where &lt;expr&gt;</code>');
       return false;
     }
     if (parts.whereExpr) {
       const whereErr = callWasm("wasm_validate_where", parts.whereExpr).trim();
       if (whereErr) {
-        validationBar.innerHTML = `<span class="ql-val-err">E016 · ${escapeHtml(whereErr)}</span>`;
+        setErrorBar(`E016: ${escapeHtml(whereErr)}`);
         return false;
       }
     }
-    const methodLabel = isOverlayActive() ? "POST /v1/library/query" : "GET /v1/library/query (edge-cached)";
-    const liftHint = lifted ? ` · lifted → <code>${escapeHtml(lifted)}</code>` : "";
-    validationBar.innerHTML = `<span class="ql-val-ok">Valid QL (${escapeHtml(parts.target)})</span><span>${methodLabel}${liftHint} · ⌘↵ to run</span>`;
+    setErrorBar(null);
     return true;
   }
 
   if (mode === "passage" || mode === "interlinear") {
     const parsed = JSON.parse(callWasm("wasm_parse_ref", raw)) as { canonical?: string } | null;
     if (!parsed || !parsed.canonical) {
-      validationBar.innerHTML =
-        '<span class="ql-val-err">Unrecognized Scripture reference — try <code>ROM.8.28</code> or <code>Romans 8:28-30</code></span>';
+      setErrorBar("Unrecognized Scripture reference. Try ROM.8.28 or Romans 8:28-30.");
       return false;
     }
-    validationBar.innerHTML = `<span class="ql-val-ok">Canonical ref: ${escapeHtml(parsed.canonical)}</span><span>⌘↵ to run</span>`;
+    setErrorBar(null);
     return true;
   }
 
-  if (mode === "lexicon") {
-    const isCode = /^[GH]0*\d{1,5}$/i.test(raw);
-    validationBar.innerHTML = isCode
-      ? `<span class="ql-val-ok">Direct Strong’s lookup: ${escapeHtml(raw.toUpperCase())}</span>`
-      : `<span class="ql-val-ok">Lexicon search across 13,282 Hebrew &amp; Greek entries</span>`;
-    return true;
-  }
-
+  setErrorBar(null);
   return true;
 }
 
 function validateOverlayLocally(): void {
-  const src = overlayTextarea.value;
-  if (!src.trim()) {
-    overlayStatus.textContent = "POST /v1/library/query · empty overlay (uses GET)";
-    validateInputLocally();
+  const text = overlayTextarea.value.trim();
+  if (!text) {
+    overlayStatus.textContent = "Your .leaf notes";
     return;
   }
-  if (!isWasmReady()) return;
-  const parsed = JSON.parse(callWasm("wasm_parse_document", src)) as {
-    artifacts: unknown[];
-    chains: unknown[];
-    diagnostics: { severity: string; line: number; code: string; message: string }[];
-  };
-  const errs = parsed.diagnostics.filter((d) => d.severity === "error");
-  if (errs.length > 0) {
-    overlayStatus.innerHTML = `<span class="ql-val-err">L${errs[0].line} ${escapeHtml(errs[0].code)}: ${escapeHtml(errs[0].message)}</span>`;
-  } else {
-    overlayStatus.innerHTML = `<span class="ql-val-ok">Valid .leaf (${parsed.artifacts.length} artifact${parsed.artifacts.length === 1 ? "" : "s"})</span> · POST /v1/library/query`;
+  if (!isWasmReady()) {
+    overlayStatus.textContent = "Your .leaf notes";
+    return;
   }
-  validateInputLocally();
+  const doc = JSON.parse(callWasm("wasm_parse_document", text)) as {
+    diagnostics?: { severity: string; line: number; code: string; message: string }[];
+  };
+  const errs = (doc.diagnostics ?? []).filter((d) => d.severity === "error");
+  if (errs.length > 0) {
+    const e = errs[0];
+    overlayStatus.textContent = `Line ${e.line} (${e.code}): ${e.message}`;
+  } else {
+    overlayStatus.textContent = "Your .leaf notes";
+  }
 }
 
 function buildRequestSpec(forceLeaf = false): SnippetContext {
   const raw = mainInput.value.trim();
   const packs = getSelectedPacksCsv();
-  const limit = Math.min(500, Math.max(1, Number(limitInput.value) || 100));
+  const limit = Math.max(1, Math.min(500, queryLimit || 250));
   const lang = langSelect.value;
   const overlayLeaf = isOverlayActive() ? overlayTextarea.value : "";
 
   if (mode === "query") {
     if (overlayLeaf) {
-      const packsArr = packs
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const packsArr = packs.split(",").map((s) => s.trim()).filter(Boolean);
       const postPayload: Record<string, unknown> = {
         query: raw,
-        ...(packsArr.length > 0 ? { packs: packsArr } : {}),
         leaf: overlayLeaf,
         limit,
+        ...(packsArr.length > 0 ? { packs: packsArr } : {}),
         ...(forceLeaf ? { format: "leaf" } : {}),
       };
       return {
@@ -555,7 +533,7 @@ function buildRequestSpec(forceLeaf = false): SnippetContext {
     if (!isCode) {
       if (raw) u.searchParams.set("q", raw);
       if (lang) u.searchParams.set("lang", lang);
-      if (limit) u.searchParams.set("limit", String(Math.min(100, limit)));
+      u.searchParams.set("limit", String(Math.min(100, limit)));
     }
     return {
       origin: API_ORIGIN,
@@ -588,7 +566,6 @@ function buildRequestSpec(forceLeaf = false): SnippetContext {
     };
   }
 
-  // catalog
   const u = new URL(`${API_ORIGIN}/v1/library/catalog`);
   if (raw) u.searchParams.set("q", raw);
   if (catalogCategoryFilter) u.searchParams.set("category", catalogCategoryFilter);
@@ -616,147 +593,130 @@ function syncUrlState(): void {
   if (packsCsv && (mode === "query" || mode === "passage")) {
     u.searchParams.set("packs", packsCsv);
   }
-  if (langSelect.value && mode === "lexicon") {
+  if (mode === "lexicon" && langSelect.value) {
     u.searchParams.set("lang", langSelect.value);
   }
-  if (activeTab !== "study") u.searchParams.set("tab", activeTab);
-  window.history.replaceState(null, "", u.pathname + u.search);
+  if (activeGroupFilter && (mode === "query" || mode === "passage")) {
+    u.searchParams.set("group", activeGroupFilter);
+  }
+  if (activeTab !== "study") {
+    u.searchParams.set("tab", activeTab);
+  }
+  window.history.replaceState(null, "", `${u.pathname}${u.search}`);
 }
 
-type QlRunOrigin = "ql-boot" | "ql-preset" | "ql-custom" | "ql-url";
-
-function trackQlUi(action: string, detail?: string): void {
-  if (
-    typeof window === "undefined" ||
-    window.location.hostname === "localhost" ||
-    window.location.hostname === "127.0.0.1"
-  ) {
-    return;
-  }
-  try {
-    const u = new URL(`${API_ORIGIN}/v1/library/event`);
-    u.searchParams.set("a", action);
-    if (detail) u.searchParams.set("d", detail);
-    if (navigator.sendBeacon && navigator.sendBeacon(u.toString())) return;
-    void fetch(u.toString(), { method: "POST", keepalive: true }).catch(() => {});
-  } catch {
-    // Never block UI on telemetry errors
-  }
+function renderSkeleton(): string {
+  return `<div class="ql-skeleton" aria-hidden="true">
+    <div class="ql-skel-row"></div>
+    <div class="ql-skel-row ql-skel-short"></div>
+    <div class="ql-skel-block"></div>
+    <div class="ql-skel-block"></div>
+    <div class="ql-skel-block"></div>
+  </div>`;
 }
 
-async function runActiveQuery(runOrigin: QlRunOrigin = "ql-custom"): Promise<void> {
+async function runActiveQuery(preserveGroup = false): Promise<void> {
   if (!validateInputLocally() && mode !== "catalog") return;
 
   if (inflightAbort) inflightAbort.abort();
   inflightAbort = new AbortController();
 
-  activeGroupFilter = null;
+  if (!preserveGroup) activeGroupFilter = null;
+  showAllGroups = false;
+  visibleItemLimit = ITEMS_PAGE_SIZE;
   lastLeafText = null;
+
   const spec = buildRequestSpec(false);
   lastSnippetCtx = spec;
   syncUrlState();
 
-  telemetryEl.textContent = spec.isPost ? "POST running…" : "GET running…";
-  panelStudy.innerHTML = '<div class="ql-notice">Querying Interleaf edge…</div>';
-  renderCopyPanel();
+  runBtn.disabled = true;
+  panelStudy.innerHTML = renderSkeleton();
 
   const t0 = performance.now();
   try {
     const res = await fetch(
       spec.endpointUrl,
-      spec.isPost
+      spec.isPost && spec.postPayload
         ? {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json",
-              "X-Interleaf-Source": runOrigin,
-            },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify(spec.postPayload),
             signal: inflightAbort.signal,
           }
-        : {
-            method: "GET",
-            headers: {
-              Accept: "application/json",
-              "X-Interleaf-Source": runOrigin,
-            },
-            signal: inflightAbort.signal,
-          },
+        : { method: "GET", signal: inflightAbort.signal },
     );
-    lastClientMs = Math.round(performance.now() - t0);
     lastStatus = res.status;
+    lastClientMs = Math.round(performance.now() - t0);
     lastData = (await res.json()) as QlApiResponse;
-    updateTelemetry(res);
+
+    updateSummary(res);
     renderStudyPanel();
     renderJsonPanel();
-    if (activeTab === "leaf") {
-      void fetchLeafView(runOrigin);
+    renderCopyPanel();
+    if (activeTab === "leaf" && (mode === "query" || mode === "passage")) {
+      void fetchLeafView();
     }
   } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") return;
-    telemetryEl.textContent = "Network error";
+    if ((err as { name?: string })?.name === "AbortError") return;
+    summaryEl.textContent = "";
     panelStudy.innerHTML = `<div class="ql-notice ql-notice-err">Request failed: ${escapeHtml(String(err))}</div>`;
+  } finally {
+    runBtn.disabled = false;
   }
 }
 
-async function fetchLeafView(runOrigin: QlRunOrigin = "ql-custom"): Promise<void> {
-  if (mode !== "query" && mode !== "passage") return;
+async function fetchLeafView(): Promise<void> {
   const spec = buildRequestSpec(true);
-  panelLeaf.innerHTML = '<div class="ql-pre hl-comment">Loading canonical .leaf…</div>';
+  panelLeaf.innerHTML = '<div class="ql-pre hl-comment">Loading .leaf output...</div>';
   try {
     const res = await fetch(
       spec.endpointUrl,
-      spec.isPost
+      spec.isPost && spec.postPayload
         ? {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "text/plain",
-              "X-Interleaf-Source": runOrigin,
-            },
+            headers: { "Content-Type": "application/json", Accept: "text/plain" },
             body: JSON.stringify(spec.postPayload),
           }
-        : {
-            method: "GET",
-            headers: {
-              Accept: "text/plain",
-              "X-Interleaf-Source": runOrigin,
-            },
-          },
+        : { method: "GET", headers: { Accept: "text/plain" } },
     );
     lastLeafText = await res.text();
     renderLeafPanel();
   } catch (err) {
-    panelLeaf.innerHTML = `<div class="ql-pre hl-anchor">Failed to fetch .leaf: ${escapeHtml(String(err))}</div>`;
+    panelLeaf.innerHTML = `<div class="ql-pre hl-anchor">Could not load .leaf output: ${escapeHtml(String(err))}</div>`;
   }
 }
 
-function updateTelemetry(res: Response): void {
-  const parts: string[] = [];
-  parts.push(`HTTP ${res.status}`);
-  const meta = lastData?.meta;
-  if (meta?.mode) parts.push(meta.mode);
-  if (typeof meta?.r2Reads === "number") parts.push(`${meta.r2Reads} R2 read${meta.r2Reads === 1 ? "" : "s"}`);
-  if (typeof meta?.packsScanned === "number" && meta.packsScanned > 0) parts.push(`${meta.packsScanned} packs`);
+function updateSummary(res: Response): void {
+  let label = "";
   if (typeof lastData?.totalBeforeLimit === "number") {
-    parts.push(`${lastData.totalBeforeLimit.toLocaleString()} hits`);
+    const n = lastData.totalBeforeLimit;
+    label = `${n.toLocaleString()} ${n === 1 ? "result" : "results"}`;
   } else if (Array.isArray(lastData?.verses)) {
-    parts.push(`${lastData.verses.length} verses`);
+    const n = lastData.verses.length;
+    label = `${n} ${n === 1 ? "verse" : "verses"}`;
   } else if (Array.isArray(lastData?.entries)) {
-    parts.push(`${lastData.entries.length} entries`);
+    const n = lastData.entries.length;
+    label = `${n} ${n === 1 ? "entry" : "entries"}`;
+  } else if (lastData?.entry) {
+    label = "1 entry";
   } else if (Array.isArray(lastData?.packs)) {
-    parts.push(`${lastData.packs.length} packs`);
+    const n = lastData.packs.length;
+    label = `${n} ${n === 1 ? "pack" : "packs"}`;
   }
-  const srvMs = typeof meta?.elapsedMs === "number" ? `${meta.elapsedMs} ms worker` : null;
-  parts.push(srvMs ? `${srvMs} · ${lastClientMs} ms net` : `${lastClientMs} ms`);
-  const cfCache = res.headers.get("cf-cache-status");
-  if (cfCache) parts.push(`edge ${cfCache}`);
-  telemetryEl.textContent = parts.join(" · ");
-}
+  summaryEl.textContent = label;
 
-const ARROW_SVG =
-  '<svg width="12" height="12" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z"/></svg>';
+  // Put technical diagnostics in tooltip only, never directly on the page
+  const diag: string[] = [`HTTP ${res.status}`];
+  const meta = lastData?.meta;
+  if (meta?.mode) diag.push(meta.mode);
+  if (typeof meta?.packsScanned === "number" && meta.packsScanned > 0) diag.push(`${meta.packsScanned} packs`);
+  if (typeof meta?.elapsedMs === "number") diag.push(`${meta.elapsedMs} ms worker`);
+  diag.push(`${lastClientMs} ms network`);
+  const cfCache = res.headers.get("cf-cache-status");
+  if (cfCache) diag.push(`cache ${cfCache}`);
+  summaryEl.title = diag.join(", ");
+}
 
 function routeBibleUrl(ref: string): string {
   return `https://route.bible/${encodeURIComponent(ref.trim().toLowerCase())}`;
@@ -809,29 +769,25 @@ function renderChainBody(item: QlResultItem, idx: number): string {
     tailSteps.length > 0
       ? `<span class="ql-chain-extra" data-chain-extra="${idx}" hidden>${tailSteps.map((s) => renderNode(s, false)).join("")}</span>`
       : "";
-  const moreBadge = truncated ? `<span class="ql-chain-more" title="View full chain in .leaf tab">…</span>` : "";
 
   const headBar = `<div class="ql-chain-head">
     ${item.title ? `<div class="ql-chain-title">${formatInlineMarkdown(item.title)}</div>` : ""}
-    <div class="ql-chain-meta">
-      <span>${steps.length}${truncated ? "+" : ""} links</span>
-      ${multiUrl ? `<a class="ql-chain-open" href="${multiUrl}" target="_blank" rel="noopener">Open in route.bible ↗</a>` : ""}
-    </div>
+    ${multiUrl ? `<a class="ql-chain-open" href="${multiUrl}" target="_blank" rel="noopener">Open passage chain</a>` : ""}
   </div>`;
 
   const expandBtn =
     tailSteps.length > 0
-      ? `<button type="button" class="ql-expand-btn" data-chain-expand="${idx}" data-more-count="${tailSteps.length}">Show +${tailSteps.length} more links</button>`
+      ? `<div class="ql-show-more-wrap"><button type="button" class="ql-btn-quiet" data-chain-expand="${idx}" data-more-count="${tailSteps.length}">Show ${tailSteps.length} more links</button></div>`
       : "";
 
-  return `${headBar}<div class="ql-chain-flow">${headNodes}${tailHtml}${moreBadge}</div>${expandBtn}`;
+  return `${headBar}<div class="ql-chain-flow">${headNodes}${tailHtml}${truncated ? "…" : ""}</div>${expandBtn}`;
 }
 
 function renderStudyPanel(): void {
   if (!lastData) return;
   if (lastStatus >= 400 || lastData.ok === false) {
     const hint = lastData.hint ? `<p style="margin:8px 0 0;color:var(--ql-ink-soft)">${escapeHtml(lastData.hint)}</p>` : "";
-    panelStudy.innerHTML = `<div class="ql-notice ql-notice-err"><strong>HTTP ${lastStatus}</strong> — ${escapeHtml(lastData.error ?? "Request error")}${hint}</div>`;
+    panelStudy.innerHTML = `<div class="ql-notice ql-notice-err"><strong>${escapeHtml(lastData.error ?? "Query error")}</strong>${hint}</div>`;
     return;
   }
 
@@ -848,83 +804,97 @@ function renderStudyPanel(): void {
     return;
   }
 
-  // Query or Passage view
   const items = lastData.items ?? [];
   const groups = lastData.groups ?? [];
   let html = "";
 
   if (groups.length > 0) {
     const maxCount = Math.max(1, ...groups.map((g) => g.count));
+    const shownGroups = showAllGroups ? groups : groups.slice(0, GROUPS_INITIAL_CAP);
+    const remainingGroups = groups.length - shownGroups.length;
+    const groupLabel = lastData.groupBy === "by" ? "Grouped by source" : `Grouped by ${lastData.groupBy ?? "group"}`;
     const clearBtn = activeGroupFilter
-      ? `<button type="button" class="ql-clear-filter" data-clear-group="1">Show all (${items.length})</button>`
+      ? `<button type="button" class="ql-btn-quiet" data-clear-group="1">Clear filter</button>`
       : "";
-    html += `<div class="ql-groups-wrap">
-      <div class="ql-groups-head">
-        <span class="ql-groups-title">Grouped by ${escapeHtml(lastData.groupBy ?? "group")} (${groups.length})</span>
+
+    html += `<section class="ql-groups-wrap" aria-label="${escapeHtml(groupLabel)}">
+      <div class="ql-section-head">
+        <span class="ql-section-title">${escapeHtml(groupLabel)}</span>
         ${clearBtn}
       </div>
       <div class="ql-groups-grid">
-        ${groups
-          .slice(0, 48)
+        ${shownGroups
           .map((g) => {
             const disp = lastData?.groupBy === "by" ? formatActorDisplay(g.key).label : g.key;
-            const pct = Math.max(4, Math.round((g.count / maxCount) * 100));
+            const pct = Math.max(3, Math.round((g.count / maxCount) * 100));
             return `<button type="button" class="ql-group-btn" data-group-key="${escapeHtml(g.key)}" data-active="${activeGroupFilter === g.key}">
               <div class="ql-group-row">
                 <span class="ql-group-name">${escapeHtml(disp)}</span>
-                <span class="ql-group-count">${g.count}</span>
+                <span class="ql-group-right"><span>${g.count}</span>${CHEVRON_RIGHT_SVG}</span>
               </div>
               <div class="ql-group-track"><div class="ql-group-fill" style="width:${pct}%"></div></div>
             </button>`;
           })
           .join("")}
       </div>
-    </div>`;
+      ${
+        remainingGroups > 0
+          ? `<div class="ql-show-more-wrap"><button type="button" class="ql-btn-quiet" data-show-more-groups="1">Show ${remainingGroups} more</button></div>`
+          : ""
+      }
+    </section>`;
   }
 
-  const visible = activeGroupFilter ? items.filter((i) => i.groupKey === activeGroupFilter) : items;
-  if (visible.length === 0) {
-    html += '<div class="ql-notice">No matching artifacts for this query.</div>';
+  const filtered = activeGroupFilter ? items.filter((i) => i.groupKey === activeGroupFilter) : items;
+  if (filtered.length === 0) {
+    html += '<div class="ql-notice">No matching results.</div>';
     panelStudy.innerHTML = html;
     return;
   }
 
-  html += `<div class="ql-list">${visible
+  const shownItems = filtered.slice(0, visibleItemLimit);
+  const remainingItems = filtered.length - shownItems.length;
+
+  html += `<div class="ql-list">${shownItems
     .map((item, idx) => {
       const actor = formatActorDisplay(item.blame?.by);
-      const refSlug = item.ref ? `https://route.bible/${encodeURIComponent(item.ref.toLowerCase())}` : "";
-      const refBadge = item.ref
-        ? `<a class="ql-ref-badge" href="${refSlug}" target="_blank" rel="noopener">${escapeHtml(item.ref)}</a>`
+      const refLink = item.ref
+        ? `<a class="ql-ref-link" href="${routeBibleUrl(item.ref)}" target="_blank" rel="noopener">${escapeHtml(item.ref)}</a>`
         : "";
-      const fileTag = item.sourceFile ? `<span class="ql-kind-pill">${escapeHtml(item.sourceFile)}</span>` : "";
+      const actorHtml =
+        actor.kind === "ai"
+          ? `<span class="ql-badge-exception">${escapeHtml(actor.label)}</span>`
+          : actor.kind === "human"
+            ? `<span class="ql-badge-you">${escapeHtml(actor.label)}</span>`
+            : `<span class="ql-actor">${escapeHtml(actor.label)}</span>`;
 
       let bodyHtml = "";
       if (item.kind === "xref" && item.toRef) {
-        const rel = item.rel ? `<span class="ql-kind-pill">${escapeHtml(item.rel)}</span>` : "";
-        bodyHtml = `<div class="ql-xref-line"><a class="ql-chain-node" href="${routeBibleUrl(item.ref)}" target="_blank" rel="noopener">${escapeHtml(item.ref)}</a> <span class="ql-chain-arrow" aria-hidden="true">${ARROW_SVG}</span> <a class="ql-chain-node" href="${routeBibleUrl(item.toRef)}" target="_blank" rel="noopener">${escapeHtml(item.toRef)}</a> ${rel}</div>`;
+        const rel = item.rel ? `<span class="ql-xref-rel">${escapeHtml(item.rel)}</span>` : "";
+        bodyHtml = `<div class="ql-xref-line"><a class="ql-chain-node" href="${routeBibleUrl(item.ref)}" target="_blank" rel="noopener">${escapeHtml(item.ref)}</a><span class="ql-chain-arrow" aria-hidden="true">${ARROW_SVG}</span><a class="ql-chain-node" href="${routeBibleUrl(item.toRef)}" target="_blank" rel="noopener">${escapeHtml(item.toRef)}</a>${rel}</div>`;
       } else if (item.kind === "chain") {
         bodyHtml = renderChainBody(item, idx);
       } else {
         const text = (item.snippet || item.title || "").trim();
         const isLong = text.length > 340;
         bodyHtml = `<div class="ql-item-body${isLong ? " is-clamped" : ""}" data-body-idx="${idx}">${formatInlineMarkdown(text)}</div>${
-          isLong ? `<button type="button" class="ql-expand-btn" data-expand-idx="${idx}">Expand</button>` : ""
+          isLong ? `<div class="ql-show-more-wrap"><button type="button" class="ql-btn-quiet" data-expand-idx="${idx}">Show more</button></div>` : ""
         }`;
       }
 
       return `<article class="ql-item">
         <div class="ql-item-head">
-          <div class="ql-item-left">
-            ${refBadge}
-            <span class="ql-kind-pill">${escapeHtml(item.kind)}</span>
-            ${fileTag}
-          </div>
-          <span class="ql-actor-pill" data-kind="${actor.kind}">${escapeHtml(actor.label)}</span>
+          <div class="ql-item-left">${refLink}</div>
+          ${actorHtml}
         </div>
         ${bodyHtml}
       </article>`;
     })
     .join("")}</div>`;
+
+  if (remainingItems > 0) {
+    html += `<div class="ql-show-more-wrap"><button type="button" class="ql-btn-secondary ql-btn-sm" data-show-more-items="1">Show ${Math.min(ITEMS_PAGE_SIZE, remainingItems)} more</button></div>`;
+  }
 
   panelStudy.innerHTML = html;
 }
@@ -932,31 +902,26 @@ function renderStudyPanel(): void {
 function renderLexiconStudy(data: QlApiResponse): void {
   const list = data.entry ? [data.entry] : (data.entries ?? []);
   if (list.length === 0) {
-    panelStudy.innerHTML = '<div class="ql-notice">No matching Strong’s lexicon entries found.</div>';
+    panelStudy.innerHTML = '<div class="ql-notice">No matching lexicon entries.</div>';
     return;
   }
   panelStudy.innerHTML = list
     .map(
-      (e) => `<article class="ql-lex-card">
+      (e) => `<article class="ql-lex-item">
         <div class="ql-lex-top">
           <div>
             <span class="ql-lex-lemma">${escapeHtml(e.lemma)}</span>
             <span class="ql-lex-translit">${escapeHtml(e.transliteration)}</span>
-            <span class="ql-ref-badge">${escapeHtml(e.code)}</span>
           </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button type="button" class="ql-action-chip" data-ql-jump="verses where strongs = ${escapeHtml(e.code)} group by book">All verses (${e.occurrences})</button>
-          </div>
+          <span class="ql-ref-link">${escapeHtml(e.code)}</span>
         </div>
         <div class="ql-lex-gloss">${escapeHtml(e.gloss)}</div>
         <p class="ql-lex-def">${escapeHtml(e.definition)}</p>
-        <div class="ql-lex-meta">
-          ${e.derivation ? `<span>${escapeHtml(e.derivation)}</span>` : ""}
-          ${e.sampleRefs
-            .map(
-              (ref) =>
-                `<button type="button" class="ql-action-chip" data-inter-jump="${escapeHtml(ref)}">${escapeHtml(ref)}</button>`,
-            )
+        <div class="ql-lex-actions">
+          <button type="button" class="ql-btn-secondary ql-btn-sm" data-ql-jump="verses where strongs = ${escapeHtml(e.code)} group by book">Find ${e.occurrences} verses</button>
+          ${(e.sampleRefs ?? [])
+            .slice(0, 5)
+            .map((r) => `<button type="button" class="ql-btn-quiet" data-inter-jump="${escapeHtml(r)}">${escapeHtml(r)}</button>`)
             .join("")}
         </div>
       </article>`,
@@ -967,25 +932,25 @@ function renderLexiconStudy(data: QlApiResponse): void {
 function renderInterlinearStudy(data: QlApiResponse): void {
   const verses = data.verses ?? [];
   if (verses.length === 0) {
-    panelStudy.innerHTML = '<div class="ql-notice">No interlinear verses returned for this reference.</div>';
+    panelStudy.innerHTML = '<div class="ql-notice">No verses found for this reference.</div>';
     return;
   }
   panelStudy.innerHTML = verses
     .map(
       (v) => `<article class="ql-inter-verse">
         <div class="ql-item-head">
-          <span class="ql-ref-badge">${escapeHtml(v.ref)}</span>
-          <button type="button" class="ql-action-chip" data-passage-jump="${escapeHtml(v.ref)}">49-pack commentaries</button>
+          <a class="ql-ref-link" href="${routeBibleUrl(v.ref)}" target="_blank" rel="noopener">${escapeHtml(v.ref)}</a>
+          <button type="button" class="ql-btn-quiet" data-passage-jump="${escapeHtml(v.ref)}">View commentary</button>
         </div>
         <p class="ql-inter-bsb">${escapeHtml(v.bsb)}</p>
-        ${v.kjv ? `<p class="ql-inter-kjv">KJV: ${escapeHtml(v.kjv)}</p>` : ""}
+        <p class="ql-inter-kjv">${escapeHtml(v.kjv)}</p>
         <div class="ql-token-grid">
-          ${v.tokens
+          ${(v.tokens ?? [])
             .map(
-              (t) => `<button type="button" class="ql-token-tile" data-lex-jump="${escapeHtml(t.strongs)}" title="Open ${escapeHtml(t.strongs)} in Lexicon">
+              (t) => `<button type="button" class="ql-token-tile" data-lex-jump="${escapeHtml(t.strongs)}" title="Look up ${escapeHtml(t.strongs)}">
                 <span class="ql-token-phrase">${escapeHtml(t.phrase)}</span>
-                <span class="ql-token-lemma">${escapeHtml(t.lemma ?? "")}</span>
-                <span class="ql-token-code">${escapeHtml(t.strongs)}${t.transliteration ? ` · ${escapeHtml(t.transliteration)}` : ""}</span>
+                ${t.lemma ? `<span class="ql-token-lemma">${escapeHtml(t.lemma)}</span>` : ""}
+                <span class="ql-token-code">${escapeHtml(t.strongs)}</span>
               </button>`,
             )
             .join("")}
@@ -997,67 +962,69 @@ function renderInterlinearStudy(data: QlApiResponse): void {
 
 function renderCatalogStudy(data: QlApiResponse): void {
   const packs = data.packs ?? [];
-  const cats = ["", "commentaries", "church-fathers", "creeds", "study-notes", "xrefs"];
-  const filterHtml = `<div class="ql-cat-filters">${cats
+  const cats = [
+    { id: "", label: "All" },
+    { id: "commentaries", label: "Commentaries" },
+    { id: "church-fathers", label: "Church Fathers" },
+    { id: "creeds", label: "Creeds" },
+    { id: "study-notes", label: "Study notes" },
+    { id: "xrefs", label: "Cross-references" },
+  ];
+  const filterRow = `<div class="ql-chip-row">${cats
     .map(
       (c) =>
-        `<button type="button" class="ql-action-chip" data-cat-filter="${c}" style="${catalogCategoryFilter === c ? "border-color:var(--ql-accent);color:var(--ql-accent-ink)" : ""}">${c || "All categories"}</button>`,
+        `<button type="button" class="ql-preset-chip" data-cat-filter="${c.id}" data-active="${catalogCategoryFilter === c.id}">${c.label}</button>`,
     )
     .join("")}</div>`;
 
-  if (packs.length === 0) {
-    panelStudy.innerHTML = `${filterHtml}<div class="ql-notice">No packs match this filter.</div>`;
-    return;
-  }
-
-  panelStudy.innerHTML = `${filterHtml}<div class="ql-cat-grid">${packs
-    .map(
-      (p) => `<article class="ql-cat-card">
-        <div>
-          <div class="ql-item-head" style="margin-bottom:4px">
-            <span class="ql-cat-title">${escapeHtml(p.title)}</span>
-            <span class="ql-kind-pill">${escapeHtml(p.category)}</span>
-          </div>
+  const rows = packs
+    .map((p) => {
+      const count = p.notes + p.xrefs + p.chains;
+      return `<button type="button" class="ql-cat-row" data-pack-query="${escapeHtml(p.id)}">
+        <span class="ql-cat-main">
+          <div class="ql-cat-title">${escapeHtml(p.title)}</div>
           <p class="ql-cat-desc">${escapeHtml(p.description)}</p>
-        </div>
-        <div class="ql-cat-foot">
-          <span>${p.notes.toLocaleString()}n · ${p.xrefs.toLocaleString()}x · ${p.chains.toLocaleString()}c</span>
-          <button type="button" class="ql-action-chip" data-pack-query="${escapeHtml(p.id)}">Query pack</button>
-        </div>
-      </article>`,
-    )
-    .join("")}</div>`;
+        </span>
+        <span class="ql-cat-right">
+          <span>${count.toLocaleString()}</span>
+          ${CHEVRON_RIGHT_SVG}
+        </span>
+      </button>`;
+    })
+    .join("");
+
+  panelStudy.innerHTML = `${filterRow}<div class="ql-list">${rows}</div>`;
 }
 
 function renderLeafPanel(): void {
   const text = lastLeafText ?? "";
   panelLeaf.innerHTML = `<div class="ql-code-toolbar">
-    <span class="ql-overlay-status">format=leaf · ${text.length.toLocaleString()} bytes</span>
-    <button type="button" class="ql-btn-ghost" data-copy-payload="leaf">Copy .leaf</button>
+    <span class="ql-drawer-label" style="color:var(--w-sumi-muted)">Canonical .leaf</span>
+    <button type="button" class="ql-code-copy-btn" data-copy-payload="leaf">Copy .leaf</button>
   </div>
   <pre class="ql-pre">${highlightLeafSource(text)}</pre>`;
 }
 
 function renderJsonPanel(): void {
-  const text = lastData ? JSON.stringify(lastData, null, 2) : "";
+  const raw = JSON.stringify(lastData ?? {}, null, 2);
   panelJson.innerHTML = `<div class="ql-code-toolbar">
-    <span class="ql-overlay-status">application/json · ${text.length.toLocaleString()} bytes</span>
-    <button type="button" class="ql-btn-ghost" data-copy-payload="json">Copy JSON</button>
+    <span class="ql-drawer-label" style="color:var(--w-sumi-muted)">JSON response</span>
+    <button type="button" class="ql-code-copy-btn" data-copy-payload="json">Copy JSON</button>
   </div>
-  <pre class="ql-pre">${escapeHtml(text)}</pre>`;
+  <pre class="ql-pre">${escapeHtml(raw)}</pre>`;
 }
 
 function renderCopyPanel(): void {
   const ctx = lastSnippetCtx ?? buildRequestSpec(false);
-  const langs: readonly { id: CopyLang; label: string }[] = [
+  const langs: { id: CopyLang; label: string }[] = [
     { id: "curl", label: "curl" },
-    { id: "mcp", label: "MCP (/mcp/public)" },
-    { id: "js", label: "JS / fetch" },
+    { id: "mcp", label: "MCP" },
+    { id: "js", label: "JavaScript" },
     { id: "python", label: "Python" },
   ];
   const snippet = buildCopySnippet(ctx, copyLang);
   panelCopy.innerHTML = `<div class="ql-code-toolbar">
-    <div class="ql-copy-subtabs" role="tablist">
+    <div class="ql-copy-subtabs" role="tablist" aria-label="Snippet language">
       ${langs
         .map(
           (l) =>
@@ -1065,17 +1032,17 @@ function renderCopyPanel(): void {
         )
         .join("")}
     </div>
-    <button type="button" class="ql-btn-ghost" data-copy-payload="snippet">Copy snippet</button>
+    <button type="button" class="ql-code-copy-btn" data-copy-payload="snippet">Copy snippet</button>
   </div>
   <pre class="ql-pre">${escapeHtml(snippet)}</pre>`;
 }
 
-function applyPreset(p: QlPreset, runOrigin: QlRunOrigin = "ql-preset"): void {
+function applyPreset(p: QlPreset): void {
   mode = p.mode;
   activePresetId = p.id;
   mainInput.value = p.input;
   setSelectedPacksFromCsv(p.packs ?? "");
-  limitInput.value = String(p.limit ?? 100);
+  queryLimit = p.limit ?? 250;
   langSelect.value = p.lang ?? "";
   if (p.overlay) {
     overlayTextarea.value = p.overlay;
@@ -1087,7 +1054,7 @@ function applyPreset(p: QlPreset, runOrigin: QlRunOrigin = "ql-preset"): void {
     overlayToggle.setAttribute("aria-expanded", "false");
   }
   syncModeChrome();
-  void runActiveQuery(runOrigin);
+  void runActiveQuery();
 }
 
 async function copyText(text: string, triggerBtn?: HTMLElement): Promise<void> {
@@ -1097,17 +1064,24 @@ async function copyText(text: string, triggerBtn?: HTMLElement): Promise<void> {
       triggerBtn.dataset.copied = "true";
       const orig = triggerBtn.textContent;
       if (orig && !triggerBtn.classList.contains("ql-icon-btn")) triggerBtn.textContent = "Copied";
-      window.setTimeout(() => {
+      setTimeout(() => {
         delete triggerBtn.dataset.copied;
         if (orig && !triggerBtn.classList.contains("ql-icon-btn")) triggerBtn.textContent = orig;
       }, 1400);
     }
   } catch {
-    // Ignore clipboard failure
+    // ignore clipboard rejection
   }
 }
 
-// Event wiring
+function applyThemeClass(useInk: boolean): void {
+  document.documentElement.classList.toggle("ql-theme-ink", useInk);
+  document.documentElement.classList.toggle("ql-theme-paper", !useInk);
+  document.body.classList.toggle("ql-theme-ink", useInk);
+  document.body.classList.toggle("ql-theme-paper", !useInk);
+}
+
+// Event listeners
 for (const btn of modeTabs) {
   btn.addEventListener("click", () => {
     const next = btn.dataset.mode as QlMode;
@@ -1129,10 +1103,7 @@ for (const btn of modeTabs) {
 for (const btn of viewTabs) {
   btn.addEventListener("click", () => {
     const tab = btn.dataset.tab as OutputTab;
-    if (tab) {
-      if (tab === "leaf") trackQlUi("tab_leaf");
-      setOutputTab(tab);
-    }
+    if (tab) setOutputTab(tab);
   });
 }
 
@@ -1166,9 +1137,7 @@ packsToggle.addEventListener("click", () => {
   }
 });
 
-packsSearch.addEventListener("input", () => {
-  renderPacksDrawer();
-});
+packsSearch.addEventListener("input", () => renderPacksDrawer());
 
 packsCats.addEventListener("click", (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-pack-cat]");
@@ -1207,7 +1176,6 @@ packsApplyBtn.addEventListener("click", () => {
 });
 
 copyMcpUrlBtn.addEventListener("click", () => {
-  trackQlUi("copy_mcp_url");
   void copyText(`${API_ORIGIN}/mcp/public`, copyMcpUrlBtn);
 });
 
@@ -1215,10 +1183,12 @@ agentToggleBtn.addEventListener("click", () => {
   const open = agentDrawer.hidden;
   agentDrawer.hidden = !open;
   agentToggleBtn.setAttribute("aria-expanded", String(open));
-  if (open) {
-    trackQlUi("open_agent_drawer");
-    renderAgentSetup();
-  }
+  if (open) renderAgentSetup();
+});
+
+agentCloseBtn.addEventListener("click", () => {
+  agentDrawer.hidden = true;
+  agentToggleBtn.setAttribute("aria-expanded", "false");
 });
 
 for (const btn of agentTabBtns) {
@@ -1232,39 +1202,27 @@ for (const btn of agentTabBtns) {
 }
 
 agentCopySnippetBtn.addEventListener("click", () => {
-  trackQlUi("copy_agent_snippet", activeAgentTab);
-  const setup = getAgentSetup(activeAgentTab, API_ORIGIN);
-  void copyText(setup.code, agentCopySnippetBtn);
+  void copyText(getAgentSetup(activeAgentTab, API_ORIGIN), agentCopySnippetBtn);
 });
 
-langSelect.addEventListener("change", () => {
-  void runActiveQuery("ql-custom");
-});
-
-runBtn.addEventListener("click", () => {
-  void runActiveQuery("ql-custom");
-});
+langSelect.addEventListener("change", () => void runActiveQuery());
+runBtn.addEventListener("click", () => void runActiveQuery());
 
 overlayToggle.addEventListener("click", () => {
   const open = overlayDrawer.hidden;
   overlayDrawer.hidden = !open;
   overlayToggle.setAttribute("aria-expanded", String(open));
-  if (open) trackQlUi("open_overlay");
   if (open && !overlayTextarea.value.trim()) {
     overlayTextarea.value = DEFAULT_OVERLAY_LEAF;
   }
   validateOverlayLocally();
 });
 
-overlayTextarea.addEventListener("input", () => {
-  validateOverlayLocally();
-});
-
+overlayTextarea.addEventListener("input", () => validateOverlayLocally());
 overlayClear.addEventListener("click", () => {
   overlayTextarea.value = "";
   validateOverlayLocally();
 });
-
 overlaySample.addEventListener("click", () => {
   overlayTextarea.value = DEFAULT_OVERLAY_LEAF;
   validateOverlayLocally();
@@ -1272,16 +1230,8 @@ overlaySample.addEventListener("click", () => {
 
 shareBtn.addEventListener("click", () => {
   syncUrlState();
-  trackQlUi("copy_share_link");
   void copyText(window.location.href, shareBtn);
 });
-
-function applyThemeClass(useInk: boolean): void {
-  document.documentElement.classList.toggle("ql-theme-ink", useInk);
-  document.documentElement.classList.toggle("ql-theme-paper", !useInk);
-  document.body.classList.toggle("ql-theme-ink", useInk);
-  document.body.classList.toggle("ql-theme-paper", !useInk);
-}
 
 themeBtn.addEventListener("click", () => {
   const currentlyInk =
@@ -1293,30 +1243,35 @@ themeBtn.addEventListener("click", () => {
   try {
     localStorage.setItem("interleaf_ql_theme", nextInk ? "ink" : "paper");
   } catch {
-    // ignore storage restrictions
+    // ignore
   }
 });
 
-// Delegated clicks inside Study & Code panels
 panelStudy.addEventListener("click", (e) => {
   const target = e.target as HTMLElement;
-  if (target.closest("a.ql-wiki-ref")) {
-    trackQlUi("click_wiki_ref");
-    return;
-  }
-  if (target.closest("a.ql-chain-open")) {
-    trackQlUi("click_chain_open");
-    return;
-  }
   const groupBtn = target.closest<HTMLButtonElement>("[data-group-key]");
   if (groupBtn) {
     const key = groupBtn.dataset.groupKey ?? null;
     activeGroupFilter = activeGroupFilter === key ? null : key;
+    visibleItemLimit = ITEMS_PAGE_SIZE;
+    syncUrlState();
     renderStudyPanel();
     return;
   }
   if (target.closest("[data-clear-group]")) {
     activeGroupFilter = null;
+    visibleItemLimit = ITEMS_PAGE_SIZE;
+    syncUrlState();
+    renderStudyPanel();
+    return;
+  }
+  if (target.closest("[data-show-more-groups]")) {
+    showAllGroups = true;
+    renderStudyPanel();
+    return;
+  }
+  if (target.closest("[data-show-more-items]")) {
+    visibleItemLimit += ITEMS_PAGE_SIZE;
     renderStudyPanel();
     return;
   }
@@ -1328,7 +1283,7 @@ panelStudy.addEventListener("click", (e) => {
       const willOpen = extra.hidden;
       extra.hidden = !willOpen;
       const more = chainExpBtn.dataset.moreCount ?? "";
-      chainExpBtn.textContent = willOpen ? "Show fewer" : `Show +${more} more links`;
+      chainExpBtn.textContent = willOpen ? "Show less" : `Show ${more} more links`;
     }
     return;
   }
@@ -1338,7 +1293,7 @@ panelStudy.addEventListener("click", (e) => {
     const body = panelStudy.querySelector<HTMLElement>(`[data-body-idx="${idx}"]`);
     if (body) {
       const clamped = body.classList.toggle("is-clamped");
-      expBtn.textContent = clamped ? "Expand" : "Collapse";
+      expBtn.textContent = clamped ? "Show more" : "Show less";
     }
     return;
   }
@@ -1348,7 +1303,7 @@ panelStudy.addEventListener("click", (e) => {
     activePresetId = null;
     mainInput.value = qlJump.dataset.qlJump;
     setSelectedPacksFromCsv("");
-    limitInput.value = "250";
+    queryLimit = 250;
     syncModeChrome();
     setOutputTab("study");
     void runActiveQuery();
@@ -1397,7 +1352,7 @@ panelStudy.addEventListener("click", (e) => {
     activePresetId = null;
     mainInput.value = "notes where ref in ROM.8 limit 50";
     setSelectedPacksFromCsv(packBtn.dataset.packQuery);
-    limitInput.value = "50";
+    queryLimit = 50;
     syncModeChrome();
     setOutputTab("study");
     void runActiveQuery();
@@ -1415,29 +1370,22 @@ document.getElementById("ql-stage")?.addEventListener("click", (e) => {
   const copyBtn = target.closest<HTMLButtonElement>("[data-copy-payload]");
   if (copyBtn) {
     const which = copyBtn.dataset.copyPayload;
-    if (which === "leaf" && lastLeafText) {
-      trackQlUi("copy_leaf");
-      void copyText(lastLeafText, copyBtn);
-    } else if (which === "json" && lastData) {
-      trackQlUi("copy_json");
-      void copyText(JSON.stringify(lastData, null, 2), copyBtn);
-    } else if (which === "snippet") {
-      trackQlUi("copy_snippet", copyLang);
+    if (which === "leaf" && lastLeafText) void copyText(lastLeafText, copyBtn);
+    else if (which === "json" && lastData) void copyText(JSON.stringify(lastData, null, 2), copyBtn);
+    else if (which === "snippet") {
       const ctx = lastSnippetCtx ?? buildRequestSpec(false);
       void copyText(buildCopySnippet(ctx, copyLang), copyBtn);
     }
   }
 });
 
-// Boot: restore theme + URL params + initialize single-source WASM
 function boot(): void {
   (window as Window & { __IL_QL_BOOTED?: boolean }).__IL_QL_BOOTED = true;
   try {
     try {
       const savedTheme = localStorage.getItem("interleaf_ql_theme");
       const preferInk = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
-      const useInk = savedTheme === "ink" || (!savedTheme && preferInk);
-      applyThemeClass(useInk);
+      applyThemeClass(savedTheme === "ink" || (!savedTheme && preferInk));
     } catch {
       // ignore
     }
@@ -1451,20 +1399,26 @@ function boot(): void {
     if (urlTab && ["study", "leaf", "json", "copy"].includes(urlTab)) {
       activeTab = urlTab;
     }
+    if (sp.get("limit")) {
+      const parsedLimit = Number(sp.get("limit"));
+      if (Number.isFinite(parsedLimit) && parsedLimit >= 1 && parsedLimit <= 500) {
+        queryLimit = Math.floor(parsedLimit);
+      }
+    }
+    activeGroupFilter = sp.get("group") || null;
 
     const urlQ = sp.get("q") ?? sp.get("ref") ?? sp.get("code");
     if (urlQ) {
       activePresetId = null;
       mainInput.value = urlQ;
       setSelectedPacksFromCsv(sp.get("packs") ?? "");
-      if (sp.get("limit")) limitInput.value = sp.get("limit")!;
       if (sp.get("lang")) langSelect.value = sp.get("lang")!;
       syncModeChrome();
       setOutputTab(activeTab);
-      void runActiveQuery("ql-url");
+      void runActiveQuery(Boolean(activeGroupFilter));
     } else {
       const defaultPreset = getPresetsForMode(mode)[0] ?? QUERY_PRESETS[0];
-      applyPreset(defaultPreset, "ql-boot");
+      applyPreset(defaultPreset);
       if (activeTab !== "study") setOutputTab(activeTab);
     }
 
@@ -1474,12 +1428,10 @@ function boot(): void {
         if (!overlayDrawer.hidden) validateOverlayLocally();
       })
       .catch(() => {
-        // Server still validates QL via Rust WASM even if browser WASM is disabled (e.g., Lockdown Mode)
-        validationBar.innerHTML = "<span>Server-side Rust WASM validation active</span>";
+        // Server still validates via Rust WASM if browser WASM is disabled
       });
   } catch (err) {
-    telemetryEl.textContent = "Boot error";
-    panelStudy.innerHTML = `<div class="ql-notice ql-notice-err"><strong>Failed to initialize QL Workbench:</strong> <code>${escapeHtml(err instanceof Error ? err.message : String(err))}</code></div>`;
+    panelStudy.innerHTML = `<div class="ql-notice ql-notice-err"><strong>Could not initialize query view:</strong> <code>${escapeHtml(err instanceof Error ? err.message : String(err))}</code></div>`;
   }
 }
 

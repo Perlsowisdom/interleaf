@@ -9,16 +9,16 @@
     <link rel="preload" href="/fonts/HelixMono-Regular.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/HelixMono-Medium.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/HelixMono-SemiBold.woff2" as="font" type="font/woff2" crossorigin />
-    <title>Interleaf QL — Live Scripture & 1,800-Year Study Workbench</title>
+    <title>Interleaf Query — Scripture and Historical Commentary</title>
     <meta
       name="description"
-      content="Run live Interleaf Query Language (QL) across 31,086 BSB/KJV+Strong's verses, 13,282 Greek & Hebrew lexicon entries, and 54 open-licensed historical commentary, patristic, creed, and TSK packs — with zero login."
+      content="Query 31,086 BSB and KJV verses with Strong's numbers, 13,282 Greek and Hebrew lexicon entries, and 54 open historical commentary, Church Father, and creed packs."
     />
     <meta property="og:site_name" content="Interleaf" />
-    <meta property="og:title" content="Interleaf QL — SQL for Scripture & 1,800 Years of Study" />
+    <meta property="og:title" content="Interleaf Query — Scripture and 1,800 Years of Commentary" />
     <meta
       property="og:description"
-      content="Interactive query workbench for the Open .leaf Library: join Greek/Hebrew Strong's numbers with 49 historical commentary packs, overlay your own .leaf notes, and copy live curl, MCP, JS, or Python snippets."
+      content="Query Scripture with Greek and Hebrew Strong's numbers across 54 historical commentary, Church Father, and creed packs."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://interleaf.bible/ql" />
@@ -26,10 +26,10 @@
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Interleaf QL — SQL for Scripture & 1,800 Years of Study" />
+    <meta name="twitter:title" content="Interleaf Query — Scripture and 1,800 Years of Commentary" />
     <meta
       name="twitter:description"
-      content="Query 31,086 BSB/KJV+Strong's verses and 54 commentary, Church Father, creed, and TSK packs in one shareable URL."
+      content="Query 31,086 verses and 54 commentary, Church Father, and creed packs in one shareable link."
     />
     <meta name="twitter:image" content="https://interleaf.bible/og.png" />
     <meta name="color-scheme" content="light dark" />
@@ -54,10 +54,11 @@
         } catch (_) {}
       })();
     </script>
+
     <div id="ql-app" class="ql-shell">
       <header class="ql-topbar">
-        <div class="ql-topbar-left">
-          <a class="ql-brand" href="/landing" aria-label="Interleaf home">
+        <div class="ql-wrap ql-topbar-inner">
+          <a class="ql-brand" href="/" aria-label="Interleaf home">
             <span class="ql-mark" aria-hidden="true">
               <svg viewBox="0 0 100 100" width="22" height="22" fill="none">
                 <rect width="100" height="100" rx="22" fill="#F8F6E7" />
@@ -84,201 +85,210 @@
             </span>
             <span class="ql-wordmark">Interleaf</span>
           </a>
-          <span class="ql-slash" aria-hidden="true">/</span>
-          <span class="ql-page-title">QL Workbench</span>
-        </div>
 
-        <nav class="ql-topnav" aria-label="Primary links">
-          <a href="/">Reader</a>
-          <a href="/docs/automate/library-api">API Docs</a>
-          <a href="/docs/query/queries">QL Spec</a>
-          <a href="/openapi.json">OpenAPI</a>
-          <button type="button" id="ql-share-btn" class="ql-icon-btn" aria-label="Copy shareable link" title="Copy shareable link">
-            <svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
-              <path d="M137.54,186.36a8,8,0,0,1,0,11.31l-9.94,10A56,56,0,0,1,48.38,128.4L72.5,104.28A56,56,0,0,1,149.31,102a8,8,0,1,1-10.64,12,40,40,0,0,0-54.85,1.63L59.7,139.72a40,40,0,0,0,56.58,56.58l9.94-9.94A8,8,0,0,1,137.54,186.36Zm70.08-138a56.08,56.08,0,0,0-79.22,0l-9.94,9.95a8,8,0,0,0,11.32,11.31l9.94-9.94a40,40,0,0,1,56.58,56.58L172.18,140.4A40,40,0,0,1,117.33,142,8,8,0,1,0,106.69,154a56,56,0,0,0,76.81-2.26l24.12-24.12A56.08,56.08,0,0,0,207.62,48.38Z"/>
-            </svg>
-          </button>
-          <button type="button" id="ql-theme-btn" class="ql-icon-btn" aria-label="Toggle Paper / Ink theme" title="Toggle Paper / Ink theme">
-            <svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
-              <path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,0,1,0-176Z"/>
-            </svg>
-          </button>
-        </nav>
-      </header>
-
-      <div class="ql-mode-strip" role="tablist" aria-label="API endpoint mode">
-        <button type="button" role="tab" class="ql-mode-tab" data-mode="query" aria-selected="true">Query</button>
-        <button type="button" role="tab" class="ql-mode-tab" data-mode="passage" aria-selected="false">Passage</button>
-        <button type="button" role="tab" class="ql-mode-tab" data-mode="lexicon" aria-selected="false">Lexicon</button>
-        <button type="button" role="tab" class="ql-mode-tab" data-mode="interlinear" aria-selected="false">Interlinear</button>
-        <button type="button" role="tab" class="ql-mode-tab" data-mode="catalog" aria-selected="false">Catalog</button>
-      </div>
-
-      <section class="ql-composer" aria-label="Query composer">
-        <div class="ql-input-row">
-          <label class="ql-sr-only" for="ql-main-input">Query or reference input</label>
-          <input
-            id="ql-main-input"
-            class="ql-input"
-            type="text"
-            spellcheck="false"
-            autocomplete="off"
-            autocapitalize="off"
-            placeholder="notes where ref in (ACT.4, ROM.8, 1CO.2, EPH.1) and strongs = G4309 group by by"
-          />
-          <div class="ql-input-controls">
-            <button
-              type="button"
-              id="ql-packs-toggle"
-              class="ql-btn-outline ql-packs-trigger"
-              aria-expanded="false"
-              aria-controls="ql-packs-drawer"
-              title="Select one or more historical packs (leave empty for all 54 packs)"
-            >
-              <span id="ql-packs-label">Packs (all)</span>
-              <svg width="12" height="12" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
-                <path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/>
-              </svg>
-            </button>
-            <select id="ql-lang-select" class="ql-sub-select" hidden aria-label="Lexicon language filter">
-              <option value="">All langs</option>
-              <option value="greek">Greek (G*)</option>
-              <option value="hebrew">Hebrew (H*)</option>
-            </select>
-            <input
-              id="ql-limit-input"
-              class="ql-limit-input"
-              type="number"
-              min="1"
-              max="500"
-              value="250"
-              aria-label="Result limit"
-              title="Result limit (1–500)"
-            />
-            <button
-              type="button"
-              id="ql-overlay-toggle"
-              class="ql-btn-outline"
-              aria-expanded="false"
-              aria-controls="ql-overlay-drawer"
-              title="Attach inline .leaf notes (switches request to POST /v1/library/query)"
-            >
-              + Overlay .leaf
-            </button>
-            <button type="button" id="ql-run-btn" class="ql-btn-solid" title="Run query (⌘↵)">
-              Run
-            </button>
-          </div>
-        </div>
-
-        <div id="ql-validation-bar" class="ql-validation-bar" aria-live="polite"></div>
-
-        <div id="ql-packs-drawer" class="ql-packs-drawer" hidden>
-          <div class="ql-packs-head">
-            <input
-              id="ql-packs-search"
-              class="ql-packs-search"
-              type="text"
-              spellcheck="false"
-              autocomplete="off"
-              placeholder="Filter 54 packs (Calvin, Aquinas, Fathers, Creed, Rashi, TSK)…"
-              aria-label="Filter packs"
-            />
-            <div class="ql-packs-head-actions">
-              <button type="button" id="ql-packs-clear" class="ql-btn-ghost">Clear</button>
-              <button type="button" id="ql-packs-apply" class="ql-btn-ghost ql-btn-accent-ghost">Apply &amp; Run</button>
-            </div>
-          </div>
-          <div id="ql-packs-cats" class="ql-packs-cats" aria-label="Pack category filter"></div>
-          <div id="ql-packs-selected" class="ql-packs-selected" hidden></div>
-          <div id="ql-packs-list" class="ql-packs-list" role="group" aria-label="Select library packs"></div>
-        </div>
-
-        <div id="ql-overlay-drawer" class="ql-overlay-drawer" hidden>
-          <div class="ql-overlay-meta">
-            <span id="ql-overlay-status" class="ql-overlay-status">POST /v1/library/query · inline .leaf</span>
-            <div class="ql-overlay-actions">
-              <button type="button" id="ql-overlay-clear" class="ql-btn-ghost">Clear</button>
-              <button type="button" id="ql-overlay-sample" class="ql-btn-ghost">Reset sample</button>
-            </div>
-          </div>
-          <label class="ql-sr-only" for="ql-overlay-textarea">Inline .leaf overlay document</label>
-          <textarea
-            id="ql-overlay-textarea"
-            class="ql-overlay-textarea"
-            rows="6"
-            spellcheck="false"
-            placeholder="v11n eng&#10;by human:you&#10;&#10;@ROM.8.29&#10;  note: #predestination&#10;    Your own study note..."
-          ></textarea>
-        </div>
-
-        <div id="ql-presets" class="ql-presets" aria-label="Curated presets">
-          <button type="button" class="ql-preset-chip" data-preset="g4309" data-active="false">Predestination (G4309) × 1,800 yrs</button>
-          <button type="button" class="ql-preset-chip" data-preset="g4151" data-active="false">Greek πνεῦμα (G4151) in Romans 8</button>
-          <button type="button" class="ql-preset-chip" data-preset="h430" data-active="false">Genesis 1 Elohim (H430)</button>
-          <button type="button" class="ql-preset-chip" data-preset="h2617" data-active="false">Whole-Bible chesed (H2617) by OT book</button>
-          <button type="button" class="ql-preset-chip" data-preset="isa53" data-active="false">Isaiah 53 cross-canon chains</button>
-          <button type="button" class="ql-preset-chip" data-preset="overlay-post" data-active="false">Overlay your .leaf + Calvin &amp; WCF (POST)</button>
-        </div>
-
-        <div class="ql-agent-strip" aria-label="Connect to Claude, ChatGPT, and AI agents">
-          <div class="ql-agent-summary">
-            <span class="ql-agent-lead">Use with <strong>Claude</strong>, <strong>ChatGPT</strong>, <strong>Cursor</strong> &amp; agents</span>
-            <code class="ql-agent-url">https://interleaf.bible/mcp/public</code>
-          </div>
-          <div class="ql-agent-actions">
-            <button type="button" id="ql-copy-mcp-url" class="ql-btn-ghost">Copy MCP</button>
+          <nav class="ql-topnav" aria-label="Primary actions">
+            <a class="ql-nav-link" href="/docs/automate/library-api">Docs</a>
             <button
               type="button"
               id="ql-agent-toggle"
-              class="ql-btn-ghost ql-btn-accent-ghost"
+              class="ql-nav-btn"
               aria-expanded="false"
               aria-controls="ql-agent-drawer"
+              title="Connect Interleaf to Claude, ChatGPT, or Cursor with zero authentication"
             >
-              Setup
+              <span class="ql-brand-logos" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M9.6 4h3.2L17.4 20h-3.2l-.95-3.1H9.15L8.2 20H5L9.6 4zm.3 10h2.6L11.2 9.8 9.9 14zM15.6 4h3.2L23 20h-3.2L15.6 4z"/></svg>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M22.28 9.82a5.98 5.98 0 0 0-.52-4.91 6.05 6.05 0 0 0-6.51-2.9A6.07 6.07 0 0 0 4.98 4.18a5.98 5.98 0 0 0-4 2.9 6.05 6.05 0 0 0 .74 7.1 5.98 5.98 0 0 0 .51 4.91 6.05 6.05 0 0 0 6.52 2.9 5.98 5.98 0 0 0 4.5 2.01 6.06 6.06 0 0 0 5.77-4.21 5.99 5.99 0 0 0 4-2.9 6.06 6.06 0 0 0-.74-7.07zm-9.02 12.61a4.48 4.48 0 0 1-2.88-1.04l.14-.08 4.78-2.76a.8.8 0 0 0 .39-.68v-6.74l2.02 1.17a.07.07 0 0 1 .04.05v5.58a4.5 4.5 0 0 1-4.49 4.5zm-9.66-4.13a4.47 4.47 0 0 1-.54-3.01l.14.09 4.78 2.75a.77.77 0 0 0 .78 0l5.84-3.37v2.33a.08.08 0 0 1-.03.06l-4.84 2.79a4.5 4.5 0 0 1-6.13-1.64zM2.34 7.9a4.49 4.49 0 0 1 2.37-1.97V11.6a.77.77 0 0 0 .39.68l5.81 3.35-2.02 1.17a.08.08 0 0 1-.07 0l-4.83-2.79A4.5 4.5 0 0 1 2.34 7.9zm16.6 3.85-5.84-3.37 2.02-1.16a.08.08 0 0 1 .07 0l4.83 2.79a4.5 4.5 0 0 1-.68 8.1v-5.67a.79.79 0 0 0-.4-.69zm2.01-3.02-.14-.09-4.77-2.78a.78.78 0 0 0-.79 0L9.41 9.23V6.9a.07.07 0 0 1 .03-.06l4.83-2.79a4.5 4.5 0 0 1 6.68 4.66zM8.31 12.86l-2.02-1.16a.08.08 0 0 1-.04-.06V6.07a4.5 4.5 0 0 1 7.38-3.45l-.14.08-4.78 2.76a.8.8 0 0 0-.39.68zm1.1-2.37 2.6-1.5 2.6 1.5v3l-2.6 1.5-2.6-1.5z"/></svg>
+              </span>
+              <span>Connect AI</span>
             </button>
-          </div>
+            <button type="button" id="ql-share-btn" class="ql-icon-btn" aria-label="Copy link" title="Copy shareable link">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                <path d="M137.54,186.36a8,8,0,0,1,0,11.31l-9.94,10A56,56,0,0,1,48.38,128.4L72.5,104.28A56,56,0,0,1,149.31,102a8,8,0,1,1-10.64,12,40,40,0,0,0-54.85,1.63L59.7,139.72a40,40,0,0,0,56.58,56.58l9.94-9.94A8,8,0,0,1,137.54,186.36Zm70.08-138a56.08,56.08,0,0,0-79.22,0l-9.94,9.95a8,8,0,0,0,11.32,11.31l9.94-9.94a40,40,0,0,1,56.58,56.58L172.18,140.4A40,40,0,0,1,117.33,142,8,8,0,1,0,106.69,154a56,56,0,0,0,76.81-2.26l24.12-24.12A56.08,56.08,0,0,0,207.62,48.38Z"/>
+              </svg>
+            </button>
+            <button type="button" id="ql-theme-btn" class="ql-icon-btn" aria-label="Switch theme" title="Switch between Paper and Ink themes">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                <path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,0,1,0-176Z"/>
+              </svg>
+            </button>
+          </nav>
         </div>
+      </header>
 
-        <div id="ql-agent-drawer" class="ql-agent-drawer" hidden>
-          <div class="ql-agent-drawer-head">
-            <div class="ql-copy-subtabs" role="tablist" aria-label="AI client setup">
-              <button type="button" role="tab" class="ql-copy-subtab" data-agent-tab="claude" aria-selected="true">Claude</button>
-              <button type="button" role="tab" class="ql-copy-subtab" data-agent-tab="chatgpt" aria-selected="false">ChatGPT / GPT</button>
-              <button type="button" role="tab" class="ql-copy-subtab" data-agent-tab="cursor" aria-selected="false">Cursor / Codex</button>
-              <button type="button" role="tab" class="ql-copy-subtab" data-agent-tab="skill" aria-selected="false">Agent Skill</button>
+      <section id="ql-agent-drawer" class="ql-agent-panel" hidden aria-label="Connect AI clients">
+        <div class="ql-wrap ql-agent-inner">
+          <div class="ql-agent-head">
+            <div class="ql-agent-tabs" role="tablist" aria-label="AI client">
+              <button type="button" role="tab" class="ql-agent-tab" data-agent-tab="claude" aria-selected="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M9.6 4h3.2L17.4 20h-3.2l-.95-3.1H9.15L8.2 20H5L9.6 4zm.3 10h2.6L11.2 9.8 9.9 14zM15.6 4h3.2L23 20h-3.2L15.6 4z"/></svg>
+                <span>Claude</span>
+              </button>
+              <button type="button" role="tab" class="ql-agent-tab" data-agent-tab="chatgpt" aria-selected="false">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M22.28 9.82a5.98 5.98 0 0 0-.52-4.91 6.05 6.05 0 0 0-6.51-2.9A6.07 6.07 0 0 0 4.98 4.18a5.98 5.98 0 0 0-4 2.9 6.05 6.05 0 0 0 .74 7.1 5.98 5.98 0 0 0 .51 4.91 6.05 6.05 0 0 0 6.52 2.9 5.98 5.98 0 0 0 4.5 2.01 6.06 6.06 0 0 0 5.77-4.21 5.99 5.99 0 0 0 4-2.9 6.06 6.06 0 0 0-.74-7.07zm-9.02 12.61a4.48 4.48 0 0 1-2.88-1.04l.14-.08 4.78-2.76a.8.8 0 0 0 .39-.68v-6.74l2.02 1.17a.07.07 0 0 1 .04.05v5.58a4.5 4.5 0 0 1-4.49 4.5zm-9.66-4.13a4.47 4.47 0 0 1-.54-3.01l.14.09 4.78 2.75a.77.77 0 0 0 .78 0l5.84-3.37v2.33a.08.08 0 0 1-.03.06l-4.84 2.79a4.5 4.5 0 0 1-6.13-1.64zM2.34 7.9a4.49 4.49 0 0 1 2.37-1.97V11.6a.77.77 0 0 0 .39.68l5.81 3.35-2.02 1.17a.08.08 0 0 1-.07 0l-4.83-2.79A4.5 4.5 0 0 1 2.34 7.9zm16.6 3.85-5.84-3.37 2.02-1.16a.08.08 0 0 1 .07 0l4.83 2.79a4.5 4.5 0 0 1-.68 8.1v-5.67a.79.79 0 0 0-.4-.69zm2.01-3.02-.14-.09-4.77-2.78a.78.78 0 0 0-.79 0L9.41 9.23V6.9a.07.07 0 0 1 .03-.06l4.83-2.79a4.5 4.5 0 0 1 6.68 4.66zM8.31 12.86l-2.02-1.16a.08.08 0 0 1-.04-.06V6.07a4.5 4.5 0 0 1 7.38-3.45l-.14.08-4.78 2.76a.8.8 0 0 0-.39.68zm1.1-2.37 2.6-1.5 2.6 1.5v3l-2.6 1.5-2.6-1.5z"/></svg>
+                <span>ChatGPT</span>
+              </button>
+              <button type="button" role="tab" class="ql-agent-tab" data-agent-tab="cursor" aria-selected="false">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2 3.5 7v10L12 22l8.5-5V7L12 2zm0 2.1L18.6 8 12 11.9 5.4 8 12 4.1zm-6.8 5.2 6 3.5v6.9l-6-3.5V9.3zm7.6 10.4v-6.9l6-3.5v6.9l-6 3.5z"/></svg>
+                <span>Cursor</span>
+              </button>
+              <button type="button" role="tab" class="ql-agent-tab" data-agent-tab="skill" aria-selected="false">
+                <svg width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40Zm0,160H40V56H216V200ZM116.57,128,74.29,85.72A8,8,0,0,1,85.6,74.4l48,48a8,8,0,0,1,0,11.31l-48,48a8,8,0,0,1-11.31-11.31ZM184,168a8,8,0,0,1-8,8H128a8,8,0,0,1,0-16h48A8,8,0,0,1,184,168Z"/></svg>
+                <span>CLI &amp; Skill</span>
+              </button>
             </div>
-            <button type="button" id="ql-agent-copy-snippet" class="ql-btn-ghost">Copy</button>
+            <div class="ql-agent-actions">
+              <button type="button" id="ql-copy-mcp-url" class="ql-btn-quiet" title="Copy https://interleaf.bible/mcp/public">Copy MCP URL</button>
+              <button type="button" id="ql-agent-copy-snippet" class="ql-btn-quiet">Copy setup</button>
+              <button type="button" id="ql-agent-close" class="ql-icon-btn ql-icon-btn-sm" aria-label="Close Connect AI">
+                <svg width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg>
+              </button>
+            </div>
           </div>
-          <p id="ql-agent-desc" class="ql-agent-desc"></p>
-          <pre id="ql-agent-code" class="ql-pre ql-agent-pre"></pre>
+          <pre id="ql-agent-code" class="ql-code-block"></pre>
         </div>
       </section>
 
-      <div class="ql-output-bar">
-        <div class="ql-view-tabs" role="tablist" aria-label="Output format">
-          <button type="button" role="tab" class="ql-view-tab" data-tab="study" aria-selected="true">Study</button>
-          <button type="button" role="tab" class="ql-view-tab" data-tab="leaf" aria-selected="false">.leaf</button>
-          <button type="button" role="tab" class="ql-view-tab" data-tab="json" aria-selected="false">JSON</button>
-          <button type="button" role="tab" class="ql-view-tab" data-tab="copy" aria-selected="false">Copy</button>
-        </div>
-        <div id="ql-telemetry" class="ql-telemetry" aria-live="polite">Loading…</div>
-      </div>
+      <div class="ql-workspace">
+        <div class="ql-wrap">
+          <div class="ql-mode-strip" role="tablist" aria-label="Mode">
+            <button type="button" role="tab" class="ql-tab" data-mode="query" aria-selected="true">Query</button>
+            <button type="button" role="tab" class="ql-tab" data-mode="passage" aria-selected="false">Passage</button>
+            <button type="button" role="tab" class="ql-tab" data-mode="lexicon" aria-selected="false">Lexicon</button>
+            <button type="button" role="tab" class="ql-tab" data-mode="interlinear" aria-selected="false">Interlinear</button>
+            <button type="button" role="tab" class="ql-tab" data-mode="catalog" aria-selected="false">Packs</button>
+          </div>
 
-      <main id="ql-stage" class="ql-stage">
-        <div id="ql-panel-study" class="ql-panel ql-panel-study">
-          <noscript>
-            <div class="ql-notice ql-notice-err">
-              JavaScript is required for the interactive QL Workbench. You can still query the open API directly at
-              <a href="/v1/library/catalog"><code>/v1/library/catalog</code></a> or
-              <a href="/docs/automate/library-api"><code>/docs/automate/library-api</code></a>.
+          <section class="ql-composer" aria-label="Query input">
+            <div class="ql-input-row">
+              <label class="ql-sr-only" for="ql-main-input">Query</label>
+              <input
+                id="ql-main-input"
+                class="ql-input"
+                type="text"
+                spellcheck="false"
+                autocomplete="off"
+                autocapitalize="off"
+                placeholder="notes where ref in (ACT.4, ROM.8, 1CO.2, EPH.1) and strongs = G4309 group by by"
+              />
+              <div class="ql-controls">
+                <button
+                  type="button"
+                  id="ql-packs-toggle"
+                  class="ql-btn-secondary ql-packs-trigger"
+                  aria-expanded="false"
+                  aria-controls="ql-packs-drawer"
+                  title="Filter which commentary, Church Father, or creed packs are searched"
+                >
+                  <span id="ql-packs-label">All packs</span>
+                  <svg width="12" height="12" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                    <path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/>
+                  </svg>
+                </button>
+                <select id="ql-lang-select" class="ql-select" hidden aria-label="Language">
+                  <option value="">All languages</option>
+                  <option value="greek">Greek</option>
+                  <option value="hebrew">Hebrew</option>
+                </select>
+                <button
+                  type="button"
+                  id="ql-overlay-toggle"
+                  class="ql-btn-secondary"
+                  aria-expanded="false"
+                  aria-controls="ql-overlay-drawer"
+                  title="Include your own .leaf notes alongside library packs"
+                >
+                  Add .leaf
+                </button>
+                <button type="button" id="ql-run-btn" class="ql-btn-primary" title="Run query (⌘↵)">
+                  Run query
+                </button>
+              </div>
             </div>
-          </noscript>
+
+            <div id="ql-error-bar" class="ql-error-bar" role="alert" hidden></div>
+
+            <div id="ql-packs-drawer" class="ql-drawer" hidden>
+              <div class="ql-drawer-head">
+                <input
+                  id="ql-packs-search"
+                  class="ql-drawer-search"
+                  type="text"
+                  spellcheck="false"
+                  autocomplete="off"
+                  placeholder="Filter packs"
+                  aria-label="Filter packs"
+                />
+                <div class="ql-drawer-actions">
+                  <button type="button" id="ql-packs-clear" class="ql-btn-quiet">Clear</button>
+                  <button type="button" id="ql-packs-apply" class="ql-btn-secondary ql-btn-sm">Apply packs</button>
+                </div>
+              </div>
+              <div id="ql-packs-cats" class="ql-chip-row" aria-label="Pack category"></div>
+              <div id="ql-packs-selected" class="ql-selected-row" hidden></div>
+              <div id="ql-packs-list" class="ql-packs-list" role="group" aria-label="Packs"></div>
+            </div>
+
+            <div id="ql-overlay-drawer" class="ql-drawer" hidden>
+              <div class="ql-drawer-head">
+                <span id="ql-overlay-status" class="ql-drawer-label">Your .leaf notes</span>
+                <div class="ql-drawer-actions">
+                  <button type="button" id="ql-overlay-clear" class="ql-btn-quiet">Clear</button>
+                  <button type="button" id="ql-overlay-sample" class="ql-btn-quiet">Load example</button>
+                </div>
+              </div>
+              <label class="ql-sr-only" for="ql-overlay-textarea">Inline .leaf notes</label>
+              <textarea
+                id="ql-overlay-textarea"
+                class="ql-overlay-textarea"
+                rows="6"
+                spellcheck="false"
+                placeholder="v11n eng&#10;by human:you&#10;&#10;@ROM.8.29&#10;  note: #predestination&#10;    Your study note..."
+              ></textarea>
+            </div>
+
+            <div id="ql-presets" class="ql-presets" aria-label="Examples">
+              <button type="button" class="ql-preset-chip" data-preset="g4309" data-active="false">Predestination (G4309)</button>
+              <button type="button" class="ql-preset-chip" data-preset="g4151" data-active="false">Spirit (G4151) in Romans 8</button>
+              <button type="button" class="ql-preset-chip" data-preset="h430" data-active="false">Elohim (H430) in Genesis 1</button>
+              <button type="button" class="ql-preset-chip" data-preset="h2617" data-active="false">Steadfast love (H2617) by book</button>
+              <button type="button" class="ql-preset-chip" data-preset="isa53" data-active="false">Isaiah 53 chains</button>
+              <button type="button" class="ql-preset-chip" data-preset="overlay-post" data-active="false">Your notes with Calvin and Westminster</button>
+            </div>
+          </section>
+
+          <div class="ql-output-bar">
+            <div class="ql-view-tabs" role="tablist" aria-label="View">
+              <button type="button" role="tab" class="ql-tab" data-tab="study" aria-selected="true">Study</button>
+              <button type="button" role="tab" class="ql-tab" data-tab="leaf" aria-selected="false">.leaf</button>
+              <button type="button" role="tab" class="ql-tab" data-tab="json" aria-selected="false">JSON</button>
+              <button type="button" role="tab" class="ql-tab" data-tab="copy" aria-selected="false">Code</button>
+            </div>
+            <div id="ql-summary" class="ql-summary" aria-live="polite"></div>
+          </div>
+
+          <main id="ql-stage" class="ql-stage">
+            <div id="ql-panel-study" class="ql-panel">
+              <div class="ql-skeleton" aria-hidden="true">
+                <div class="ql-skel-row"></div>
+                <div class="ql-skel-row ql-skel-short"></div>
+                <div class="ql-skel-block"></div>
+                <div class="ql-skel-block"></div>
+                <div class="ql-skel-block"></div>
+              </div>
+              <noscript>
+                <div class="ql-notice ql-notice-err">
+                  Enable JavaScript to use the interactive query page, or read the API at
+                  <a href="/docs/automate/library-api">Docs</a>.
+                </div>
+              </noscript>
+            </div>
+            <div id="ql-panel-leaf" class="ql-panel ql-panel-code" hidden></div>
+            <div id="ql-panel-json" class="ql-panel ql-panel-code" hidden></div>
+            <div id="ql-panel-copy" class="ql-panel ql-panel-code" hidden></div>
+          </main>
         </div>
-        <div id="ql-panel-leaf" class="ql-panel ql-panel-code" hidden></div>
-        <div id="ql-panel-json" class="ql-panel ql-panel-code" hidden></div>
-        <div id="ql-panel-copy" class="ql-panel ql-panel-code" hidden></div>
-      </main>
+      </div>
     </div>
 
     <script>
@@ -296,27 +306,18 @@
           var pLbl = document.getElementById("ql-packs-label");
           if (pk && pLbl) {
             var n = pk.split(",").filter(Boolean).length;
-            if (n > 0) pLbl.textContent = "Packs (" + n + ")";
+            if (n > 0) pLbl.textContent = n === 1 ? "1 pack" : n + " packs";
           }
-          var lim = sp.get("limit");
-          var lEl = document.getElementById("ql-limit-input");
-          if (lim && lEl) lEl.value = lim;
         } catch (_) {}
         setTimeout(function () {
           if (window.__IL_QL_BOOTED) return;
-          var tel = document.getElementById("ql-telemetry");
           var stage = document.getElementById("ql-panel-study");
-          if (tel) tel.textContent = "Script did not boot";
           if (stage) {
-            var sp = new URLSearchParams(location.search);
-            var q = sp.get("q") || "notes where ref in (ACT.4, ROM.8, 1CO.2, EPH.1) and strongs = G4309 group by by";
-            var apiUrl = "/v1/library/query?q=" + encodeURIComponent(q) + "&limit=" + encodeURIComponent(sp.get("limit") || "250");
             stage.innerHTML =
               '<div class="ql-notice ql-notice-err">' +
-              "<strong>The QL Workbench script did not initialize.</strong>" +
-              (bootErr ? "<p><code>" + String(bootErr).replace(/[<>&]/g, "") + "</code></p>" : "<p>A browser extension, content blocker, or stale service worker cache may have blocked the module bundle.</p>") +
-              '<p><button type="button" class="ql-action-chip" onclick="location.reload()">Reload</button> ' +
-              '<a class="ql-action-chip" href="' + apiUrl + '" style="display:inline-flex;align-items:center;text-decoration:none;margin-left:6px">Open raw JSON API →</a></p>' +
+              "<p><strong>Could not load the query script.</strong>" +
+              (bootErr ? " <code>" + String(bootErr).replace(/[<>&]/g, "") + "</code>" : "") +
+              '</p><p><button type="button" class="ql-btn-secondary ql-btn-sm" onclick="location.reload()">Reload page</button></p>' +
               "</div>";
           }
         }, 4000);
