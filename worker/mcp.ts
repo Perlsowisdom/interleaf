@@ -121,7 +121,7 @@ const MCP_TOOLS = [
   {
     name: "library_query",
     description:
-      "Run a full Interleaf Query Language (QL) query across the 49-pack Open .leaf Library (Calvin, Matthew Henry, Aquinas Catena Aurea, Spurgeon, Westminster, TSK, Church Fathers, etc.) plus optional inline `.leaf` snippet, evaluated through the canonical Rust WASM engine. Scope by passage/chapter (e.g. `notes where ref in ROM.8 and text contains \"adoption\" group by by`) or explicit `packs` (e.g. `[\"quotingpassages\"]`).",
+      "SQL for Scripture + Personal Study: evaluate full Interleaf QL via single-source Rust WASM over the 31,086-verse BSB/KJV+Strong's corpus, 49 open `.leaf` packs, and optional inline `.leaf`. Recipes: `verses where ref in ROM.8 and strongs = G4151`; `notes where ref in ROM.8 and text contains \"adoption\" group by by`; `xrefs where NT -> OT and rel = fulfills limit 50`; `chains where links in ISA.53`; `notes where by = source:augustine* and text contains \"grace\"`. Grammar (avoid E016): targets `verses|chapters|notes|xrefs|chains|marks|artifacts`; uppercase USFM refs (`ROM.8`); `strongs = G4151|H2617`; `by = source:*`; `group by book|by|file|rel|tag`.",
     inputSchema: {
       type: "object",
       required: ["query"],

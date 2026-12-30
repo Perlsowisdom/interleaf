@@ -22,6 +22,7 @@ interface WorkerWasmExports {
   wasm_serialize_document(ptr: number, len: number): number;
   wasm_merge_leaf_for_sync(ptr: number, len: number): number;
   wasm_evaluate_query(ptr: number, len: number): number;
+  wasm_load_corpus(ptr: number, len: number): number;
   wasm_parse_query_parts(ptr: number, len: number): number;
   wasm_lift_query(ptr: number, len: number): number;
   wasm_parse_ref(ptr: number, len: number): number;
@@ -43,6 +44,7 @@ type WorkerWasmFn =
   | "wasm_serialize_document"
   | "wasm_merge_leaf_for_sync"
   | "wasm_evaluate_query"
+  | "wasm_load_corpus"
   | "wasm_parse_query_parts"
   | "wasm_lift_query"
   | "wasm_parse_ref"
@@ -57,6 +59,7 @@ type WorkerWasmFn =
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 let cachedExports: WorkerWasmExports | null = null;
+let loadedCorpusVerseCount = 0;
 
 function getWorkerWasmExports(): WorkerWasmExports {
   if (cachedExports) return cachedExports;
@@ -88,6 +91,18 @@ function getWorkerWasmExports(): WorkerWasmExports {
 export function setWorkerWasmInstanceForTest(mod: WebAssembly.Module): void {
   const inst = new WebAssembly.Instance(mod, {});
   cachedExports = inst.exports as unknown as WorkerWasmExports;
+  loadedCorpusVerseCount = 0;
+}
+
+export function loadCorpusWasm(tsv: string): number {
+  const out = callWorkerWasm("wasm_load_corpus", tsv);
+  const count = Number(out) || 0;
+  loadedCorpusVerseCount = count;
+  return count;
+}
+
+export function isCorpusLoadedWasm(): boolean {
+  return loadedCorpusVerseCount > 0;
 }
 
 function callWorkerWasm(fn: WorkerWasmFn, input: string): string {

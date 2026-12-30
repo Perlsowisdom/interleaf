@@ -172,9 +172,9 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
         get: {
           tags: ["Library"],
           operationId: "queryLibraryGet",
-          summary: "Evaluate full Interleaf Query Language (QL) over the Open .leaf Library (edge-cached)",
+          summary: "Evaluate full Interleaf Query Language (QL) — SQL for Scripture + Personal Study (edge-cached)",
           description:
-            "Runs canonical Rust `interleaf-core` Part II QL (`notes`, `xrefs`, `chains`, `artifacts`, `where`, `group by`, `order by`, `limit`, `ref in`, `links in`, `NT -> OT`, `by =`, `contains`, boolean logic) over chapter shards (up to 12 chapters across all 49 packs) or explicit `packs` (up to 12 pack files / 8 MB raw).",
+            "Runs canonical Rust `interleaf-core` Part II QL (`verses`, `chapters`, `notes`, `xrefs`, `chains`, `artifacts`, `where`, `group by`, `order by`, `limit`, `strongs = G4151`, `ref in`, `links in`, `NT -> OT`, `by =`, `contains`, boolean logic) over the 31,086-verse BSB/KJV+Strong's corpus, 1,338 chapter shards (all 49 packs), whole-Bible global `chains` & typed `xrefs`, automatic `by = source:*` packs, or explicit `packs`.",
           security: [],
           parameters: [
             { name: "q", in: "query", required: true, description: "Interleaf QL expression (max 512 chars).", schema: { type: "string", example: 'notes where ref in ROM.8 and text contains "adoption" group by by' } },

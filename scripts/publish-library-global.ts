@@ -267,6 +267,24 @@ async function main(): Promise<void> {
     verses: [string, string, string, string[], string[]][];
   };
 
+  // Build global/corpus-bsb-strongs.tsv.gz for single-source Rust WASM `wasm_load_corpus`
+  // Column order matches `parse_corpus_tsv` in crates/interleaf-core/src/query.rs:
+  //   ref \t bsb \t kjv \t strongs(comma-separated) \t entities(pipe-separated)
+  const corpusTsv = corpusRaw.verses
+    .map(
+      ([ref, bsb, kjv, ents, strongs]) =>
+        `${ref}\t${(bsb || "").replace(/[\t\r\n]+/g, " ")}\t${(kjv || "").replace(/[\t\r\n]+/g, " ")}\t${(strongs || []).join(",")}\t${(ents || []).join("|")}`,
+    )
+    .join("\n");
+  const corpusTsvGzLen = stageGz(
+    "global/corpus-bsb-strongs.tsv.gz",
+    Buffer.from(`${corpusTsv}\n`, "utf8"),
+    "text/tab-separated-values; charset=utf-8",
+  );
+  console.log(
+    `Corpus TSV ready for WASM QL: ${corpusRaw.verses.length} verses (${formatBytes(corpusTsvGzLen)} gz)`,
+  );
+
   // Build verse text map from corpus.json
   const verseTextByRef = new Map<string, { bsb: string; kjv: string }>();
   for (const row of corpusRaw.verses) {

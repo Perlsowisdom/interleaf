@@ -15,7 +15,9 @@
 import {
   evaluateQueryFilesWasm,
   expandRefWasm,
+  isCorpusLoadedWasm,
   liftQueryWasm,
+  loadCorpusWasm,
   parseQueryPartsWasm,
   parseRefWasm,
   type WorkerQueryResult,
@@ -128,6 +130,7 @@ const VALID_PASSAGE_TARGETS = new Set(["artifacts", "notes", "xrefs", "chains", 
 // Isolate-scoped metadata cache (5 min TTL) to avoid re-reading catalog.json on every request
 let cachedCatalog: { data: LibraryCatalog; expiresAt: number } | null = null;
 let cachedChapterIdx: { data: ChaptersIndex | null; expiresAt: number } | null = null;
+let corpusLoadPromise: Promise<number> | null = null;
 
 // In-isolate fixed-window fallback limiter used when Cloudflare native rateLimit bindings aren't attached
 const fallbackBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -135,8 +138,38 @@ const fallbackBuckets = new Map<string, { count: number; resetAt: number }>();
 export function resetLibraryApiCachesForTest(): void {
   cachedCatalog = null;
   cachedChapterIdx = null;
+  corpusLoadPromise = null;
   fallbackBuckets.clear();
   resetLibraryLangCachesForTest();
+}
+
+async function ensureCorpusLoaded(bucket: LibraryR2BucketLike): Promise<{ loaded: boolean; r2Reads: number }> {
+  if (isCorpusLoadedWasm()) return { loaded: true, r2Reads: 0 };
+  if (corpusLoadPromise) {
+    const count = await corpusLoadPromise;
+    return { loaded: count > 0, r2Reads: 0 };
+  }
+  corpusLoadPromise = (async () => {
+    const tsv = await readGzipR2Text(bucket, "global/corpus-bsb-strongs.tsv.gz");
+    if (!tsv) return 0;
+    return loadCorpusWasm(tsv);
+  })();
+  try {
+    const count = await corpusLoadPromise;
+    if (count === 0) corpusLoadPromise = null;
+    return { loaded: count > 0, r2Reads: 1 };
+  } catch (err) {
+    corpusLoadPromise = null;
+    throw err;
+  }
+}
+
+function queryNeedsScriptureCorpus(target: string, query: string): boolean {
+  return (
+    target === "verses" ||
+    target === "chapters" ||
+    /\b(?:strongs|word|entity)\b|\btext\s*\[/i.test(query)
+  );
 }
 
 function corsHeaders(extra: Record<string, string> = {}): Headers {
@@ -552,12 +585,13 @@ export interface LibraryQueryExecution {
   readonly groups?: readonly { readonly key: string; readonly count: number }[];
   readonly meta?: {
     readonly engine: "interleaf-core-wasm";
-    readonly mode: "chapters" | "packs" | "global-chains" | "global-xrefs" | "inline";
+    readonly mode: "corpus" | "chapters" | "packs" | "global-chains" | "global-xrefs" | "inline";
     readonly chapters: readonly string[];
     readonly packsScanned: number;
     readonly r2Reads: number;
     readonly rawBytesEvaluated: number;
     readonly elapsedMs: number;
+    readonly corpusLoaded?: boolean;
     readonly limits: typeof LIBRARY_API_LIMITS;
   };
 }
@@ -652,6 +686,53 @@ export async function executePublicLibraryQuery(
 
   if (!env.LIBRARY_BUCKET) {
     return { status: 503, error: "Open .leaf library storage is not configured on this server." };
+  }
+
+  // Lazily load the 31,086-verse BSB+KJV+Strong's corpus into WASM once per isolate whenever
+  // the query targets `verses` / `chapters` or filters on `strongs`, `word`, `entity`, or `text[TR]`.
+  let corpusReads = 0;
+  let corpusLoaded = isCorpusLoadedWasm();
+  const needsCorpus = queryNeedsScriptureCorpus(parts.target, effectiveQuery);
+  if (needsCorpus) {
+    const cRes = await ensureCorpusLoaded(env.LIBRARY_BUCKET);
+    corpusLoaded = cRes.loaded;
+    corpusReads = cRes.r2Reads;
+  }
+
+  // Mode 1a: Full-Bible BSB + Strong's Scripture corpus QL (`verses where ...` / `chapters where ...`)
+  if (
+    (parts.target === "verses" || parts.target === "chapters") &&
+    !(requestedPacks && requestedPacks.length > 0) &&
+    !params.category?.trim()
+  ) {
+    if (!corpusLoaded) {
+      return { status: 503, error: "BSB + Strong's Scripture corpus index is currently unavailable." };
+    }
+    const files =
+      inlineLeaf.trim().length > 0
+        ? [{ name: "inline.leaf", source: inlineLeaf }]
+        : [{ name: "corpus.leaf", source: "v11n eng\n" }];
+    const result = evaluateQueryFilesWasm(files, effectiveQuery);
+    if (!result.ok) {
+      return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
+    }
+    return {
+      status: 200,
+      query: effectiveQuery,
+      result,
+      groups: summarizeGroups(result.items, result.groupBy),
+      meta: {
+        engine: "interleaf-core-wasm",
+        mode: "corpus",
+        chapters: [],
+        packsScanned: inlineLeaf.trim().length > 0 ? 1 : 0,
+        r2Reads: corpusReads,
+        rawBytesEvaluated: inlineBytes,
+        elapsedMs: Date.now() - t0,
+        corpusLoaded: true,
+        limits: LIBRARY_API_LIMITS,
+      },
+    };
   }
 
   const [catalog, chapterIdx] = await Promise.all([
@@ -807,9 +888,10 @@ export async function executePublicLibraryQuery(
         mode: "chapters",
         chapters: existingChapters,
         packsScanned: packIdsSeen.size,
-        r2Reads: existingChapters.length,
+        r2Reads: existingChapters.length + corpusReads,
         rawBytesEvaluated,
         elapsedMs: Date.now() - t0,
+        ...(corpusLoaded ? { corpusLoaded: true } : {}),
         limits: LIBRARY_API_LIMITS,
       },
     };
@@ -1002,9 +1084,10 @@ export async function executePublicLibraryCatalog(
       },
       examples: [
         `${params.origin}/v1/library/passage/ROM.8.28`,
+        `${params.origin}/v1/library/query?q=${encodeURIComponent("verses where ref in ROM.8 and strongs = G4151")}`,
         `${params.origin}/v1/library/query?q=${encodeURIComponent('notes where ref in ROM.8 and text contains "adoption" group by by')}`,
         `${params.origin}/v1/library/query?q=${encodeURIComponent("xrefs where NT -> OT and rel = fulfills limit 50")}`,
-        `${params.origin}/v1/library/query?q=${encodeURIComponent('chains where links in ISA.53 limit 25')}`,
+        `${params.origin}/v1/library/query?q=${encodeURIComponent("chains where links in ISA.53 limit 25")}`,
         `${params.origin}/v1/library/query?q=${encodeURIComponent('notes where by = source:augustine* and text contains "grace" limit 25')}`,
         `${params.origin}/v1/library/lexicon/G5485`,
         `${params.origin}/v1/library/interlinear/ROM.8.28`,

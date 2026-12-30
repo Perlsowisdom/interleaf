@@ -4725,6 +4725,18 @@ async function run() {
       ["global/xrefs-typed.leaf.gz", zlib.gzipSync(Buffer.from(globalXrefsLeaf))],
       ["lexicon/strongs.json.gz", zlib.gzipSync(Buffer.from(JSON.stringify(mockLexicon)))],
       ["interlinear/ROM.json.gz", zlib.gzipSync(Buffer.from(JSON.stringify(mockRomInterlinear)))],
+      [
+        "global/corpus-bsb-strongs.tsv.gz",
+        zlib.gzipSync(
+          Buffer.from(
+            [
+              "ROM.8.15\tFor you did not receive a spirit of slavery that returns you to fear, but you received the Spirit of sonship.\tFor ye have not received the spirit of bondage again to fear; but ye have received the Spirit of adoption.\tG4151,G5206\tSpirit",
+              "ROM.8.28\tAnd we know that God works all things together for the good of those who love Him.\tAnd we know that all things work together for good to them that love God.\tG2316,G18\tGod",
+              "PSA.23.6\tSurely goodness and mercy will follow me all the days of my life.\tSurely goodness and mercy shall follow me all the days of my life.\tH2617,H2896\t",
+            ].join("\n") + "\n",
+          ),
+        ),
+      ],
     ]);
 
     let r2GetCount = 0;
@@ -5020,6 +5032,42 @@ async function run() {
     );
     assert(pubMcpRlRes.status === 429, "/mcp/public must enforce rate limiting");
     blockPostRl = false;
+
+    // 22j. Full-Bible BSB + Strong's Corpus QL (`verses where ref in ROM.8 and strongs = G4151`)
+    const strongsVerseRes = await workerDefault.fetch(
+      new Request(
+        `https://interleaf.bible/v1/library/query?q=${encodeURIComponent("verses where ref in ROM.8 and strongs = G4151")}`,
+      ),
+      mockEnv,
+    );
+    assert(strongsVerseRes.status === 200, "verses + strongs QL must return 200");
+    const strongsVerseJson = (await strongsVerseRes.json()) as {
+      ok: boolean;
+      total: number;
+      items: { ref: string }[];
+      meta: { mode: string; corpusLoaded?: boolean };
+    };
+    assert(
+      strongsVerseJson.ok &&
+        strongsVerseJson.meta.mode === "corpus" &&
+        strongsVerseJson.meta.corpusLoaded === true &&
+        strongsVerseJson.total === 1 &&
+        strongsVerseJson.items[0]?.ref === "ROM.8.15",
+      "verses where ref in ROM.8 and strongs = G4151 must match ROM.8.15 via loaded CorpusIndex",
+    );
+
+    const strongsNoteRes = await workerDefault.fetch(
+      new Request(
+        `https://interleaf.bible/v1/library/query?q=${encodeURIComponent("notes where ref in ROM.8 and strongs = G4151")}`,
+      ),
+      mockEnv,
+    );
+    assert(strongsNoteRes.status === 200, "notes + strongs combined QL must return 200");
+    const strongsNoteJson = (await strongsNoteRes.json()) as { ok: boolean; total: number; meta: { mode: string; corpusLoaded?: boolean } };
+    assert(
+      strongsNoteJson.ok && strongsNoteJson.meta.mode === "chapters" && strongsNoteJson.meta.corpusLoaded === true && strongsNoteJson.total === 2,
+      "notes where ref in ROM.8 and strongs = G4151 must filter 49-pack chapter notes by Strong's G4151",
+    );
   }
 
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);

@@ -35,9 +35,16 @@ interface JsonRpcRes {
 }
 
 const PUBLIC_MCP_INSTRUCTIONS = [
-  "Interleaf Public Library MCP (zero-auth, read-only) exposes the 49-pack Open .leaf Library (325k commentary/patristic/creed notes, 406k cross-references, 8.5k chains) plus 13,282 Greek/Hebrew Strong's lexicon entries and word-level BSB/KJV interlinear alignments.",
-  "Use `library_passage` for single-verse/chapter lookup, `library_query` for full Interleaf QL (including whole-Bible `chains`, whole-Bible typed `xrefs` like `NT -> OT`, `by = source:augustine*` author queries, or merging caller inline `.leaf`), `lexicon_lookup` for Greek/Hebrew Strong's entries, `interlinear_passage` for word-level alignments, and `leaf_validate` to verify `.leaf` syntax.",
-  "For personal read/write `.leaf` study vaults with OAuth 2.1 + PKCE, connect to `/mcp`.",
+  "Interleaf Public Library MCP (zero-auth, read-only) is SQL for Scripture + 1,800 years of church study: 31,086 BSB/KJV verses with Greek/Hebrew Strong's alignment, 13,282 OpenScriptures lexicon entries, and 49 open-licensed `.leaf` packs (325k notes, 406k xrefs, 8.5k chains).",
+  "Prefer `library_query` with Interleaf QL whenever answering research questions:",
+  "(1) Original-language verse search: `verses where ref in ROM.8 and strongs = G4151` or `verses where strongs = H2617 and testament = OT limit 50`.",
+  "(2) Multi-author passage study: `notes where ref in ROM.8 and text contains \"adoption\" group by by`.",
+  "(3) Whole-Bible OT-in-NT quotations/fulfillments: `xrefs where NT -> OT and rel = fulfills limit 50`.",
+  "(4) Whole-Bible topical/confessional chains: `chains where links in ISA.53 limit 25`.",
+  "(5) Author-wide search: `notes where by = source:augustine* and text contains \"grace\" limit 25`.",
+  "(6) Overlay personal `.leaf` notes with historical commentaries via POST `leaf` parameter.",
+  "QL syntax hints (avoid E016): Targets are `verses|chapters|marks|xrefs|notes|reads|artifacts|chains|drafts`. Use uppercase 3-letter USFM book codes (`ROM.8`, `PSA.23`, `1CO.15`), `#tag` for tags, `source:<id>` / `human:<id>` / `ai:<model>` for `by`, `strongs = G4151|H2617`, `text contains \"...\"`, `group by book|by|file|rel|tag|kind`, `order by ref|by|date|file`, `limit N`.",
+  "For authenticated personal read/write `.leaf` study vaults (OAuth 2.1 + PKCE), connect to `/mcp`.",
 ].join(" ");
 
 export const PUBLIC_MCP_TOOLS = [
@@ -87,7 +94,7 @@ export const PUBLIC_MCP_TOOLS = [
   {
     name: "library_query",
     description:
-      "Run full Part II Interleaf Query Language (QL) across the 49-pack Open .leaf Library plus optional caller inline `.leaf`. Supports chapter-scoped queries (`notes where ref in ROM.8 and text contains \"adoption\" group by by`), whole-Bible global `chains` (`chains where links in ISA.53`), whole-Bible typed `xrefs` (`xrefs where NT -> OT and rel = fulfills limit 50`), and automatic author-pack resolution (`notes where by = source:augustine* and text contains \"grace\"`).",
+      "SQL for Scripture + Personal Study: evaluate full Interleaf Query Language (QL) via single-source Rust WASM over the 31,086-verse BSB/KJV+Strong's corpus, 49 open `.leaf` packs, and optional caller inline `.leaf`. Recipes: (1) `verses where ref in ROM.8 and strongs = G4151`; (2) `verses where strongs = H2617 group by book`; (3) `notes where ref in ROM.8 and text contains \"adoption\" group by by`; (4) `xrefs where NT -> OT and rel = fulfills limit 50`; (5) `chains where links in ISA.53 limit 25`; (6) `notes where by = source:augustine* and text contains \"grace\" limit 25`. Grammar (avoid E016): `<target> [where <expr>] [group by <field>] [order by <field>] [limit <n>]`; targets: `verses|chapters|notes|xrefs|chains|marks|reads|artifacts`; fields: `ref|links|book|testament|section|by|actor|tag|rel|strongs|word|entity|text|text[KJV]|file`.",
     inputSchema: {
       type: "object",
       required: ["query"],
