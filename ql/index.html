@@ -87,28 +87,35 @@
           </a>
 
           <nav class="ql-topnav" aria-label="Primary actions">
-            <a id="ql-reader-link" class="ql-nav-link" href="/">Open in Reader</a>
-            <a class="ql-nav-link" href="/docs/automate/library-api">Docs</a>
+            <a id="ql-reader-link" class="ql-icon-btn" href="/" aria-label="Open in Reader" title="Open in Reader">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                <path d="M224,48H160a40,40,0,0,0-32,16A40,40,0,0,0,96,48H32A16,16,0,0,0,16,64V192a16,16,0,0,0,16,16H96a24,24,0,0,1,24,24,8,8,0,0,0,16,0,24,24,0,0,1,24-24h64a16,16,0,0,0,16-16V64A16,16,0,0,0,224,48ZM96,192H32V64H96a24,24,0,0,1,24,24V200A39.81,39.81,0,0,0,96,192Zm128,0H160a39.81,39.81,0,0,0-24,8V88a24,24,0,0,1,24-24h64Z"/>
+              </svg>
+            </a>
+            <a class="ql-nav-link" href="/docs/automate/library-api" title="API documentation">Docs</a>
             <button
               type="button"
               id="ql-agent-toggle"
-              class="ql-nav-btn"
+              class="ql-nav-btn ql-nav-btn-icons"
+              aria-label="Connect AI"
               aria-expanded="false"
               aria-controls="ql-agent-drawer"
-              title="Connect Interleaf to Claude, ChatGPT, or Cursor with zero authentication"
+              title="Connect Claude, ChatGPT, or Cursor (zero auth)"
             >
               <span class="ql-brand-logos" aria-hidden="true">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M9.6 4h3.2L17.4 20h-3.2l-.95-3.1H9.15L8.2 20H5L9.6 4zm.3 10h2.6L11.2 9.8 9.9 14zM15.6 4h3.2L23 20h-3.2L15.6 4z"/></svg>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M22.28 9.82a5.98 5.98 0 0 0-.52-4.91 6.05 6.05 0 0 0-6.51-2.9A6.07 6.07 0 0 0 4.98 4.18a5.98 5.98 0 0 0-4 2.9 6.05 6.05 0 0 0 .74 7.1 5.98 5.98 0 0 0 .51 4.91 6.05 6.05 0 0 0 6.52 2.9 5.98 5.98 0 0 0 4.5 2.01 6.06 6.06 0 0 0 5.77-4.21 5.99 5.99 0 0 0 4-2.9 6.06 6.06 0 0 0-.74-7.07zm-9.02 12.61a4.48 4.48 0 0 1-2.88-1.04l.14-.08 4.78-2.76a.8.8 0 0 0 .39-.68v-6.74l2.02 1.17a.07.07 0 0 1 .04.05v5.58a4.5 4.5 0 0 1-4.49 4.5zm-9.66-4.13a4.47 4.47 0 0 1-.54-3.01l.14.09 4.78 2.75a.77.77 0 0 0 .78 0l5.84-3.37v2.33a.08.08 0 0 1-.03.06l-4.84 2.79a4.5 4.5 0 0 1-6.13-1.64zM2.34 7.9a4.49 4.49 0 0 1 2.37-1.97V11.6a.77.77 0 0 0 .39.68l5.81 3.35-2.02 1.17a.08.08 0 0 1-.07 0l-4.83-2.79A4.5 4.5 0 0 1 2.34 7.9zm16.6 3.85-5.84-3.37 2.02-1.16a.08.08 0 0 1 .07 0l4.83 2.79a4.5 4.5 0 0 1-.68 8.1v-5.67a.79.79 0 0 0-.4-.69zm2.01-3.02-.14-.09-4.77-2.78a.78.78 0 0 0-.79 0L9.41 9.23V6.9a.07.07 0 0 1 .03-.06l4.83-2.79a4.5 4.5 0 0 1 6.68 4.66zM8.31 12.86l-2.02-1.16a.08.08 0 0 1-.04-.06V6.07a4.5 4.5 0 0 1 7.38-3.45l-.14.08-4.78 2.76a.8.8 0 0 0-.39.68zm1.1-2.37 2.6-1.5 2.6 1.5v3l-2.6 1.5-2.6-1.5z"/></svg>
               </span>
-              <span>Connect AI</span>
             </button>
-            <button type="button" id="ql-share-btn" class="ql-icon-btn" aria-label="Copy link" title="Copy shareable link">
-              <svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+            <button type="button" id="ql-share-btn" class="ql-icon-btn ql-ico-swap" aria-label="Copy link" title="Copy shareable link">
+              <svg class="ql-ico-default" width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
                 <path d="M137.54,186.36a8,8,0,0,1,0,11.31l-9.94,10A56,56,0,0,1,48.38,128.4L72.5,104.28A56,56,0,0,1,149.31,102a8,8,0,1,1-10.64,12,40,40,0,0,0-54.85,1.63L59.7,139.72a40,40,0,0,0,56.58,56.58l9.94-9.94A8,8,0,0,1,137.54,186.36Zm70.08-138a56.08,56.08,0,0,0-79.22,0l-9.94,9.95a8,8,0,0,0,11.32,11.31l9.94-9.94a40,40,0,0,1,56.58,56.58L172.18,140.4A40,40,0,0,1,117.33,142,8,8,0,1,0,106.69,154a56,56,0,0,0,76.81-2.26l24.12-24.12A56.08,56.08,0,0,0,207.62,48.38Z"/>
               </svg>
+              <svg class="ql-ico-ok" width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+                <path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/>
+              </svg>
             </button>
-            <button type="button" id="ql-theme-btn" class="ql-icon-btn" aria-label="Switch theme" title="Switch between Paper and Ink themes">
+            <button type="button" id="ql-theme-btn" class="ql-icon-btn ql-theme-toggle" aria-label="Switch theme" title="Switch between Paper and Ink themes">
               <svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
                 <path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,0,1,0-176Z"/>
               </svg>

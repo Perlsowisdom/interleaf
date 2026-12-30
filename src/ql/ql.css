@@ -231,7 +231,7 @@ textarea {
 .ql-topnav {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
@@ -246,6 +246,7 @@ textarea {
   font-size: 14px;
   font-weight: 600;
   white-space: nowrap;
+  transition: color 140ms ease, background-color 140ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ql-nav-link:hover {
@@ -253,10 +254,15 @@ textarea {
   background: var(--ql-hover);
 }
 
+.ql-nav-link:active {
+  transform: scale(0.94);
+}
+
 .ql-nav-btn {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  justify-content: center;
+  gap: 6px;
   height: 34px;
   padding: 0 10px;
   border: none;
@@ -268,6 +274,11 @@ textarea {
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
+}
+
+.ql-nav-btn-icons {
+  padding: 0 9px;
 }
 
 .ql-nav-btn:hover {
@@ -275,18 +286,30 @@ textarea {
   background: var(--ql-hover);
 }
 
+.ql-nav-btn:active {
+  transform: scale(0.92);
+}
+
 .ql-nav-btn[aria-expanded="true"] {
   background: var(--ql-active-bg);
   color: var(--ql-accent-ink);
 }
 
+.ql-nav-btn[data-success="true"] {
+  color: var(--ql-ok);
+  background: var(--ql-ok-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ql-ok) 36%, transparent);
+  animation: ql-success-pop 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .ql-brand-logos {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 
 .ql-icon-btn {
+  position: relative;
   display: inline-grid;
   place-items: center;
   width: 34px;
@@ -296,7 +319,9 @@ textarea {
   border-radius: 4px;
   background: transparent;
   color: var(--ql-ink-soft);
+  text-decoration: none;
   cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
 }
 
 .ql-icon-btn-sm {
@@ -309,9 +334,74 @@ textarea {
   background: var(--ql-hover);
 }
 
-.ql-icon-btn[data-copied="true"] {
+.ql-icon-btn:active {
+  transform: scale(0.9);
+}
+
+.ql-icon-btn[data-copied="true"],
+.ql-icon-btn[data-success="true"] {
   color: var(--ql-ok);
   background: var(--ql-ok-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ql-ok) 36%, transparent);
+  animation: ql-success-pop 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Morphing icon swap (Link -> Checkmark) */
+.ql-ico-swap > svg {
+  grid-area: 1 / 1;
+  transition: opacity 160ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ql-ico-swap .ql-ico-ok {
+  opacity: 0;
+  transform: scale(0.45) rotate(-18deg);
+}
+
+.ql-ico-swap[data-copied="true"] .ql-ico-default {
+  opacity: 0;
+  transform: scale(0.55) rotate(14deg);
+}
+
+.ql-ico-swap[data-copied="true"] .ql-ico-ok {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+  animation: ql-check-in 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Theme toggle smooth 180deg flip */
+.ql-theme-toggle > svg {
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ql-theme-toggle[data-theme-ink="true"] > svg {
+  transform: rotate(180deg);
+}
+
+@keyframes ql-success-pop {
+  0% {
+    transform: scale(0.9);
+  }
+  45% {
+    transform: scale(1.07);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes ql-check-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) rotate(-18deg);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.14) rotate(4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
 }
 
 /* Connect AI collapsible panel */
@@ -562,11 +652,23 @@ textarea {
   color: var(--ql-ink-soft);
   font-size: 13px;
   text-decoration: none;
+  transition: color 140ms ease, background-color 140ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
 }
 
 .ql-btn-quiet:hover {
   color: var(--ql-ink);
   background: var(--ql-hover);
+}
+
+.ql-btn-quiet:active {
+  transform: scale(0.94);
+}
+
+.ql-btn-quiet[data-copied="true"] {
+  color: var(--ql-ok);
+  background: var(--ql-ok-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ql-ok) 36%, transparent);
+  animation: ql-success-pop 340ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ql-btn-sm {
@@ -1304,10 +1406,22 @@ textarea {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ql-code-copy-btn:hover {
   background: rgba(242, 237, 226, 0.08);
+}
+
+.ql-code-copy-btn:active {
+  transform: scale(0.94);
+}
+
+.ql-code-copy-btn[data-copied="true"] {
+  color: var(--w-sumi-ok);
+  border-color: rgba(108, 208, 154, 0.48);
+  background: rgba(108, 208, 154, 0.14);
+  animation: ql-success-pop 340ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ql-pre {
@@ -1462,18 +1576,38 @@ textarea {
 }
 
 @media (max-width: 520px) {
-  .ql-wordmark,
-  .ql-brand-logos {
+  .ql-wordmark {
     display: none;
   }
 
   .ql-topnav {
-    gap: 4px;
+    gap: 2px;
   }
 
   .ql-nav-link,
   .ql-nav-btn {
-    padding: 0 7px;
+    padding: 0 8px;
     font-size: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ql-nav-link,
+  .ql-nav-btn,
+  .ql-icon-btn,
+  .ql-btn-quiet,
+  .ql-code-copy-btn,
+  .ql-ico-swap > svg,
+  .ql-theme-toggle > svg {
+    transition: color 120ms ease, background-color 120ms ease, opacity 120ms ease;
+    animation: none !important;
+  }
+
+  .ql-nav-link:active,
+  .ql-nav-btn:active,
+  .ql-icon-btn:active,
+  .ql-btn-quiet:active,
+  .ql-code-copy-btn:active {
+    transform: none;
   }
 }

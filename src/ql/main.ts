@@ -1015,21 +1015,43 @@ function applyPreset(p: QlPreset): void {
   void runActiveQuery();
 }
 
+const copyTimers = new WeakMap<HTMLElement, number>();
+
 async function copyText(text: string, triggerBtn?: HTMLElement): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
     if (triggerBtn) {
+      const prevTimer = copyTimers.get(triggerBtn);
+      if (prevTimer) window.clearTimeout(prevTimer);
+      const isTextBtn = !triggerBtn.classList.contains("ql-icon-btn");
+      if (isTextBtn && !triggerBtn.dataset.origLabel && triggerBtn.textContent) {
+        triggerBtn.dataset.origLabel = triggerBtn.textContent;
+      }
+      delete triggerBtn.dataset.copied;
+      void triggerBtn.offsetWidth;
       triggerBtn.dataset.copied = "true";
-      const orig = triggerBtn.textContent;
-      if (orig && !triggerBtn.classList.contains("ql-icon-btn")) triggerBtn.textContent = "Copied";
-      setTimeout(() => {
+      if (isTextBtn && triggerBtn.dataset.origLabel) triggerBtn.textContent = "Copied";
+      const id = window.setTimeout(() => {
         delete triggerBtn.dataset.copied;
-        if (orig && !triggerBtn.classList.contains("ql-icon-btn")) triggerBtn.textContent = orig;
+        if (isTextBtn && triggerBtn.dataset.origLabel) {
+          triggerBtn.textContent = triggerBtn.dataset.origLabel;
+        }
+        copyTimers.delete(triggerBtn);
       }, 1400);
+      copyTimers.set(triggerBtn, id);
     }
   } catch {
     // ignore clipboard rejection
   }
+}
+
+function flashSuccess(btn: HTMLElement, durationMs = 480): void {
+  delete btn.dataset.success;
+  void btn.offsetWidth;
+  btn.dataset.success = "true";
+  window.setTimeout(() => {
+    delete btn.dataset.success;
+  }, durationMs);
 }
 
 function applyThemeClass(useInk: boolean): void {
@@ -1037,6 +1059,7 @@ function applyThemeClass(useInk: boolean): void {
   document.documentElement.classList.toggle("ql-theme-paper", !useInk);
   document.body.classList.toggle("ql-theme-ink", useInk);
   document.body.classList.toggle("ql-theme-paper", !useInk);
+  themeBtn.dataset.themeInk = String(useInk);
 }
 
 // Event listeners
@@ -1141,7 +1164,10 @@ agentToggleBtn.addEventListener("click", () => {
   const open = agentDrawer.hidden;
   agentDrawer.hidden = !open;
   agentToggleBtn.setAttribute("aria-expanded", String(open));
-  if (open) renderAgentSetup();
+  if (open) {
+    renderAgentSetup();
+    flashSuccess(agentToggleBtn, 380);
+  }
 });
 
 agentCloseBtn.addEventListener("click", () => {
@@ -1178,6 +1204,7 @@ themeBtn.addEventListener("click", () => {
       window.matchMedia?.("(prefers-color-scheme: dark)").matches);
   const nextInk = !currentlyInk;
   applyThemeClass(nextInk);
+  flashSuccess(themeBtn, 460);
   try {
     localStorage.setItem("interleaf_ql_theme", nextInk ? "ink" : "paper");
   } catch {
