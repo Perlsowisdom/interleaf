@@ -623,7 +623,28 @@ function syncUrlState(): void {
   window.history.replaceState(null, "", u.pathname + u.search);
 }
 
-async function runActiveQuery(): Promise<void> {
+type QlRunOrigin = "ql-boot" | "ql-preset" | "ql-custom" | "ql-url";
+
+function trackQlUi(action: string, detail?: string): void {
+  if (
+    typeof window === "undefined" ||
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1"
+  ) {
+    return;
+  }
+  try {
+    const u = new URL(`${API_ORIGIN}/v1/library/event`);
+    u.searchParams.set("a", action);
+    if (detail) u.searchParams.set("d", detail);
+    if (navigator.sendBeacon && navigator.sendBeacon(u.toString())) return;
+    void fetch(u.toString(), { method: "POST", keepalive: true }).catch(() => {});
+  } catch {
+    // Never block UI on telemetry errors
+  }
+}
+
+async function runActiveQuery(runOrigin: QlRunOrigin = "ql-custom"): Promise<void> {
   if (!validateInputLocally() && mode !== "catalog") return;
 
   if (inflightAbort) inflightAbort.abort();
@@ -646,13 +667,20 @@ async function runActiveQuery(): Promise<void> {
       spec.isPost
         ? {
             method: "POST",
-            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json",
+              "X-Interleaf-Source": runOrigin,
+            },
             body: JSON.stringify(spec.postPayload),
             signal: inflightAbort.signal,
           }
         : {
             method: "GET",
-            headers: { Accept: "application/json" },
+            headers: {
+              Accept: "application/json",
+              "X-Interleaf-Source": runOrigin,
+            },
             signal: inflightAbort.signal,
           },
     );
@@ -663,7 +691,7 @@ async function runActiveQuery(): Promise<void> {
     renderStudyPanel();
     renderJsonPanel();
     if (activeTab === "leaf") {
-      void fetchLeafView();
+      void fetchLeafView(runOrigin);
     }
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") return;
@@ -672,7 +700,7 @@ async function runActiveQuery(): Promise<void> {
   }
 }
 
-async function fetchLeafView(): Promise<void> {
+async function fetchLeafView(runOrigin: QlRunOrigin = "ql-custom"): Promise<void> {
   if (mode !== "query" && mode !== "passage") return;
   const spec = buildRequestSpec(true);
   panelLeaf.innerHTML = '<div class="ql-pre hl-comment">Loading canonical .leaf…</div>';
@@ -682,10 +710,20 @@ async function fetchLeafView(): Promise<void> {
       spec.isPost
         ? {
             method: "POST",
-            headers: { "Content-Type": "application/json", Accept: "text/plain" },
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "text/plain",
+              "X-Interleaf-Source": runOrigin,
+            },
             body: JSON.stringify(spec.postPayload),
           }
-        : { method: "GET", headers: { Accept: "text/plain" } },
+        : {
+            method: "GET",
+            headers: {
+              Accept: "text/plain",
+              "X-Interleaf-Source": runOrigin,
+            },
+          },
     );
     lastLeafText = await res.text();
     renderLeafPanel();
@@ -1032,7 +1070,7 @@ function renderCopyPanel(): void {
   <pre class="ql-pre">${escapeHtml(snippet)}</pre>`;
 }
 
-function applyPreset(p: QlPreset): void {
+function applyPreset(p: QlPreset, runOrigin: QlRunOrigin = "ql-preset"): void {
   mode = p.mode;
   activePresetId = p.id;
   mainInput.value = p.input;
@@ -1049,7 +1087,7 @@ function applyPreset(p: QlPreset): void {
     overlayToggle.setAttribute("aria-expanded", "false");
   }
   syncModeChrome();
-  void runActiveQuery();
+  void runActiveQuery(runOrigin);
 }
 
 async function copyText(text: string, triggerBtn?: HTMLElement): Promise<void> {
@@ -1091,7 +1129,10 @@ for (const btn of modeTabs) {
 for (const btn of viewTabs) {
   btn.addEventListener("click", () => {
     const tab = btn.dataset.tab as OutputTab;
-    if (tab) setOutputTab(tab);
+    if (tab) {
+      if (tab === "leaf") trackQlUi("tab_leaf");
+      setOutputTab(tab);
+    }
   });
 }
 
@@ -1166,6 +1207,7 @@ packsApplyBtn.addEventListener("click", () => {
 });
 
 copyMcpUrlBtn.addEventListener("click", () => {
+  trackQlUi("copy_mcp_url");
   void copyText(`${API_ORIGIN}/mcp/public`, copyMcpUrlBtn);
 });
 
@@ -1173,7 +1215,10 @@ agentToggleBtn.addEventListener("click", () => {
   const open = agentDrawer.hidden;
   agentDrawer.hidden = !open;
   agentToggleBtn.setAttribute("aria-expanded", String(open));
-  if (open) renderAgentSetup();
+  if (open) {
+    trackQlUi("open_agent_drawer");
+    renderAgentSetup();
+  }
 });
 
 for (const btn of agentTabBtns) {
@@ -1187,22 +1232,24 @@ for (const btn of agentTabBtns) {
 }
 
 agentCopySnippetBtn.addEventListener("click", () => {
+  trackQlUi("copy_agent_snippet", activeAgentTab);
   const setup = getAgentSetup(activeAgentTab, API_ORIGIN);
   void copyText(setup.code, agentCopySnippetBtn);
 });
 
 langSelect.addEventListener("change", () => {
-  void runActiveQuery();
+  void runActiveQuery("ql-custom");
 });
 
 runBtn.addEventListener("click", () => {
-  void runActiveQuery();
+  void runActiveQuery("ql-custom");
 });
 
 overlayToggle.addEventListener("click", () => {
   const open = overlayDrawer.hidden;
   overlayDrawer.hidden = !open;
   overlayToggle.setAttribute("aria-expanded", String(open));
+  if (open) trackQlUi("open_overlay");
   if (open && !overlayTextarea.value.trim()) {
     overlayTextarea.value = DEFAULT_OVERLAY_LEAF;
   }
@@ -1225,6 +1272,7 @@ overlaySample.addEventListener("click", () => {
 
 shareBtn.addEventListener("click", () => {
   syncUrlState();
+  trackQlUi("copy_share_link");
   void copyText(window.location.href, shareBtn);
 });
 
@@ -1252,6 +1300,14 @@ themeBtn.addEventListener("click", () => {
 // Delegated clicks inside Study & Code panels
 panelStudy.addEventListener("click", (e) => {
   const target = e.target as HTMLElement;
+  if (target.closest("a.ql-wiki-ref")) {
+    trackQlUi("click_wiki_ref");
+    return;
+  }
+  if (target.closest("a.ql-chain-open")) {
+    trackQlUi("click_chain_open");
+    return;
+  }
   const groupBtn = target.closest<HTMLButtonElement>("[data-group-key]");
   if (groupBtn) {
     const key = groupBtn.dataset.groupKey ?? null;
@@ -1359,9 +1415,14 @@ document.getElementById("ql-stage")?.addEventListener("click", (e) => {
   const copyBtn = target.closest<HTMLButtonElement>("[data-copy-payload]");
   if (copyBtn) {
     const which = copyBtn.dataset.copyPayload;
-    if (which === "leaf" && lastLeafText) void copyText(lastLeafText, copyBtn);
-    else if (which === "json" && lastData) void copyText(JSON.stringify(lastData, null, 2), copyBtn);
-    else if (which === "snippet") {
+    if (which === "leaf" && lastLeafText) {
+      trackQlUi("copy_leaf");
+      void copyText(lastLeafText, copyBtn);
+    } else if (which === "json" && lastData) {
+      trackQlUi("copy_json");
+      void copyText(JSON.stringify(lastData, null, 2), copyBtn);
+    } else if (which === "snippet") {
+      trackQlUi("copy_snippet", copyLang);
       const ctx = lastSnippetCtx ?? buildRequestSpec(false);
       void copyText(buildCopySnippet(ctx, copyLang), copyBtn);
     }
@@ -1400,10 +1461,10 @@ function boot(): void {
       if (sp.get("lang")) langSelect.value = sp.get("lang")!;
       syncModeChrome();
       setOutputTab(activeTab);
-      void runActiveQuery();
+      void runActiveQuery("ql-url");
     } else {
       const defaultPreset = getPresetsForMode(mode)[0] ?? QUERY_PRESETS[0];
-      applyPreset(defaultPreset);
+      applyPreset(defaultPreset, "ql-boot");
       if (activeTab !== "study") setOutputTab(activeTab);
     }
 

@@ -15,6 +15,12 @@ import {
   type LibraryApiEnv,
 } from "./library-api";
 import { executeInterlinearPassage, executeLexiconLookup } from "./library-lang";
+import {
+  classifyApiError,
+  classifyClientName,
+  emitLibraryTelemetry,
+  sanitizeQueryPreview,
+} from "./library-telemetry";
 import { parseDocumentWasm, parseRefWasm } from "./wasm";
 
 const PUBLIC_MCP_PROTOCOL_VERSION = "2025-06-18";
@@ -189,26 +195,57 @@ function toolErr(message: string) {
   };
 }
 
+interface ToolTelemetryMeta {
+  readonly ok: boolean;
+  readonly mode: string;
+  readonly target: string;
+  readonly inline: boolean;
+  readonly total: number;
+  readonly q: string;
+  readonly err: string;
+}
+
 async function runPublicTool(
   name: string,
   args: Record<string, unknown>,
   origin: string,
   env: LibraryApiEnv,
-): Promise<unknown> {
+): Promise<{ readonly result: unknown; readonly telemetry: ToolTelemetryMeta }> {
   if (name === "library_catalog") {
-    const out = await executePublicLibraryCatalog(env, {
-      origin,
-      category: typeof args.category === "string" ? args.category : null,
-      q: typeof args.q === "string" ? args.q : null,
-    });
-    return out.status === 200 ? toolOk(out.body) : toolErr(String(out.body.error ?? "Catalog unavailable."));
+    const q = typeof args.q === "string" ? args.q : null;
+    const category = typeof args.category === "string" ? args.category : null;
+    const out = await executePublicLibraryCatalog(env, { origin, category, q });
+    const ok = out.status === 200;
+    return {
+      result: ok ? toolOk(out.body) : toolErr(String(out.body.error ?? "Catalog unavailable.")),
+      telemetry: {
+        ok,
+        mode: "catalog",
+        target: "",
+        inline: false,
+        total: Array.isArray(out.body.packs) ? out.body.packs.length : 0,
+        q: sanitizeQueryPreview(q || category),
+        err: classifyApiError(out.status, typeof out.body.error === "string" ? out.body.error : null),
+      },
+    };
   }
 
   if (name === "library_passage") {
     const rawRef = typeof args.ref === "string" ? args.ref.trim() : "";
     const parsed = parseRefWasm(rawRef);
     if (!parsed || !parsed.canonical) {
-      return toolErr(`Unrecognized Scripture reference '${rawRef}'.`);
+      return {
+        result: toolErr(`Unrecognized Scripture reference '${rawRef}'.`),
+        telemetry: {
+          ok: false,
+          mode: "none",
+          target: "",
+          inline: false,
+          total: 0,
+          q: sanitizeQueryPreview(rawRef),
+          err: "bad_ref",
+        },
+      };
     }
     const target = typeof args.target === "string" ? args.target.trim().toLowerCase() : "artifacts";
     const limit = typeof args.limit === "number" ? Math.min(500, Math.max(1, Math.trunc(args.limit))) : 50;
@@ -222,8 +259,19 @@ async function runPublicTool(
       category,
       limit,
     });
-    if (exec.status !== 200 || !exec.result) return toolErr(exec.error ?? "Passage lookup failed.");
-    return toolOk({ ...exec.result, query: exec.query, meta: exec.meta } as Record<string, unknown>);
+    const ok = exec.status === 200 && Boolean(exec.result);
+    return {
+      result: ok ? toolOk({ ...exec.result, query: exec.query, meta: exec.meta } as Record<string, unknown>) : toolErr(exec.error ?? "Passage lookup failed."),
+      telemetry: {
+        ok,
+        mode: exec.meta?.mode ?? "none",
+        target: exec.result?.target ?? target,
+        inline: false,
+        total: exec.result?.totalBeforeLimit ?? 0,
+        q: parsed.canonical,
+        err: classifyApiError(exec.status, exec.error),
+      },
+    };
   }
 
   if (name === "library_query") {
@@ -234,6 +282,7 @@ async function runPublicTool(
     const explicitEmptyPacks = Array.isArray(args.packs) && args.packs.length === 0;
     const category = typeof args.category === "string" ? args.category : null;
     const inlineLeaf = typeof args.leaf === "string" ? args.leaf : null;
+    const hasInline = Boolean(inlineLeaf && inlineLeaf.trim().length > 0);
     const limit = typeof args.limit === "number" ? args.limit : 50;
     const exec = await executePublicLibraryQuery(env, {
       query,
@@ -243,51 +292,116 @@ async function runPublicTool(
       inlineLeaf,
       limit,
     });
-    if (exec.status !== 200 || !exec.result) return toolErr(exec.error ?? "Library query failed.");
-    return toolOk({
-      ...exec.result,
-      query: exec.query,
-      ...(exec.result.groupBy ? { groups: exec.groups ?? [] } : {}),
-      meta: exec.meta,
-    } as Record<string, unknown>);
+    const ok = exec.status === 200 && Boolean(exec.result);
+    return {
+      result: ok
+        ? toolOk({
+            ...exec.result,
+            query: exec.query,
+            ...(exec.result?.groupBy ? { groups: exec.groups ?? [] } : {}),
+            meta: exec.meta,
+          } as Record<string, unknown>)
+        : toolErr(exec.error ?? "Library query failed."),
+      telemetry: {
+        ok,
+        mode: exec.meta?.mode ?? "none",
+        target: exec.result?.target ?? "",
+        inline: hasInline,
+        total: exec.result?.totalBeforeLimit ?? 0,
+        q: sanitizeQueryPreview(query),
+        err: classifyApiError(exec.status, exec.error),
+      },
+    };
   }
 
   if (name === "lexicon_lookup") {
+    const code = typeof args.code === "string" ? args.code : null;
+    const q = typeof args.q === "string" ? args.q : null;
+    const lang = typeof args.lang === "string" ? args.lang : null;
     const out = await executeLexiconLookup(env.LIBRARY_BUCKET, {
-      code: typeof args.code === "string" ? args.code : null,
-      q: typeof args.q === "string" ? args.q : null,
-      lang: typeof args.lang === "string" ? args.lang : null,
+      code,
+      q,
+      lang,
       limit: typeof args.limit === "number" ? args.limit : 20,
     });
-    return out.status === 200 ? toolOk(out.body) : toolErr(String(out.body.error ?? "Lexicon lookup failed."));
+    const ok = out.status === 200;
+    return {
+      result: ok ? toolOk(out.body) : toolErr(String(out.body.error ?? "Lexicon lookup failed.")),
+      telemetry: {
+        ok,
+        mode: code ? "lexicon-code" : "lexicon-search",
+        target: lang || "lexicon",
+        inline: false,
+        total: out.body.entry ? 1 : Array.isArray(out.body.entries) ? out.body.entries.length : 0,
+        q: sanitizeQueryPreview(code ? code.toUpperCase() : q),
+        err: classifyApiError(out.status, typeof out.body.error === "string" ? out.body.error : null),
+      },
+    };
   }
 
   if (name === "interlinear_passage") {
     const ref = typeof args.ref === "string" ? args.ref : "";
     const out = await executeInterlinearPassage(env.LIBRARY_BUCKET, ref);
-    return out.status === 200 ? toolOk(out.body) : toolErr(String(out.body.error ?? "Interlinear lookup failed."));
+    const ok = out.status === 200;
+    return {
+      result: ok ? toolOk(out.body) : toolErr(String(out.body.error ?? "Interlinear lookup failed.")),
+      telemetry: {
+        ok,
+        mode: "interlinear",
+        target: "interlinear",
+        inline: false,
+        total: Array.isArray(out.body.verses) ? out.body.verses.length : 0,
+        q: sanitizeQueryPreview(typeof out.body.ref === "string" ? out.body.ref : ref),
+        err: classifyApiError(out.status, typeof out.body.error === "string" ? out.body.error : null),
+      },
+    };
   }
 
   if (name === "leaf_validate") {
     const source = typeof args.source === "string" ? args.source : "";
-    if (!source.trim()) return toolErr("`source` cannot be empty.");
-    if (new TextEncoder().encode(source).length > 65_536) return toolErr("`source` exceeds 64 KB limit.");
+    if (!source.trim()) {
+      return {
+        result: toolErr("`source` cannot be empty."),
+        telemetry: { ok: false, mode: "validate", target: "leaf", inline: true, total: 0, q: "", err: "bad_request" },
+      };
+    }
+    if (new TextEncoder().encode(source).length > 65_536) {
+      return {
+        result: toolErr("`source` exceeds 64 KB limit."),
+        telemetry: { ok: false, mode: "validate", target: "leaf", inline: true, total: 0, q: "", err: "oversized_413" },
+      };
+    }
     const parsed = parseDocumentWasm(source);
     const errors = parsed.diagnostics.filter((d) => d.severity === "error");
-    return toolOk({
-      valid: errors.length === 0,
-      artifacts: parsed.artifacts.length,
-      chains: parsed.chains.length,
-      rules: parsed.rules.length,
-      diagnostics: parsed.diagnostics,
-    });
+    return {
+      result: toolOk({
+        valid: errors.length === 0,
+        artifacts: parsed.artifacts.length,
+        chains: parsed.chains.length,
+        rules: parsed.rules.length,
+        diagnostics: parsed.diagnostics,
+      }),
+      telemetry: {
+        ok: errors.length === 0,
+        mode: "validate",
+        target: "leaf",
+        inline: true,
+        total: parsed.artifacts.length,
+        q: "",
+        err: errors.length > 0 ? errors[0]!.code : "",
+      },
+    };
   }
 
-  return toolErr(`Unknown public MCP tool '${name}'.`);
+  return {
+    result: toolErr(`Unknown public MCP tool '${name}'.`),
+    telemetry: { ok: false, mode: "none", target: "", inline: false, total: 0, q: "", err: "unknown_tool" },
+  };
 }
 
 async function handlePublicRpc(
   msg: JsonRpcReq,
+  request: Request,
   origin: string,
   env: LibraryApiEnv,
 ): Promise<JsonRpcRes | null> {
@@ -295,9 +409,30 @@ async function handlePublicRpc(
   const id = msg.id ?? null;
   const method = msg.method ?? "";
   const params = (msg.params && typeof msg.params === "object" ? msg.params : {}) as Record<string, unknown>;
+  const t0 = Date.now();
 
   if (method === "initialize") {
     const reqVer = typeof params.protocolVersion === "string" ? params.protocolVersion.trim() : "";
+    const clientInfo =
+      params.clientInfo && typeof params.clientInfo === "object"
+        ? (params.clientInfo as { name?: unknown })
+        : null;
+    const explicitClient = typeof clientInfo?.name === "string" ? clientInfo.name : null;
+    emitLibraryTelemetry({
+      ev: "mcp_pub",
+      rpcMethod: "initialize",
+      tool: "",
+      clientName: classifyClientName(request, explicitClient),
+      status: 200,
+      ok: true,
+      mode: "",
+      target: "",
+      inline: false,
+      total: 0,
+      ms: Date.now() - t0,
+      q: "",
+      err: "",
+    });
     return {
       jsonrpc: "2.0",
       id,
@@ -318,7 +453,24 @@ async function handlePublicRpc(
   }
 
   if (method === "ping") return { jsonrpc: "2.0", id, result: {} };
-  if (method === "tools/list") return { jsonrpc: "2.0", id, result: { tools: PUBLIC_MCP_TOOLS } };
+  if (method === "tools/list") {
+    emitLibraryTelemetry({
+      ev: "mcp_pub",
+      rpcMethod: "tools/list",
+      tool: "",
+      clientName: classifyClientName(request),
+      status: 200,
+      ok: true,
+      mode: "",
+      target: "",
+      inline: false,
+      total: PUBLIC_MCP_TOOLS.length,
+      ms: Date.now() - t0,
+      q: "",
+      err: "",
+    });
+    return { jsonrpc: "2.0", id, result: { tools: PUBLIC_MCP_TOOLS } };
+  }
   if (method === "resources/list") return { jsonrpc: "2.0", id, result: { resources: [] } };
   if (method === "prompts/list") return { jsonrpc: "2.0", id, result: { prompts: [] } };
 
@@ -328,10 +480,40 @@ async function handlePublicRpc(
       params.arguments && typeof params.arguments === "object"
         ? (params.arguments as Record<string, unknown>)
         : {};
-    const result = await runPublicTool(name, toolArgs, origin, env);
+    const { result, telemetry } = await runPublicTool(name, toolArgs, origin, env);
+    emitLibraryTelemetry({
+      ev: "mcp_pub",
+      rpcMethod: "tools/call",
+      tool: name.slice(0, 48),
+      clientName: classifyClientName(request),
+      status: 200,
+      ok: telemetry.ok,
+      mode: telemetry.mode,
+      target: telemetry.target,
+      inline: telemetry.inline,
+      total: telemetry.total,
+      ms: Date.now() - t0,
+      q: telemetry.q,
+      err: telemetry.err,
+    });
     return { jsonrpc: "2.0", id, result };
   }
 
+  emitLibraryTelemetry({
+    ev: "mcp_pub",
+    rpcMethod: method.slice(0, 48) || "unknown",
+    tool: "",
+    clientName: classifyClientName(request),
+    status: 200,
+    ok: false,
+    mode: "",
+    target: "",
+    inline: false,
+    total: 0,
+    ms: Date.now() - t0,
+    q: "",
+    err: "method_not_found",
+  });
   return { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } };
 }
 
@@ -371,6 +553,21 @@ export async function handlePublicMcpRequest(
     try {
       const outcome = await env.LIBRARY_POST_RL.limit({ key: `mcp-pub:${ip}` });
       if (!outcome.success) {
+        emitLibraryTelemetry({
+          ev: "mcp_pub",
+          rpcMethod: "rate_limit",
+          tool: "",
+          clientName: classifyClientName(request),
+          status: 429,
+          ok: false,
+          mode: "",
+          target: "",
+          inline: false,
+          total: 0,
+          ms: 0,
+          q: "",
+          err: "rate_limit",
+        });
         return new Response(
           JSON.stringify({
             jsonrpc: "2.0",
@@ -425,7 +622,7 @@ export async function handlePublicMcpRequest(
     const replies: JsonRpcRes[] = [];
     for (const item of body) {
       if (item && typeof item === "object") {
-        const r = await handlePublicRpc(item as JsonRpcReq, url.origin, env);
+        const r = await handlePublicRpc(item as JsonRpcReq, request, url.origin, env);
         if (r) replies.push(r);
       }
     }
@@ -448,7 +645,7 @@ export async function handlePublicMcpRequest(
     );
   }
 
-  const reply = await handlePublicRpc(body as JsonRpcReq, url.origin, env);
+  const reply = await handlePublicRpc(body as JsonRpcReq, request, url.origin, env);
   if (!reply) {
     return new Response(null, { status: 202, headers: publicMcpHeaders({ "Mcp-Protocol-Version": PUBLIC_MCP_PROTOCOL_VERSION }) });
   }

@@ -34,6 +34,15 @@ import {
   executeLexiconLookup,
   resetLibraryLangCachesForTest,
 } from "./library-lang";
+import {
+  ALLOWED_QL_UI_ACTIONS,
+  classifyApiError,
+  emitLibraryTelemetry,
+  normalizeLibrarySource,
+  normalizeOriginHost,
+  sanitizeQueryPreview,
+  sanitizeUiDetail,
+} from "./library-telemetry";
 
 export interface LibraryR2ObjectLike {
   body?: ReadableStream | null;
@@ -182,7 +191,7 @@ function corsHeaders(extra: Record<string, string> = {}): Headers {
   const h = new Headers({
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Accept",
+    "Access-Control-Allow-Headers": "Content-Type, Accept, X-Interleaf-Source",
     "Access-Control-Max-Age": "86400",
     "X-Content-Type-Options": "nosniff",
     "X-Robots-Tag": "noindex",
@@ -1341,6 +1350,40 @@ export async function handlePublicLibraryApiRoute(
 
   const isGetOrHead = request.method === "GET" || request.method === "HEAD";
   const pathname = url.pathname.replace(/\/+$/, "");
+  const reqStart = Date.now();
+  const src = normalizeLibrarySource(request);
+  const originHost = normalizeOriginHost(request);
+
+  // 0. POST /v1/library/event — zero-PII `/ql` UI conversion beacon (returns 204)
+  if (pathname === "/v1/library/event") {
+    if (request.method !== "POST") {
+      return new Response(null, { status: 405, headers: corsHeaders({ Allow: "POST, OPTIONS" }) });
+    }
+    const rl = await checkRateLimit(request, env, "get");
+    if (rl.ok) {
+      let action = (url.searchParams.get("a") ?? "").trim().toLowerCase();
+      let detail = sanitizeUiDetail(url.searchParams.get("d"));
+      if (!action) {
+        try {
+          const raw = await request.text();
+          if (raw.length > 0 && raw.length <= 512) {
+            const parsed = JSON.parse(raw) as { a?: unknown; d?: unknown };
+            if (typeof parsed.a === "string") action = parsed.a.trim().toLowerCase();
+            if (typeof parsed.d === "string") detail = sanitizeUiDetail(parsed.d);
+          }
+        } catch {
+          // Ignore malformed beacon body
+        }
+      }
+      if (ALLOWED_QL_UI_ACTIONS.has(action)) {
+        emitLibraryTelemetry({ ev: "ql_ui", action, detail, origin: originHost });
+      }
+    }
+    return new Response(null, {
+      status: 204,
+      headers: corsHeaders({ "Cache-Control": "no-store" }),
+    });
+  }
 
   // 1. GET /v1/library/catalog
   if (pathname === "/v1/library/catalog") {
@@ -1357,12 +1400,54 @@ export async function handlePublicLibraryApiRoute(
     if (cache) {
       const hit = await cache.match(cacheKey);
       if (hit) {
+        emitLibraryTelemetry({
+          ev: "lib_api",
+          route: "catalog",
+          method: request.method,
+          status: hit.status,
+          cache: "hit",
+          src,
+          origin: originHost,
+          format: "json",
+          mode: "catalog",
+          target: "",
+          strongs: false,
+          grouped: false,
+          inline: false,
+          packCount: 0,
+          r2Reads: 0,
+          total: 0,
+          ms: Date.now() - reqStart,
+          q: sanitizeQueryPreview(q || category),
+          err: classifyApiError(hit.status),
+        });
         return request.method === "HEAD" ? new Response(null, { status: hit.status, headers: hit.headers }) : hit;
       }
     }
 
     const rl = await checkRateLimit(request, env, "get");
     if (!rl.ok) {
+      emitLibraryTelemetry({
+        ev: "lib_api",
+        route: "catalog",
+        method: request.method,
+        status: 429,
+        cache: "bypass",
+        src,
+        origin: originHost,
+        format: "json",
+        mode: "none",
+        target: "",
+        strongs: false,
+        grouped: false,
+        inline: false,
+        packCount: 0,
+        r2Reads: 0,
+        total: 0,
+        ms: Date.now() - reqStart,
+        q: sanitizeQueryPreview(q || category),
+        err: "rate_limit",
+      });
       return jsonResponse(
         { ok: false, error: "Rate limit exceeded. Slow down and retry.", retryAfter: rl.retryAfter },
         429,
@@ -1378,6 +1463,27 @@ export async function handlePublicLibraryApiRoute(
         ? { "Cache-Control": "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400" }
         : { "Cache-Control": "no-store" },
     );
+    emitLibraryTelemetry({
+      ev: "lib_api",
+      route: "catalog",
+      method: request.method,
+      status: catOut.status,
+      cache: "miss",
+      src,
+      origin: originHost,
+      format: "json",
+      mode: "catalog",
+      target: "",
+      strongs: false,
+      grouped: false,
+      inline: false,
+      packCount: 0,
+      r2Reads: 0,
+      total: Array.isArray(catOut.body.packs) ? catOut.body.packs.length : 0,
+      ms: Date.now() - reqStart,
+      q: sanitizeQueryPreview(q || category),
+      err: classifyApiError(catOut.status, typeof catOut.body.error === "string" ? catOut.body.error : null),
+    });
 
     if (cache && resp.status === 200) {
       const putP = cache.put(cacheKey, resp.clone());
@@ -1398,6 +1504,7 @@ export async function handlePublicLibraryApiRoute(
     const q = (url.searchParams.get("q") ?? "").trim().slice(0, 120);
     const lang = (url.searchParams.get("lang") ?? "").trim().toLowerCase();
     const limit = clampLimit(url.searchParams.get("limit"), 25);
+    const lexPreview = sanitizeQueryPreview(code ? code.toUpperCase() : q);
 
     const cache = getEdgeCache();
     const cacheKey = buildCanonicalCacheKey(
@@ -1412,12 +1519,54 @@ export async function handlePublicLibraryApiRoute(
     if (cache) {
       const hit = await cache.match(cacheKey);
       if (hit) {
+        emitLibraryTelemetry({
+          ev: "lib_api",
+          route: "lexicon",
+          method: request.method,
+          status: hit.status,
+          cache: "hit",
+          src,
+          origin: originHost,
+          format: "json",
+          mode: code ? "lexicon-code" : "lexicon-search",
+          target: lang || "lexicon",
+          strongs: Boolean(code),
+          grouped: false,
+          inline: false,
+          packCount: 0,
+          r2Reads: 0,
+          total: 0,
+          ms: Date.now() - reqStart,
+          q: lexPreview,
+          err: classifyApiError(hit.status),
+        });
         return request.method === "HEAD" ? new Response(null, { status: hit.status, headers: hit.headers }) : hit;
       }
     }
 
     const rl = await checkRateLimit(request, env, "get");
     if (!rl.ok) {
+      emitLibraryTelemetry({
+        ev: "lib_api",
+        route: "lexicon",
+        method: request.method,
+        status: 429,
+        cache: "bypass",
+        src,
+        origin: originHost,
+        format: "json",
+        mode: "none",
+        target: lang || "lexicon",
+        strongs: Boolean(code),
+        grouped: false,
+        inline: false,
+        packCount: 0,
+        r2Reads: 0,
+        total: 0,
+        ms: Date.now() - reqStart,
+        q: lexPreview,
+        err: "rate_limit",
+      });
       return jsonResponse(
         { ok: false, error: "Rate limit exceeded. Slow down and retry.", retryAfter: rl.retryAfter },
         429,
@@ -1434,6 +1583,27 @@ export async function handlePublicLibraryApiRoute(
             ? "public, max-age=300"
             : "no-store",
       "X-RateLimit-Limit": String(rl.limit),
+    });
+    emitLibraryTelemetry({
+      ev: "lib_api",
+      route: "lexicon",
+      method: request.method,
+      status: out.status,
+      cache: "miss",
+      src,
+      origin: originHost,
+      format: "json",
+      mode: code ? "lexicon-code" : "lexicon-search",
+      target: lang || "lexicon",
+      strongs: Boolean(code),
+      grouped: false,
+      inline: false,
+      packCount: 0,
+      r2Reads: 0,
+      total: out.body.entry ? 1 : Array.isArray(out.body.entries) ? out.body.entries.length : 0,
+      ms: Date.now() - reqStart,
+      q: lexPreview,
+      err: classifyApiError(out.status, typeof out.body.error === "string" ? out.body.error : null),
     });
     if (cache && (resp.status === 200 || resp.status === 400 || resp.status === 404)) {
       const putP = cache.put(cacheKey, resp.clone());
@@ -1452,6 +1622,27 @@ export async function handlePublicLibraryApiRoute(
         ? decodeURIComponent(pathname.slice("/v1/library/interlinear/".length)).trim()
         : (url.searchParams.get("ref") ?? "").trim();
     if (!rawRef) {
+      emitLibraryTelemetry({
+        ev: "lib_api",
+        route: "interlinear",
+        method: request.method,
+        status: 400,
+        cache: "bypass",
+        src,
+        origin: originHost,
+        format: "json",
+        mode: "none",
+        target: "interlinear",
+        strongs: true,
+        grouped: false,
+        inline: false,
+        packCount: 0,
+        r2Reads: 0,
+        total: 0,
+        ms: Date.now() - reqStart,
+        q: "",
+        err: "bad_ref",
+      });
       return jsonResponse(
         { ok: false, error: "Missing Scripture reference. Use /v1/library/interlinear/ROM.8.28 or ?ref=ROM.8.28." },
         400,
@@ -1460,6 +1651,7 @@ export async function handlePublicLibraryApiRoute(
     }
 
     const parsedRef = parseRefWasm(rawRef);
+    const interPreview = sanitizeQueryPreview(parsedRef?.canonical ?? rawRef);
     const cache = getEdgeCache();
     const cacheKey = buildCanonicalCacheKey(
       url.origin,
@@ -1469,12 +1661,54 @@ export async function handlePublicLibraryApiRoute(
     if (cache) {
       const hit = await cache.match(cacheKey);
       if (hit) {
+        emitLibraryTelemetry({
+          ev: "lib_api",
+          route: "interlinear",
+          method: request.method,
+          status: hit.status,
+          cache: "hit",
+          src,
+          origin: originHost,
+          format: "json",
+          mode: "interlinear",
+          target: "interlinear",
+          strongs: true,
+          grouped: false,
+          inline: false,
+          packCount: 0,
+          r2Reads: 0,
+          total: 0,
+          ms: Date.now() - reqStart,
+          q: interPreview,
+          err: classifyApiError(hit.status),
+        });
         return request.method === "HEAD" ? new Response(null, { status: hit.status, headers: hit.headers }) : hit;
       }
     }
 
     const rl = await checkRateLimit(request, env, "get");
     if (!rl.ok) {
+      emitLibraryTelemetry({
+        ev: "lib_api",
+        route: "interlinear",
+        method: request.method,
+        status: 429,
+        cache: "bypass",
+        src,
+        origin: originHost,
+        format: "json",
+        mode: "none",
+        target: "interlinear",
+        strongs: true,
+        grouped: false,
+        inline: false,
+        packCount: 0,
+        r2Reads: 0,
+        total: 0,
+        ms: Date.now() - reqStart,
+        q: interPreview,
+        err: "rate_limit",
+      });
       return jsonResponse(
         { ok: false, error: "Rate limit exceeded. Slow down and retry.", retryAfter: rl.retryAfter },
         429,
@@ -1492,6 +1726,27 @@ export async function handlePublicLibraryApiRoute(
             : "no-store",
       "X-RateLimit-Limit": String(rl.limit),
     });
+    emitLibraryTelemetry({
+      ev: "lib_api",
+      route: "interlinear",
+      method: request.method,
+      status: out.status,
+      cache: "miss",
+      src,
+      origin: originHost,
+      format: "json",
+      mode: "interlinear",
+      target: "interlinear",
+      strongs: true,
+      grouped: false,
+      inline: false,
+      packCount: 0,
+      r2Reads: 0,
+      total: Array.isArray(out.body.verses) ? out.body.verses.length : 0,
+      ms: Date.now() - reqStart,
+      q: interPreview,
+      err: classifyApiError(out.status, typeof out.body.error === "string" ? out.body.error : null),
+    });
     if (cache && (resp.status === 200 || resp.status === 400 || resp.status === 404 || resp.status === 422)) {
       const putP = cache.put(cacheKey, resp.clone());
       if (ctx?.waitUntil) ctx.waitUntil(putP);
@@ -1506,11 +1761,53 @@ export async function handlePublicLibraryApiRoute(
     }
     const rawRefParam = decodeURIComponent(pathname.slice("/v1/library/passage/".length)).trim();
     if (!rawRefParam || rawRefParam.length > 80) {
+      emitLibraryTelemetry({
+        ev: "lib_api",
+        route: "passage",
+        method: request.method,
+        status: 400,
+        cache: "bypass",
+        src,
+        origin: originHost,
+        format: "json",
+        mode: "none",
+        target: "",
+        strongs: false,
+        grouped: false,
+        inline: false,
+        packCount: 0,
+        r2Reads: 0,
+        total: 0,
+        ms: Date.now() - reqStart,
+        q: sanitizeQueryPreview(rawRefParam),
+        err: "bad_ref",
+      });
       return jsonResponse({ ok: false, error: "Invalid passage reference." }, 400);
     }
 
     const parsedRef = parseRefWasm(rawRefParam);
     if (!parsedRef || !parsedRef.canonical) {
+      emitLibraryTelemetry({
+        ev: "lib_api",
+        route: "passage",
+        method: request.method,
+        status: 400,
+        cache: "bypass",
+        src,
+        origin: originHost,
+        format: "json",
+        mode: "none",
+        target: "",
+        strongs: false,
+        grouped: false,
+        inline: false,
+        packCount: 0,
+        r2Reads: 0,
+        total: 0,
+        ms: Date.now() - reqStart,
+        q: sanitizeQueryPreview(rawRefParam),
+        err: "bad_ref",
+      });
       return jsonResponse(
         { ok: false, error: `Unrecognized Scripture reference '${rawRefParam}'. Try e.g. ROM.8.28 or 'Romans 8:28-30'.` },
         400,
@@ -1538,12 +1835,54 @@ export async function handlePublicLibraryApiRoute(
     if (cache) {
       const hit = await cache.match(cacheKey);
       if (hit) {
+        emitLibraryTelemetry({
+          ev: "lib_api",
+          route: "passage",
+          method: request.method,
+          status: hit.status,
+          cache: "hit",
+          src,
+          origin: originHost,
+          format,
+          mode: "chapters",
+          target,
+          strongs: false,
+          grouped: false,
+          inline: false,
+          packCount: packs?.length ?? 0,
+          r2Reads: 0,
+          total: 0,
+          ms: Date.now() - reqStart,
+          q: parsedRef.canonical,
+          err: classifyApiError(hit.status),
+        });
         return request.method === "HEAD" ? new Response(null, { status: hit.status, headers: hit.headers }) : hit;
       }
     }
 
     const rl = await checkRateLimit(request, env, "get");
     if (!rl.ok) {
+      emitLibraryTelemetry({
+        ev: "lib_api",
+        route: "passage",
+        method: request.method,
+        status: 429,
+        cache: "bypass",
+        src,
+        origin: originHost,
+        format,
+        mode: "none",
+        target,
+        strongs: false,
+        grouped: false,
+        inline: false,
+        packCount: packs?.length ?? 0,
+        r2Reads: 0,
+        total: 0,
+        ms: Date.now() - reqStart,
+        q: parsedRef.canonical,
+        err: "rate_limit",
+      });
       return jsonResponse(
         { ok: false, error: "Rate limit exceeded. Slow down and retry.", retryAfter: rl.retryAfter },
         429,
@@ -1569,6 +1908,27 @@ export async function handlePublicLibraryApiRoute(
       "public, max-age=300, s-maxage=86400, stale-while-revalidate=604800",
       { "X-RateLimit-Limit": String(rl.limit) },
     );
+    emitLibraryTelemetry({
+      ev: "lib_api",
+      route: "passage",
+      method: request.method,
+      status: resp.status,
+      cache: "miss",
+      src,
+      origin: originHost,
+      format,
+      mode: exec.meta?.mode ?? "none",
+      target: exec.result?.target ?? target,
+      strongs: false,
+      grouped: false,
+      inline: false,
+      packCount: packs?.length ?? 0,
+      r2Reads: exec.meta?.r2Reads ?? 0,
+      total: exec.result?.totalBeforeLimit ?? 0,
+      ms: Date.now() - reqStart,
+      q: parsedRef.canonical,
+      err: classifyApiError(resp.status, exec.error),
+    });
 
     if (cache && (resp.status === 200 || resp.status === 400 || resp.status === 422)) {
       const putP = cache.put(cacheKey, resp.clone());
@@ -1586,6 +1946,9 @@ export async function handlePublicLibraryApiRoute(
       const limitParam = url.searchParams.get("limit");
       const limit = limitParam ? clampLimit(limitParam) : undefined;
       const format = resolveFormat(url.searchParams.get("format"), request.headers.get("accept"));
+      const qPreview = sanitizeQueryPreview(q);
+      const hasStrongs = /\bstrongs\b/i.test(q);
+      const hasGroupBy = /\bgroup\s+by\b/i.test(q);
 
       const cache = getEdgeCache();
       const cacheKey = buildCanonicalCacheKey(url.origin, "/v1/library/query", [
@@ -1598,12 +1961,54 @@ export async function handlePublicLibraryApiRoute(
       if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength) {
         const hit = await cache.match(cacheKey);
         if (hit) {
+          emitLibraryTelemetry({
+            ev: "lib_api",
+            route: "query",
+            method: request.method,
+            status: hit.status,
+            cache: "hit",
+            src,
+            origin: originHost,
+            format,
+            mode: "cached",
+            target: q.split(/\s+/)[0]?.toLowerCase() ?? "",
+            strongs: hasStrongs,
+            grouped: hasGroupBy,
+            inline: false,
+            packCount: packs?.length ?? 0,
+            r2Reads: 0,
+            total: 0,
+            ms: Date.now() - reqStart,
+            q: qPreview,
+            err: classifyApiError(hit.status),
+          });
           return request.method === "HEAD" ? new Response(null, { status: hit.status, headers: hit.headers }) : hit;
         }
       }
 
       const rl = await checkRateLimit(request, env, "get");
       if (!rl.ok) {
+        emitLibraryTelemetry({
+          ev: "lib_api",
+          route: "query",
+          method: request.method,
+          status: 429,
+          cache: "bypass",
+          src,
+          origin: originHost,
+          format,
+          mode: "none",
+          target: "",
+          strongs: hasStrongs,
+          grouped: hasGroupBy,
+          inline: false,
+          packCount: packs?.length ?? 0,
+          r2Reads: 0,
+          total: 0,
+          ms: Date.now() - reqStart,
+          q: qPreview,
+          err: "rate_limit",
+        });
         return jsonResponse(
           { ok: false, error: "Rate limit exceeded. Slow down and retry.", retryAfter: rl.retryAfter },
           429,
@@ -1624,6 +2029,27 @@ export async function handlePublicLibraryApiRoute(
         "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400",
         { "X-RateLimit-Limit": String(rl.limit) },
       );
+      emitLibraryTelemetry({
+        ev: "lib_api",
+        route: "query",
+        method: request.method,
+        status: resp.status,
+        cache: "miss",
+        src,
+        origin: originHost,
+        format,
+        mode: exec.meta?.mode ?? "none",
+        target: exec.result?.target ?? "",
+        strongs: hasStrongs,
+        grouped: Boolean(exec.result?.groupBy ?? hasGroupBy),
+        inline: false,
+        packCount: packs?.length ?? 0,
+        r2Reads: exec.meta?.r2Reads ?? 0,
+        total: exec.result?.totalBeforeLimit ?? 0,
+        ms: Date.now() - reqStart,
+        q: qPreview,
+        err: classifyApiError(resp.status, exec.error),
+      });
 
       if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength && (resp.status === 200 || resp.status === 400 || resp.status === 422)) {
         const putP = cache.put(cacheKey, resp.clone());
@@ -1635,6 +2061,27 @@ export async function handlePublicLibraryApiRoute(
     if (request.method === "POST") {
       const rl = await checkRateLimit(request, env, "post");
       if (!rl.ok) {
+        emitLibraryTelemetry({
+          ev: "lib_api",
+          route: "query",
+          method: "POST",
+          status: 429,
+          cache: "bypass",
+          src,
+          origin: originHost,
+          format: "json",
+          mode: "none",
+          target: "",
+          strongs: false,
+          grouped: false,
+          inline: false,
+          packCount: 0,
+          r2Reads: 0,
+          total: 0,
+          ms: Date.now() - reqStart,
+          q: "",
+          err: "rate_limit",
+        });
         return jsonResponse(
           { ok: false, error: "Rate limit exceeded for POST /v1/library/query. Use cacheable GET for public queries or slow down.", retryAfter: rl.retryAfter },
           429,
@@ -1644,6 +2091,27 @@ export async function handlePublicLibraryApiRoute(
 
       const rawBody = await request.text();
       if (new TextEncoder().encode(rawBody).length > LIBRARY_API_LIMITS.maxPostBodyBytes) {
+        emitLibraryTelemetry({
+          ev: "lib_api",
+          route: "query",
+          method: "POST",
+          status: 413,
+          cache: "bypass",
+          src,
+          origin: originHost,
+          format: "json",
+          mode: "none",
+          target: "",
+          strongs: false,
+          grouped: false,
+          inline: true,
+          packCount: 0,
+          r2Reads: 0,
+          total: 0,
+          ms: Date.now() - reqStart,
+          q: "",
+          err: "oversized_413",
+        });
         return jsonResponse(
           {
             ok: false,
@@ -1658,10 +2126,52 @@ export async function handlePublicLibraryApiRoute(
       try {
         const parsed = JSON.parse(rawBody);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          emitLibraryTelemetry({
+            ev: "lib_api",
+            route: "query",
+            method: "POST",
+            status: 400,
+            cache: "bypass",
+            src,
+            origin: originHost,
+            format: "json",
+            mode: "none",
+            target: "",
+            strongs: false,
+            grouped: false,
+            inline: false,
+            packCount: 0,
+            r2Reads: 0,
+            total: 0,
+            ms: Date.now() - reqStart,
+            q: "",
+            err: "bad_json",
+          });
           return jsonResponse({ ok: false, error: "Body must be a JSON object." }, 400);
         }
         body = parsed as Record<string, unknown>;
       } catch {
+        emitLibraryTelemetry({
+          ev: "lib_api",
+          route: "query",
+          method: "POST",
+          status: 400,
+          cache: "bypass",
+          src,
+          origin: originHost,
+          format: "json",
+          mode: "none",
+          target: "",
+          strongs: false,
+          grouped: false,
+          inline: false,
+          packCount: 0,
+          r2Reads: 0,
+          total: 0,
+          ms: Date.now() - reqStart,
+          q: "",
+          err: "bad_json",
+        });
         return jsonResponse({ ok: false, error: "Invalid JSON body." }, 400);
       }
 
@@ -1670,6 +2180,7 @@ export async function handlePublicLibraryApiRoute(
       const packs = parsePacksList(body.packs);
       const category = typeof body.category === "string" ? body.category.trim().toLowerCase() || null : null;
       const inlineLeaf = typeof body.leaf === "string" ? body.leaf : null;
+      const hasInline = Boolean(inlineLeaf && inlineLeaf.trim().length > 0);
       const limit = body.limit !== undefined ? clampLimit(body.limit) : undefined;
       const format = resolveFormat(
         typeof body.format === "string" ? body.format : url.searchParams.get("format"),
@@ -1685,7 +2196,29 @@ export async function handlePublicLibraryApiRoute(
         limit,
         includeSourceFiles: format === "leaf",
       });
-      return buildExecutionResponse(exec, format, "no-store", { "X-RateLimit-Limit": String(rl.limit) });
+      const resp = buildExecutionResponse(exec, format, "no-store", { "X-RateLimit-Limit": String(rl.limit) });
+      emitLibraryTelemetry({
+        ev: "lib_api",
+        route: "query",
+        method: "POST",
+        status: resp.status,
+        cache: "bypass",
+        src,
+        origin: originHost,
+        format,
+        mode: exec.meta?.mode ?? "none",
+        target: exec.result?.target ?? "",
+        strongs: /\bstrongs\b/i.test(query),
+        grouped: Boolean(exec.result?.groupBy ?? /\bgroup\s+by\b/i.test(query)),
+        inline: hasInline,
+        packCount: packs?.length ?? 0,
+        r2Reads: exec.meta?.r2Reads ?? 0,
+        total: exec.result?.totalBeforeLimit ?? 0,
+        ms: Date.now() - reqStart,
+        q: sanitizeQueryPreview(query),
+        err: classifyApiError(resp.status, exec.error),
+      });
+      return resp;
     }
 
     return jsonResponse({ ok: false, error: "Method Not Allowed" }, 405, { Allow: "GET, POST, HEAD, OPTIONS" });

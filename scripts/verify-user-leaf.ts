@@ -22,6 +22,7 @@ import {
 } from "../worker/cold-backup";
 import { applyLeafMutations, createInitialUserLeaf, projectUserSnapshot, userActorFromName } from "../worker/user-leaf-codec";
 import { resetLibraryApiCachesForTest } from "../worker/library-api";
+import { setLibraryTelemetrySinkForTest, type LibraryTelemetryEvent } from "../worker/library-telemetry";
 import { PRESETS } from "../src/core/presets";
 import { UserLeafDO, UserLeafEngine } from "../worker/user-leaf";
 import {
@@ -5193,6 +5194,126 @@ async function run() {
         verseLeafText.includes("tr BSB") &&
         !verseLeafText.includes("note: [by source:interleaf-library]"),
       `verses format=leaf must stamp source:bsb and tr BSB instead of source:interleaf-library; got:\n${verseLeafText}`,
+    );
+
+    // 22m. Privacy-preserving structured observability telemetry (`lib_api`, `mcp_pub`, `ql_ui`)
+    const capturedTelemetry: LibraryTelemetryEvent[] = [];
+    setLibraryTelemetrySinkForTest((ev) => capturedTelemetry.push(ev));
+    try {
+      const telGetRes = await workerDefault.fetch(
+        new Request(
+          `https://interleaf.bible/v1/library/query?format=leaf&q=${encodeURIComponent("verses where ref in ROM.8 and strongs = G4151")}`,
+          { headers: { "X-Interleaf-Source": "ql-custom", Origin: "https://example.org" } },
+        ),
+        mockEnv,
+      );
+      assert(telGetRes.status === 200, "telemetry GET query must succeed");
+
+      const secretNoteText = "TOP_SECRET_PERSONAL_JOURNAL_TEXT_DO_NOT_LOG";
+      const telPostRes = await workerDefault.fetch(
+        new Request("https://interleaf.bible/v1/library/query", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Interleaf-Source": "ql-custom" },
+          body: JSON.stringify({
+            query: "notes where ref in ROM.8.28",
+            packs: ["john-calvin"],
+            leaf: `v11n eng\nby human:dylan\n\n@ROM.8.28\n  note: #private\n    ${secretNoteText}\n`,
+          }),
+        }),
+        mockEnv,
+      );
+      assert(telPostRes.status === 200, "telemetry POST overlay query must succeed");
+
+      const telUnboundedRes = await workerDefault.fetch(
+        new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where text contains "grace"')}`),
+        mockEnv,
+      );
+      assert(telUnboundedRes.status === 422, "telemetry unbounded query must return 422");
+
+      const telMcpInit = await workerDefault.fetch(
+        new Request("https://interleaf.bible/mcp/public", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 10,
+            method: "initialize",
+            params: { protocolVersion: "2025-06-18", clientInfo: { name: "claude-ai", version: "1.0" } },
+          }),
+        }),
+        mockEnv,
+      );
+      assert(telMcpInit.status === 200, "telemetry MCP initialize must return 200");
+
+      const telMcpCall = await workerDefault.fetch(
+        new Request("https://interleaf.bible/mcp/public", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "User-Agent": "Claude/1.0" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 11,
+            method: "tools/call",
+            params: {
+              name: "library_query",
+              arguments: {
+                query: "notes where ref in ROM.8.28",
+                packs: ["john-calvin"],
+                leaf: `v11n eng\nby human:dylan\n\n@ROM.8.28\n  note:\n    ${secretNoteText}\n`,
+              },
+            },
+          }),
+        }),
+        mockEnv,
+      );
+      assert(telMcpCall.status === 200, "telemetry MCP tools/call must return 200");
+
+      const uiOkRes = await workerDefault.fetch(
+        new Request("https://interleaf.bible/v1/library/event?a=copy_agent_snippet&d=claude", {
+          method: "POST",
+          headers: { Origin: "https://interleaf.bible" },
+        }),
+        mockEnv,
+      );
+      assert(uiOkRes.status === 204, "POST /v1/library/event must return 204");
+
+      const uiBadRes = await workerDefault.fetch(
+        new Request("https://interleaf.bible/v1/library/event?a=unknown_evil_action", { method: "POST" }),
+        mockEnv,
+      );
+      assert(uiBadRes.status === 204, "unknown /v1/library/event action must still return 204 silently");
+    } finally {
+      setLibraryTelemetrySinkForTest(null);
+    }
+
+    assert(
+      !JSON.stringify(capturedTelemetry).includes("TOP_SECRET_PERSONAL_JOURNAL_TEXT_DO_NOT_LOG"),
+      "telemetry must never log private inline .leaf note contents",
+    );
+    const getEv = capturedTelemetry.find((e) => e.ev === "lib_api" && e.method === "GET" && e.status === 200);
+    assert(
+      getEv?.ev === "lib_api" &&
+        getEv.src === "ql-custom" &&
+        getEv.origin === "example.org" &&
+        getEv.format === "leaf" &&
+        getEv.strongs === true &&
+        getEv.mode === "corpus",
+      `lib_api GET telemetry must record src, origin, format, strongs, and mode; got ${JSON.stringify(getEv)}`,
+    );
+    const postEv = capturedTelemetry.find((e) => e.ev === "lib_api" && e.method === "POST");
+    assert(postEv?.ev === "lib_api" && postEv.inline === true && postEv.packCount === 1, "lib_api POST telemetry must record inline=true and packCount");
+    const errEv = capturedTelemetry.find((e) => e.ev === "lib_api" && e.status === 422);
+    assert(errEv?.ev === "lib_api" && errEv.err === "unbounded_422" && errEv.q.includes("grace"), "lib_api 422 telemetry must capture err bucket and query");
+    const mcpInitEv = capturedTelemetry.find((e) => e.ev === "mcp_pub" && e.rpcMethod === "initialize");
+    assert(mcpInitEv?.ev === "mcp_pub" && mcpInitEv.clientName === "claude-ai", "mcp_pub initialize must record clientInfo.name");
+    const mcpCallEv = capturedTelemetry.find((e) => e.ev === "mcp_pub" && e.rpcMethod === "tools/call");
+    assert(
+      mcpCallEv?.ev === "mcp_pub" && mcpCallEv.tool === "library_query" && mcpCallEv.ok && mcpCallEv.inline === true && mcpCallEv.clientName === "claude",
+      `mcp_pub tools/call must record tool, ok, inline, and UA client class; got ${JSON.stringify(mcpCallEv)}`,
+    );
+    const uiEvs = capturedTelemetry.filter((e) => e.ev === "ql_ui");
+    assert(
+      uiEvs.length === 1 && uiEvs[0]?.ev === "ql_ui" && uiEvs[0].action === "copy_agent_snippet" && uiEvs[0].detail === "claude",
+      `ql_ui telemetry must accept only allowlisted actions; got ${JSON.stringify(uiEvs)}`,
     );
   }
 
