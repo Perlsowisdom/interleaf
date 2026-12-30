@@ -5805,7 +5805,69 @@ async function run() {
           fallbackBody.meta?.engine === "interleaf-core-wasm",
         `Blood 503 must fall back seamlessly to WASM; got status=${fallbackRes.status}, engine=${fallbackBody.meta?.engine}`,
       );
+
+      // Unscoped rare Strong's query (`<= 12` chapters) ALSO succeeds on edge WASM fallback (no 422!)
+      const strongsFallbackRes = await workerDefault.fetch(
+        new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent("notes where strongs = G4151 group by by")}`),
+        bloodEnv,
+      );
+      const strongsFallbackBody = (await strongsFallbackRes.json()) as {
+        ok?: boolean;
+        total?: number;
+        meta?: { engine?: string; mode?: string; chapters?: string[] };
+      };
+      assert(
+        strongsFallbackRes.status === 200 &&
+          strongsFallbackBody.ok === true &&
+          strongsFallbackBody.meta?.engine === "interleaf-core-wasm" &&
+          strongsFallbackBody.meta?.mode === "chapters" &&
+          (strongsFallbackBody.meta?.chapters?.length ?? 0) > 0,
+        `Unscoped Strong's fallback must resolve chapters in edge WASM; got status=${strongsFallbackRes.status}, body=${JSON.stringify(strongsFallbackBody)}`,
+      );
+
+      // True unbounded 422 MUST return Cache-Control: no-store so transient fallback never poisons CDN cache
+      const unbounded422Res = await workerDefault.fetch(
+        new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where text contains "grace"')}`),
+        bloodEnv,
+      );
+      assert(
+        unbounded422Res.status === 422 && unbounded422Res.headers.get("cache-control") === "no-store",
+        `422 fallback must send Cache-Control: no-store; got status=${unbounded422Res.status}, cc=${unbounded422Res.headers.get("cache-control")}`,
+      );
       bloodFail = false;
+
+      // When container returns 503 X-Blood-Status: warming on a container-only query that would
+      // otherwise 422 in edge WASM, Worker retries once with X-Wait-Ready: 1 and serves 200 OK
+      let waitReadyRetries = 0;
+      const warmingEnv = {
+        ...mockEnv,
+        BLOOD_QL_DO: {
+          idFromName: (name: string) => name,
+          get: () => ({
+            fetch: async (req: Request) => {
+              if (req.headers.get("x-wait-ready") === "1") {
+                waitReadyRetries += 1;
+                return new Response(JSON.stringify(bloodSamplePayload), {
+                  status: 200,
+                  headers: { "content-type": "application/json", "x-query-us": "2100", "x-engine": "interleaf-core-rust" },
+                });
+              }
+              return new Response(JSON.stringify({ ok: false, error: "warming" }), {
+                status: 503,
+                headers: { "content-type": "application/json", "x-blood-status": "warming", "cache-control": "no-store" },
+              });
+            },
+          }),
+        },
+      };
+      const warmingRetryRes = await workerDefault.fetch(
+        new Request(`https://interleaf.bible/v1/library/query?q=${encodeURIComponent('notes where text contains "grace"')}`),
+        warmingEnv,
+      );
+      assert(
+        warmingRetryRes.status === 200 && waitReadyRetries === 1,
+        `Container warming on container-only query must retry once with X-Wait-Ready: 1 and return 200; got status=${warmingRetryRes.status}, retries=${waitReadyRetries}`,
+      );
 
       // MCP / executePublicLibraryQuery escalates unbounded whole-Bible WASM 422 queries to Blood
       const mcpUnboundedRes = await workerDefault.fetch(

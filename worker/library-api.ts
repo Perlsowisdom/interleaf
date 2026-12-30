@@ -771,6 +771,19 @@ function normalizeStrongsToken(raw: string): string | null {
   return m ? `${m[1]}${m[2]}` : null;
 }
 
+function extractPositiveStrongsCodes(whereExpr: string): string[] {
+  if (!whereExpr.trim() || /\b(?:or|not|links)\b|!=|!~|->|--|<->/i.test(whereExpr)) {
+    return [];
+  }
+  const codes: string[] = [];
+  const strongsRe = /\bstrongs\s*=\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9]+))/gi;
+  for (const m of whereExpr.matchAll(strongsRe)) {
+    const norm = normalizeStrongsToken(m[1] ?? m[2] ?? m[3] ?? "");
+    if (norm && !codes.includes(norm)) codes.push(norm);
+  }
+  return codes;
+}
+
 function computeNarrowedVersesByChapter(
   target: string,
   whereExpr: string,
@@ -1469,13 +1482,90 @@ async function executePublicLibraryQueryWasm(
   }
 
   // Mode 2: Chapter-sharded evaluation (1 cached shard per chapter, covers ALL packs!)
+  // Also auto-resolves unscoped positive `strongs = Gxxxx/Hxxxx` queries (e.g. `G4309` = 4 ch,
+  // `G3439` = 7 ch) to their exact matching chapters via the already-loaded BSB+Strong's corpus
+  // so rare-word cross-pack queries succeed in edge WASM fallback without requiring `ref in ...`.
+  let resolvedChapters = hints.chapters;
+  let strongsDerivedVersesByCh: Map<string, Set<number>> | null = null;
   if (
     chapterIdx &&
     !hints.hasWideScope &&
-    hints.chapters.length > 0 &&
-    hints.chapters.length <= LIBRARY_API_LIMITS.maxChaptersPerQuery
+    resolvedChapters.length === 0 &&
+    corpusLoaded &&
+    parts.target !== "chains" &&
+    !hasExplicitPackOrCat
   ) {
-    const existingChapters = hints.chapters.filter((ch) => Boolean(chapterIdx.chapters[ch]));
+    const reqStrongs = extractPositiveStrongsCodes(parts.whereExpr);
+    if (reqStrongs.length > 0) {
+      const probeQuery = `verses where ${reqStrongs.map((c) => `strongs = ${c}`).join(" and ")} limit ${LIBRARY_API_LIMITS.maxLimit}`;
+      const probeRes = evaluateQueryFilesWasm([{ name: "corpus.leaf", source: "v11n eng\n" }], probeQuery);
+      if (probeRes.ok && probeRes.totalBeforeLimit <= LIBRARY_API_LIMITS.maxLimit) {
+        const bookAllow = hints.books.length > 0 ? new Set(hints.books) : null;
+        const derivedCh: string[] = [];
+        const derivedVerses = new Map<string, Set<number>>();
+        for (const item of probeRes.items) {
+          const refParts = item.ref.split(".");
+          if (refParts.length < 3) continue;
+          const bk = refParts[0]!;
+          if (bookAllow && !bookAllow.has(bk)) continue;
+          const chKey = `${bk}.${refParts[1]!}`;
+          const verseNum = Number(refParts[2]);
+          let vset = derivedVerses.get(chKey);
+          if (!vset) {
+            vset = new Set<number>();
+            derivedVerses.set(chKey, vset);
+            derivedCh.push(chKey);
+          }
+          if (Number.isFinite(verseNum)) vset.add(verseNum);
+        }
+        if (derivedCh.length === 0) {
+          return {
+            status: 200,
+            query: effectiveQuery,
+            result: {
+              ok: true,
+              target: parts.target,
+              groupBy: parts.groupBy,
+              orderBy: parts.orderBy,
+              limit: effectiveLimit,
+              total: 0,
+              totalBeforeLimit: 0,
+              count: 0,
+              items: [],
+            },
+            ...(params.includeSourceFiles ? { sourceFiles: [] } : {}),
+            groups: [],
+            meta: {
+              engine: "interleaf-core-wasm",
+              mode: "chapters",
+              chapters: [],
+              packsScanned: 0,
+              r2Reads: corpusReads,
+              rawBytesEvaluated: 0,
+              elapsedMs: Date.now() - t0,
+              ioMs,
+              wasmMs: 0,
+              shardCache: "none",
+              corpusLoaded: true,
+              limits: LIBRARY_API_LIMITS,
+            },
+          };
+        }
+        if (derivedCh.length <= LIBRARY_API_LIMITS.maxChaptersPerQuery) {
+          resolvedChapters = derivedCh;
+          strongsDerivedVersesByCh = derivedVerses;
+        }
+      }
+    }
+  }
+
+  if (
+    chapterIdx &&
+    !hints.hasWideScope &&
+    resolvedChapters.length > 0 &&
+    resolvedChapters.length <= LIBRARY_API_LIMITS.maxChaptersPerQuery
+  ) {
+    const existingChapters = resolvedChapters.filter((ch) => Boolean(chapterIdx.chapters[ch]));
     const estimatedBytes = existingChapters.reduce(
       (sum, ch) => sum + (chapterIdx.chapters[ch]?.rawBytes ?? 0),
       0,
@@ -1508,12 +1598,13 @@ async function executePublicLibraryQueryWasm(
       ioMs += Date.now() - tIoExtra0;
     }
 
-    const narrowedVersesByCh = computeNarrowedVersesByChapter(
-      parts.target,
-      parts.whereExpr,
-      existingChapters,
-      corpusRes.chapterTsv,
-    );
+    const narrowedVersesByCh =
+      computeNarrowedVersesByChapter(
+        parts.target,
+        parts.whereExpr,
+        existingChapters,
+        corpusRes.chapterTsv,
+      ) ?? strongsDerivedVersesByCh;
 
     const files: { name: string; source: string }[] = [];
     let rawBytesEvaluated = 0;
@@ -1835,7 +1926,9 @@ function buildExecutionResponse(
       },
       exec.status,
       {
-        "Cache-Control": exec.status === 400 || exec.status === 404 || exec.status === 422 ? "public, max-age=300" : "no-store",
+        // Never cache 422: a transient container rollover fallback can yield a WASM 422, and
+        // caching it at the CDN edge would poison valid container-backed queries for hours.
+        "Cache-Control": exec.status === 400 || exec.status === 404 ? "public, max-age=300" : "no-store",
         ...extraHeaders,
       },
     );
@@ -1878,7 +1971,8 @@ function buildExecutionResponse(
   );
 }
 
-const BLOOD_QL_TIMEOUT_MS = 1_800;
+const BLOOD_QL_TIMEOUT_MS = 4_500;
+const BLOOD_QL_WARMUP_TIMEOUT_MS = 6_000;
 
 /**
  * Dual-engine routing between edge-local WASM (`interleaf-core-wasm`) and the persistent
@@ -1916,30 +2010,39 @@ function isLibraryContainerEligible(
   return true;
 }
 
+type ContainerTryResult =
+  | { readonly ok: true; readonly response: Response; readonly elapsedMs: number; readonly serverUs: number }
+  | { readonly ok: false; readonly warming: boolean };
+
 async function tryBloodQlContainer(
   env: LibraryApiEnv,
   pathAndQuery: string,
   cacheControl: string,
   rateLimit: number,
-): Promise<{ response: Response; elapsedMs: number; serverUs: number } | null> {
+  opts: { readonly waitReady?: boolean } = {},
+): Promise<ContainerTryResult> {
   const ns = env.BLOOD_QL_DO;
-  if (!ns) return null;
+  if (!ns) return { ok: false, warming: false };
 
   const t0 = Date.now();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), BLOOD_QL_TIMEOUT_MS);
+  const timeoutMs = opts.waitReady ? BLOOD_QL_WARMUP_TIMEOUT_MS : BLOOD_QL_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const stub = ns.get(ns.idFromName("primary"), { locationHint: "enam" });
+    const reqHeaders: Record<string, string> = { Accept: "application/json" };
+    if (opts.waitReady) reqHeaders["X-Wait-Ready"] = "1";
     const upstream = await stub.fetch(
       new Request(`https://blood-ql.internal${pathAndQuery}`, {
         method: "GET",
-        headers: { Accept: "application/json" },
+        headers: reqHeaders,
         signal: controller.signal,
       }),
     );
     if (!upstream.ok) {
+      const warming = upstream.status === 503 && upstream.headers.get("x-blood-status") === "warming";
       await upstream.arrayBuffer().catch(() => {});
-      return null;
+      return { ok: false, warming };
     }
     const elapsedMs = Date.now() - t0;
     const serverUs = Number(upstream.headers.get("x-query-us") ?? "0") || 0;
@@ -1958,9 +2061,9 @@ async function tryBloodQlContainer(
         Vary: "Accept",
       }),
     });
-    return { response, elapsedMs, serverUs };
+    return { ok: true, response, elapsedMs, serverUs };
   } catch {
-    return null;
+    return { ok: false, warming: false };
   } finally {
     clearTimeout(timer);
   }
@@ -1981,13 +2084,13 @@ async function tryBloodExecutionFallback(
   if (params.limit) qs.set("limit", String(params.limit));
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), BLOOD_QL_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), BLOOD_QL_WARMUP_TIMEOUT_MS);
   try {
     const stub = ns.get(ns.idFromName("primary"), { locationHint: "enam" });
     const upstream = await stub.fetch(
       new Request(`https://blood-ql.internal/v1/library/query?${qs.toString()}`, {
         method: "GET",
-        headers: { Accept: "application/json" },
+        headers: { Accept: "application/json", "X-Wait-Ready": "1" },
         signal: controller.signal,
       }),
     );
@@ -2445,7 +2548,7 @@ export async function handlePublicLibraryApiRoute(
       "Cache-Control":
         out.status === 200
           ? "public, max-age=300, s-maxage=86400, stale-while-revalidate=604800"
-          : out.status === 400 || out.status === 404 || out.status === 422
+          : out.status === 400 || out.status === 404
             ? "public, max-age=300"
             : "no-store",
       "X-RateLimit-Limit": String(rl.limit),
@@ -2471,7 +2574,7 @@ export async function handlePublicLibraryApiRoute(
       q: interPreview,
       err: classifyApiError(out.status, typeof out.body.error === "string" ? out.body.error : null),
     });
-    if (cache && (resp.status === 200 || resp.status === 400 || resp.status === 404 || resp.status === 422)) {
+    if (cache && (resp.status === 200 || resp.status === 400 || resp.status === 404)) {
       const putP = cache.put(cacheKey, resp.clone());
       if (ctx?.waitUntil) ctx.waitUntil(putP);
     }
@@ -2558,7 +2661,7 @@ export async function handlePublicLibraryApiRoute(
     ]);
     if (cache) {
       const hit = await cache.match(cacheKey);
-      if (hit) {
+      if (hit && hit.status === 200) {
         emitLibraryTelemetry({
           ev: "lib_api",
           route: "passage",
@@ -2634,7 +2737,7 @@ export async function handlePublicLibraryApiRoute(
         passageCacheControl,
         rl.limit,
       );
-      if (blood) {
+      if (blood.ok) {
         emitLibraryTelemetry({
           ev: "lib_api",
           route: "passage",
@@ -2704,7 +2807,7 @@ export async function handlePublicLibraryApiRoute(
       err: classifyApiError(resp.status, exec.error),
     });
 
-    if (cache && (resp.status === 200 || resp.status === 400 || resp.status === 422)) {
+    if (cache && resp.status === 200) {
       const putP = cache.put(cacheKey, resp.clone());
       if (ctx?.waitUntil) ctx.waitUntil(putP);
     }
@@ -2736,7 +2839,8 @@ export async function handlePublicLibraryApiRoute(
     ]);
     if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength) {
       const hit = await cache.match(cacheKey);
-      if (hit) {
+      // Only serve cached 200 responses so any stale/poisoned 422 is immediately bypassed and replaced.
+      if (hit && hit.status === 200) {
         emitLibraryTelemetry({
           ev: "lib_api",
           route: "query",
@@ -2793,18 +2897,21 @@ export async function handlePublicLibraryApiRoute(
     }
 
     const queryCacheControl = "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400";
+    let containerQs: string | null = null;
+    let containerWarming = false;
     if (isLibraryContainerEligible(q, format, packs)) {
       const qs = new URLSearchParams({ q });
       if (packs && packs.length > 0) qs.set("packs", packs.join(","));
       if (category) qs.set("category", category);
       if (limit) qs.set("limit", String(limit));
+      containerQs = `/v1/library/query?${qs.toString()}`;
       const blood = await tryBloodQlContainer(
         env,
-        `/v1/library/query?${qs.toString()}`,
+        containerQs,
         queryCacheControl,
         rl.limit,
       );
-      if (blood) {
+      if (blood.ok) {
         emitLibraryTelemetry({
           ev: "lib_api",
           route: "query",
@@ -2834,6 +2941,7 @@ export async function handlePublicLibraryApiRoute(
           ? new Response(null, { status: blood.response.status, headers: blood.response.headers })
           : blood.response;
       }
+      containerWarming = blood.warming;
     }
 
     const exec = await executePublicLibraryQuery(env, {
@@ -2846,6 +2954,45 @@ export async function handlePublicLibraryApiRoute(
       waitUntil,
       skipBloodFallback: true,
     });
+
+    // If edge WASM rejected a container-only query with 422 solely because the container was
+    // mid-rollout (`warming`), wait briefly for the 70ms Rust server to finish booting and serve 200.
+    if (exec.status === 422 && containerWarming && containerQs) {
+      const waited = await tryBloodQlContainer(env, containerQs, queryCacheControl, rl.limit, {
+        waitReady: true,
+      });
+      if (waited.ok) {
+        emitLibraryTelemetry({
+          ev: "lib_api",
+          route: "query",
+          method: request.method,
+          status: 200,
+          cache: "miss",
+          src,
+          origin: originHost,
+          format,
+          mode: "blood",
+          target: q.split(/\s+/)[0]?.toLowerCase() ?? "",
+          strongs: hasStrongs,
+          grouped: hasGroupBy,
+          inline: false,
+          packCount: packs?.length ?? 0,
+          r2Reads: 0,
+          total: 0,
+          ms: Date.now() - reqStart,
+          q: qPreview,
+          err: classifyApiError(200),
+        });
+        if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength) {
+          const putP = cache.put(cacheKey, waited.response.clone());
+          if (ctx?.waitUntil) ctx.waitUntil(putP);
+        }
+        return request.method === "HEAD"
+          ? new Response(null, { status: waited.response.status, headers: waited.response.headers })
+          : waited.response;
+      }
+    }
+
     const resp = buildExecutionResponse(
       exec,
       format,
@@ -2874,7 +3021,7 @@ export async function handlePublicLibraryApiRoute(
       err: classifyApiError(resp.status, exec.error),
     });
 
-    if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength && (resp.status === 200 || resp.status === 400 || resp.status === 422)) {
+    if (cache && q.length <= LIBRARY_API_LIMITS.maxQueryLength && resp.status === 200) {
       const putP = cache.put(cacheKey, resp.clone());
       if (ctx?.waitUntil) ctx.waitUntil(putP);
     }

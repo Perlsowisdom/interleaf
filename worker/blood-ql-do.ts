@@ -180,8 +180,11 @@ export class BloodQlDO {
     }
 
     // Fail-fast on cold boot/rollout: kick off background warmup and immediately return 503 (<1ms)
-    // so the Worker serves the user in ~50ms via edge WASM instead of stalling 3s for VM boot.
-    if (reqUrl.pathname !== "/health" && !container.running) {
+    // so the Worker serves edge-capable queries in ~50ms via WASM instead of stalling for VM boot.
+    // Callers retrying a container-only query that would otherwise 422 on WASM pass `X-Wait-Ready: 1`
+    // to wait briefly for the 70ms Rust server to come up and avoid returning a transient 422.
+    const waitReady = request.headers.get("x-wait-ready") === "1";
+    if (reqUrl.pathname !== "/health" && !container.running && !waitReady) {
       this.ready = false;
       this.ctx.waitUntil?.(this.ensureReady().catch(() => {}));
       return new Response(JSON.stringify({ ok: false, error: "Blood QL container warming in background." }), {
@@ -195,7 +198,7 @@ export class BloodQlDO {
     }
 
     let port: BloodContainerFetcherLike;
-    if (reqUrl.pathname === "/health") {
+    if (reqUrl.pathname === "/health" || (!container.running && waitReady)) {
       try {
         const readyP = this.ensureReady();
         this.ctx.waitUntil?.(readyP.catch(() => {}));
@@ -221,6 +224,7 @@ export class BloodQlDO {
     const targetUrl = `http://container${reqUrl.pathname}${reqUrl.search}`;
     const headers = new Headers(request.headers);
     headers.delete("host");
+    headers.delete("x-wait-ready");
     const forwarded = new Request(targetUrl, {
       method: request.method,
       headers,
