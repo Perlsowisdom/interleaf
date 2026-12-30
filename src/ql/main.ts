@@ -9,7 +9,7 @@
  */
 
 import "./ql.css";
-import { splitNoteEmphasis } from "../core/highlight";
+import { splitNoteEmphasis } from "../core/note-emphasis";
 import { callWasm, initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
 import {
   buildCopySnippet,
