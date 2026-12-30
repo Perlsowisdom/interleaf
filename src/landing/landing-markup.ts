@@ -851,13 +851,15 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
             <div class="il-eco-cell">
               <div class="il-eco-head">
                 <h3 class="il-eco-title">Open .leaf Library</h3>
-                <span class="il-eco-meta">49 packs · 0 errors</span>
+                <span class="il-eco-meta">54 packs · 0 errors</span>
               </div>
               <p class="il-eco-copy">
-                Open-licensed commentaries, Church Fathers, historic creeds, and 341k TSK cross-references—ready to mount as read-only <code>.leaf</code> overlays or fetch via Brotli-11 CDN.
+                Open-licensed commentaries, Church Fathers, Rashi, historic creeds, and 408k cross-references—ready as read-only <code>.leaf</code> packs or via keyless HTTP &amp; MCP.
               </p>
               <div class="il-eco-links">
-                <a href="/docs/workflows/single-and-multi-file#open-leaf-library">Library docs</a>
+                <a href="/docs/automate/library-api">API docs</a>
+                <span aria-hidden="true">·</span>
+                <a href="/ql">Live explorer</a>
                 <span aria-hidden="true">·</span>
                 <a href="https://github.com/dpshde/interleaf-library" rel="noreferrer">GitHub</a>
                 <span aria-hidden="true">·</span>

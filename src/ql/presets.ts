@@ -1,7 +1,9 @@
 /**
  * Curated examples, AI setup snippets, code builders,
- * and `.leaf` syntax highlighting for `/ql`.
+ * and canonical `.leaf` syntax highlighting for `/ql`.
  */
+
+import { tokenizeLeafScript } from "../../packages/interleaf/highlight.js";
 
 export type QlMode = "query" | "passage" | "lexicon" | "interlinear" | "catalog";
 export type OutputTab = "study" | "leaf" | "json" | "copy";
@@ -110,21 +112,16 @@ export function escapeHtml(s: string): string {
 }
 
 export function highlightLeafSource(raw: string): string {
-  return raw
-    .split("\n")
-    .map((line) => {
-      const esc = escapeHtml(line);
-      if (line.startsWith("#")) return `<span class="hl-comment">${esc}</span>`;
-      if (line.startsWith("@")) return `<span class="hl-anchor">${esc}</span>`;
-      if (/^(title|v11n|by|date|chain|rule)\b/.test(line)) {
-        return esc
-          .replace(/^(title|v11n|by|date|chain|rule)\b/, '<span class="hl-kw">$1</span>')
-          .replace(/(by ai:[a-zA-Z0-9._:-]+)/g, '<span class="hl-ai">$1</span>');
-      }
-      return esc
-        .replace(/(\[[^\]]*by ai:[^\]]*\])/g, '<span class="hl-ai">$1</span>')
-        .replace(/(#[a-zA-Z0-9_-]+)/g, '<span class="hl-anchor">$1</span>');
-    })
+  return tokenizeLeafScript(raw)
+    .map((tokens) =>
+      tokens
+        .map((tok) => {
+          const safe = escapeHtml(tok.text);
+          if (tok.kind === "plain") return safe;
+          return `<span class="il-tok-${tok.kind}">${safe}</span>`;
+        })
+        .join(""),
+    )
     .join("\n");
 }
 

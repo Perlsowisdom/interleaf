@@ -65,6 +65,12 @@
   --w-sumi-muted: #a8a094;
   --w-sumi-anchor: #f07867;
   --w-sumi-ai: #c2a0f2;
+  --w-sumi-kw: #7db4f0;
+  --w-sumi-ref: #6bd4df;
+  --w-sumi-strongs: #e2b868;
+  --w-sumi-str: #8fd18b;
+  --w-sumi-op: #f0a169;
+  --w-sumi-ok: #6cd09a;
   --w-sumi-rule: rgba(242, 237, 226, 0.14);
 
   --ql-bg: #f7f4ea;
@@ -1315,21 +1321,75 @@ textarea {
   overflow-x: auto;
 }
 
-.hl-anchor {
+.il-tok-anchor,
+.il-tok-tag {
   color: var(--w-sumi-anchor);
   font-weight: 600;
 }
 
-.hl-ai {
-  color: var(--w-sumi-ai);
+.il-tok-kw {
+  color: var(--w-sumi-kw);
+  font-weight: 500;
 }
 
-.hl-comment {
+.il-tok-header-kw {
   color: var(--w-sumi-muted);
+  font-weight: 500;
 }
 
-.hl-kw {
-  color: #e2b868;
+.il-tok-ref,
+.il-tok-blame-source {
+  color: var(--w-sumi-ref);
+}
+
+.il-tok-strongs,
+.il-tok-style-gold {
+  color: var(--w-sumi-strongs);
+  font-weight: 500;
+}
+
+.il-tok-string {
+  color: var(--w-sumi-str);
+}
+
+.il-tok-op,
+.il-tok-regex,
+.il-tok-style-orange {
+  color: var(--w-sumi-op);
+}
+
+.il-tok-blame-human,
+.il-tok-style-green {
+  color: var(--w-sumi-ok);
+  font-weight: 500;
+}
+
+.il-tok-style-blue {
+  color: var(--w-sumi-kw);
+  font-weight: 500;
+}
+
+.il-tok-style-pink {
+  color: var(--w-sumi-anchor);
+  font-weight: 500;
+}
+
+.il-tok-blame-ai,
+.il-tok-style-purple {
+  color: var(--w-sumi-ai);
+  font-weight: 500;
+}
+
+.il-tok-style-underline {
+  color: var(--w-sumi-text);
+  text-decoration: underline;
+  text-decoration-color: var(--w-sumi-anchor);
+}
+
+.il-tok-bracket,
+.il-tok-comment,
+.il-tok-date {
+  color: var(--w-sumi-muted);
 }
 
 /* Notices */

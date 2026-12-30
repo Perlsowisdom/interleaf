@@ -631,13 +631,13 @@ async function runActiveQuery(preserveGroup = false): Promise<void> {
 
 async function fetchLeafView(): Promise<void> {
   const spec = buildRequestSpec(true);
-  panelLeaf.innerHTML = '<div class="ql-pre hl-comment">Loading .leaf output...</div>';
+  panelLeaf.innerHTML = '<div class="ql-pre il-tok-comment">Loading .leaf output...</div>';
   try {
     const res = await fetch(spec.endpointUrl, { method: "GET", headers: { Accept: "text/plain" } });
     lastLeafText = await res.text();
     renderLeafPanel();
   } catch (err) {
-    panelLeaf.innerHTML = `<div class="ql-pre hl-anchor">Could not load .leaf output: ${escapeHtml(String(err))}</div>`;
+    panelLeaf.innerHTML = `<div class="ql-pre il-tok-anchor">Could not load .leaf output: ${escapeHtml(String(err))}</div>`;
   }
 }
 
