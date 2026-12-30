@@ -19,7 +19,7 @@ Success on `/landing` and `/docs` means a Bible app developer immediately grasps
 
 ## Positioning
 
-One open plain-text file for every Bible app—and digital notes you can pass on:
+**Digital notes you can pass on** — one open plain-text `.leaf` file for readers and every Bible app:
 - **Drop-in `.leaf` import & export today:** Bible apps embed one zero-dependency engine (Swift, Kotlin, JS/TS, Rust, Python, Go, Blood) to read, write, format, validate (85-book `v11n: eng`), and 3-way merge `.leaf` files with zero Bible text corpus and zero server requirement.
 - **Free user migration via `interleaf-import`:** Supporting `.leaf` immediately gives any app tested import/export converters for YouVersion, Logos, Obsidian/Markdown, `route.bible`, Olive Tree, Readwise, TSK/OpenBible, CSV, HTML, and JSON—plus 49 open-licensed `.leaf` commentaries and cross-reference packs.
 - **Path to live cross-app sync (Preview):** File-based `.leaf` import/export is Stage 1; public third-party live sync over `/v1/leaf` via OAuth 2.1 + PKCE and scoped user API keys is Stage 2 (currently in preview), built on the exact same canonical `.leaf` document and 3-way merge semantics.

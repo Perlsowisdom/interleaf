@@ -2,8 +2,8 @@
 title: "The CLI & TUI"
 seoTitle: "interleaf CLI & TUI — Offline Plain-Text .leaf Bible Study in the Terminal"
 description: "Single zero-CGo interleaf binary with offline Bubbletea TUI, BSB Scripture, .leaf validation, formatting, querying, YouVersion/Logos import, and local stdio MCP."
-section: "Ecosystem & Tools"
-order: 13
+section: "For Readers"
+order: 14
 ---
 
 # The CLI & TUI

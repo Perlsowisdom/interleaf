@@ -4,7 +4,7 @@ for: Every brand, copy, UI, or visual task for Interleaf.
 
 # Brand
 
-**Interleaf** is an open-source, plain-text Bible study format (`.leaf`) and single-source zero-dependency Rust engine (`interleaf-core`) built so **any Bible app can support portable `.leaf` import and export**—and readers own *"digital notes you can pass on"* for life.
+**Interleaf** is *"digital notes you can pass on"* — the last home for your Bible annotations outside a physical Bible: an open-source, plain-text Bible study format (`.leaf`) readable in a hundred years, a zero-dependency single-source Rust engine (`interleaf-core`) built so **any Bible app can support `.leaf` import and export**, and a calm MIT reference reader.
 
 ## Core Positioning & Metaphor
 - **Open format for Bible apps first; Reference Reader second:** Interleaf is not a competing walled-garden Bible app. Bible apps adopt `.leaf` import/export today via zero-dependency native/WASM SDKs (SwiftPM, Android/Kotlin AAR, npm/WASM, Rust, Python, Go, Blood) and can step into **live cross-app sync via OAuth 2.1 + scoped API keys** (preview) next without changing their data model. The Web (`interleaf.bible/`) and iOS apps are MIT open-source **reference readers** proving the format works.

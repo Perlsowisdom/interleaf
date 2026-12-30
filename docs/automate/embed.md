@@ -2,8 +2,8 @@
 title: "Embed Widget"
 seoTitle: "Embed Annotated Bible Passages on Any Site with <interleaf-passage> (.leaf)"
 description: "Drop the framework-agnostic <interleaf-passage> Web Component and autolinkScripture onto any web page to render interactive plain-text .leaf Scripture highlights and margin notes."
-section: "Ecosystem & Tools"
-order: 10
+section: "For Bible Apps"
+order: 5
 ---
 
 # Embed Widget

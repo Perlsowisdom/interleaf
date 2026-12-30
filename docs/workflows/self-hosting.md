@@ -2,8 +2,8 @@
 title: "Live Sync & Self-Hosting"
 seoTitle: "Self-Host Interleaf (.leaf) Live Sync, /v1/leaf API & MCP Server"
 description: "Run Interleaf's UserLeafDO SQLite Durable Object on your own Cloudflare account or open-source workerd for private .leaf sync, GitHub backups, and MCP access."
-section: "Part II & Workflows"
-order: 21
+section: "For Bible Apps"
+order: 6
 ---
 
 # Live Sync & Self-Hosting

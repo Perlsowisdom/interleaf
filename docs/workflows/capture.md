@@ -2,8 +2,8 @@
 title: "Capture & Convert"
 seoTitle: "Convert Voice, Supernote, reMarkable & Handwritten Bible Notes to .leaf"
 description: "Turn unreferenced sermon notes (:::), voice memos, handwritten Bible margins, Supernote .note, reMarkable .rmdoc, and emails into verbatim .leaf proposals."
-section: "Part II & Workflows"
-order: 20
+section: "For Readers"
+order: 12
 ---
 
 # Capture & Convert

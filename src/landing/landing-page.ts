@@ -64,7 +64,7 @@ import {
   type SdkId,
 } from "./sample-data";
 
-const LANDING_TITLE = "Interleaf (.leaf) | Open Plain-Text Bible Notes Format & App SDKs";
+const LANDING_TITLE = "Interleaf (.leaf) | Digital notes you can pass on";
 
 function downloadTextFile(filename: string, content: string): void {
   const blob = new Blob([content], { type: "text/plain;charset=utf-8" });

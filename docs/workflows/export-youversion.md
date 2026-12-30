@@ -2,8 +2,8 @@
 title: "Export YouVersion Notes"
 seoTitle: "Export YouVersion Highlights & Bible Notes to Plain Text (.leaf / Markdown)"
 description: "Export YouVersion highlights, bookmarks, and Bible notes into one portable plain-text .leaf file, Markdown, HTML, CSV, or Git—with zero lock-in."
-section: "Part II & Workflows"
-order: 17
+section: "For Readers"
+order: 8
 ---
 
 # Export YouVersion Notes to Plain Text

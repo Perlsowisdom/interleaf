@@ -2,8 +2,8 @@
 title: "Agents & MCP"
 seoTitle: "Interleaf (.leaf) MCP Server & AI Agent Skill — Safe Bible Study Proposals"
 description: "Connect AI assistants to plain-text .leaf Bible notes via SKILL.md, hosted Streamable HTTP MCP (/mcp), offline stdio MCP (interleaf mcp), and PATCH /v1/leaf."
-section: "Ecosystem & Tools"
-order: 14
+section: "For Readers"
+order: 15
 ---
 
 # Agents & MCP

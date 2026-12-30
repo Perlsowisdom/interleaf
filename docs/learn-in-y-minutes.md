@@ -1,14 +1,14 @@
 ---
 title: "Interactive Tour"
-seoTitle: "Interleaf (.leaf) Docs — Open Plain-Text Bible Notes Format & App SDKs"
-description: "Add .leaf plain-text Bible note import and export to your Bible app with zero-dependency SDKs across Swift, Kotlin, JS/WASM, Rust, Python, and Go—and prepare for live OAuth & API-key sync."
+seoTitle: "Interleaf (.leaf) Docs — Digital Notes You Can Pass On"
+description: "Learn Interleaf (.leaf), an open plain-text Bible study format for readers and Bible apps: live interactive passage, SDKs for Swift/Kotlin/JS/Rust/Python/Go, and Live Sync preview."
 section: ""
 order: 1
 ---
 
 # Interactive Tour
 
-**Interleaf (`.leaf`)** is an open, plain-text format for portable Bible study notes. Support **`.leaf` import and export** in your Bible app today with one zero-dependency engine—and step into **live cross-app sync via OAuth 2.1 and API keys** next.
+**Interleaf (`.leaf`)** is *"digital notes you can pass on"*—one plain-text UTF-8 file holding a lifetime of Bible study, built so **any Bible app can import and export it** today and sync it live via OAuth & API keys next.
 
 Switch examples, inspect notes or cross-references, or edit `.leaf` inside `</>` below:
 
@@ -25,19 +25,17 @@ by human:dylan
     Forensic acquittal answers [[ROM.5.16]].
 ```
 
-## Start Here
+## Choose Your Path
 
-| Goal | Go to |
+| Path | Start Here |
 | --- | --- |
-| **Add `.leaf` import & export** (Swift, Kotlin, JS, Rust, Python, Go) | [Add `.leaf` to Your App](/docs/automate/build-a-client) |
-| **Live cross-app sync** via OAuth 2.1 & API keys | [Live Sync (Preview)](/docs/automate/live-sync) |
-| **Format overview, spec & test vectors** | [What's Interleaf](/docs/what-is-interleaf) · [`/SPEC.md`](/SPEC.md) |
-| **Import YouVersion, Logos & Obsidian** | [Importing Studies](/docs/workflows/importing) |
-| **Embed widget, CLI/TUI & MCP** | [Embed Widget](/docs/automate/embed) · [CLI](/docs/automate/cli) · [MCP](/docs/automate/agents) |
+| **For Bible App Developers** | [Add `.leaf` to Your App](/docs/automate/build-a-client) (Swift, Kotlin, JS, Rust, Python, Go) · [Live Sync (Preview)](/docs/automate/live-sync) · [Embed Widget](/docs/automate/embed) |
+| **For Readers** | [Open Web Reader](/) · [Import YouVersion, Logos & Obsidian](/docs/workflows/importing) · [CLI Quickstart](/docs/quickstart) |
+| **Format & Spec** | [What's Interleaf](/docs/what-is-interleaf) · [`/SPEC.md`](/SPEC.md) · [`/vectors/v0.1.json`](/vectors/v0.1.json) |
 
-## Part I at a Glance (All an App Needs for Import & Export)
+## Part I at a Glance
 
-Part I (`v1.0-rc1`) requires **no Bible text corpus, no query engine, and no backend**:
+Part I (`v1.0-rc1`) is everything a reader or Bible app needs—**zero Bible text corpus, zero query engine, zero backend**:
 
 | Construct | Example | Guide |
 | --- | --- | --- |

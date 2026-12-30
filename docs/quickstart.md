@@ -2,8 +2,8 @@
 title: "CLI Quickstart"
 seoTitle: "Interleaf (.leaf) CLI Quickstart — Create, Validate & Query Bible Study Files"
 description: "Install the interleaf CLI/TUI, write and validate your first plain-text .leaf Bible study file, run offline queries, and open it in the Reference Reader or MCP."
-section: "Ecosystem & Tools"
-order: 12
+section: "For Readers"
+order: 13
 ---
 
 # Quickstart

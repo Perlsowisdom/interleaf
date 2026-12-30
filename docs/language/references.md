@@ -3,7 +3,7 @@ title: "References & Versification"
 seoTitle: "Bible References & 85-Book USFM Versification (v11n: eng) in .leaf"
 description: "Translation-agnostic USFM Bible references in .leaf: cross-chapter pericopes, offline 85-book Paratext v11n: eng bounds validation, and local [tr <CODE>] tags."
 section: "Format (Part I)"
-order: 6
+order: 17
 ---
 
 # References & Versification

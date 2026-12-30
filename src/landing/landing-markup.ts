@@ -472,24 +472,24 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
             ${renderBrandMarkSvg("hero")}
             <span class="il-brand-name">INTERLEAF</span>
           </a>
-          <a class="il-mobile-reader-link" href="/docs/automate/build-a-client">Add .leaf</a>
+          <a class="il-mobile-reader-link" href="/">Open Reader</a>
         </header>
 
         <div class="il-left-main">
           <div class="il-hero-copy">
-            <h1 class="il-hero-title">One open file for every Bible app.</h1>
+            <h1 class="il-hero-title">Digital notes you can pass on.</h1>
             <p class="il-hero-lead">
-              Interleaf (<code>.leaf</code>) is an open, plain-text format for Bible notes. Add <code>.leaf</code> import and export to your app with zero-dependency SDKs—so readers own digital notes they can pass on.
+              The last home for your Bible annotations outside a physical Bible. One open, plain-text <code>.leaf</code> file—readable in a hundred years, and built for any Bible app to import and export.
             </p>
             <div class="il-hero-actions">
-              <a class="il-btn-primary" href="#integrate">Add .leaf to your app</a>
-              <a class="il-btn-outline-light" href="/">Try Reference Reader</a>
+              <a class="il-btn-primary" href="/">Open Web Reader</a>
+              <a class="il-btn-outline-light" href="#integrate">Add .leaf to your app</a>
             </div>
           </div>
         </div>
 
         <div class="il-left-footer">
-          <span>Part I v1.0-rc1</span>
+          <span>Plain UTF-8 text</span>
           <span class="il-dot-sep" aria-hidden="true">·</span>
           <span>85-book v11n</span>
           <span class="il-dot-sep" aria-hidden="true">·</span>
@@ -500,13 +500,13 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
       <div class="il-sheet-right il-surface-washi">
         <header class="il-right-top">
           <nav class="il-nav-links" aria-label="Page sections">
-            <a class="il-nav-link" href="#integrate">Integrate</a>
             <a class="il-nav-link" href="#syntax">Format</a>
             <a class="il-nav-link" href="#portability">Import</a>
+            <a class="il-nav-link" href="#integrate">For Bible Apps</a>
             <a class="il-nav-link" href="#ecosystem">Ecosystem</a>
             <a class="il-nav-link" href="/docs">Docs</a>
           </nav>
-          <a class="il-btn-reader" href="/">Reference Reader</a>
+          <a class="il-btn-reader" href="/">Open Reader</a>
         </header>
 
         <div class="il-right-stage">
@@ -610,12 +610,110 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
     </section>
 
     <main>
+      <section class="il-section il-surface-paper" id="syntax">
+        <div class="il-wrap">
+          <div class="il-section-head">
+            <h2 class="il-h2">Simple syntax anyone can read in sixty seconds.</h2>
+            <p class="il-sub">
+              Six plain-text constructs anchored to canonical verse coordinates—legible to any reader in a text editor, and simple enough for any Bible app to parse in a weekend.
+            </p>
+          </div>
+
+          <div class="il-anatomy-grid">
+            <div class="il-anatomy-list" role="group" aria-label="Syntax constructs" data-anatomy-list>${slots.anatomyListHtml ?? ""}</div>
+            <div class="il-anatomy-detail" data-anatomy-detail>${slots.anatomyDetailHtml ?? ""}</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="il-provenance-band il-surface-vermilion" id="provenance" aria-label="Strict human and AI provenance">
+        <div class="il-prov-grid">
+          <div>
+            <h2 class="il-prov-title">Your children always know which notes were yours.</h2>
+            <p class="il-prov-copy">
+              Every line declares its author. AI drafts stay <code>proposed</code> until a human stamps <code>verified</code>—preserving original attribution for your family and giving Bible apps a clean human–AI boundary.
+            </p>
+          </div>
+
+          <div class="il-prov-specimen" data-prov-specimen>${slots.provSpecimenHtml ?? ""}</div>
+        </div>
+      </section>
+
+      <section class="il-section il-surface-washi" id="portability">
+        <div class="il-wrap">
+          <div class="il-section-head">
+            <h2 class="il-h2">Move your notes freely—zero lock-in.</h2>
+            <p class="il-sub">
+              Convert exports from YouVersion, Logos, Obsidian, or plain text into canonical <code>.leaf</code> or Markdown locally in WASM—powered by <code>interleaf-import</code>.
+            </p>
+          </div>
+
+          <div class="il-port-bar">
+            <div class="il-port-tabs il-port-tabs--sources" role="group" aria-label="Sample import sources" data-import-tabs>${slots.importTabsHtml ?? ""}</div>
+            <div class="il-port-tabs il-port-tabs--outputs" role="group" aria-label="Output format" data-export-tabs>
+              <button type="button" class="il-preset-btn" data-export-mode="leaf" aria-pressed="true">.leaf</button>
+              <button type="button" class="il-preset-btn" data-export-mode="markdown" aria-pressed="false">Markdown</button>
+            </div>
+          </div>
+
+          <div class="il-yv-review" data-yv-review hidden></div>
+
+          <div class="il-port-grid">
+            <div class="il-port-col">
+              <div class="il-port-col-head">
+                <span class="il-port-filename" data-import-filename>${escapeHtml(slots.importFilename ?? "")}</span>
+                <div class="il-port-head-actions">
+                  <button
+                    type="button"
+                    class="il-mini-action"
+                    data-action="connect-youversion"
+                    data-yv-connect-btn
+                    title="One-time OAuth import of your YouVersion notes and chapter highlights. Token is discarded immediately."
+                    hidden
+                  >${renderYouVersionConnectIconSvg()}<span data-yv-connect-label>Connect YouVersion</span></button>
+                  <input
+                    type="file"
+                    accept=".txt,.md,.markdown,.note,.mark,.rmdoc,.png,.pdf,.epub,.jpg,.jpeg,.webp,.json,.csv,.tsv,.html,.htm,.jsonl,.leaf"
+                    hidden
+                    data-import-file-input
+                  />
+                  <button type="button" class="il-mini-action il-ico-btn" data-action="upload-import-file" aria-label="Upload file" title="Upload file">${renderUploadIconSvg()}</button>
+                </div>
+              </div>
+              <textarea
+                class="il-port-textarea"
+                aria-label="Source highlights or notes to convert into .leaf"
+                spellcheck="false"
+                data-import-input
+              >${escapeHtml(slots.importInputText ?? "")}</textarea>
+              <div class="il-port-stats">
+                <span data-import-hint>Local in WASM · paste or drop YouVersion, Logos, Obsidian, or plain text</span>
+                <button type="button" class="il-link-btn il-ico-btn" data-action="reset-import-sample" aria-label="Reset sample" title="Reset sample">${renderResetIconSvg()}</button>
+              </div>
+            </div>
+
+            <div class="il-port-col">
+              <div class="il-port-col-head">
+                <span class="il-port-filename" data-export-filename>${escapeHtml(slots.exportFilename ?? "converted-study.leaf")}</span>
+                <div class="il-port-head-actions">
+                  <button type="button" class="il-link-btn il-ico-btn" data-action="copy-converted" aria-label="Copy converted output" title="Copy">${renderCopyIconSvg()}</button>
+                  <button type="button" class="il-mini-action il-ico-btn" data-action="download-converted" aria-label="Download converted file" title="Download">${renderDownloadIconSvg()}</button>
+                </div>
+              </div>
+              <pre class="il-port-output" data-port-output>${slots.portOutputHtml ?? ""}</pre>
+              <div class="il-port-stats" data-port-stats>${slots.portStatsHtml ?? ""}</div>
+            </div>
+          </div>
+          <div class="il-inline-notice il-port-notice" data-port-notice hidden></div>
+        </div>
+      </section>
+
       <section class="il-section il-surface-paper" id="integrate">
         <div class="il-wrap">
           <div class="il-section-head">
-            <h2 class="il-h2">Add .leaf import &amp; export in an afternoon.</h2>
+            <h2 class="il-h2">Building a Bible app? Add .leaf in an afternoon.</h2>
             <p class="il-sub">
-              Embed one zero-dependency engine across iOS, Android, Web, Rust, Python, or Go—no Bible text corpus or backend required.
+              Embed one zero-dependency engine across iOS, Android, Web, Rust, Python, or Go—ship <code>.leaf</code> import &amp; export today, and step into live OAuth &amp; API-key sync next.
             </p>
           </div>
 
@@ -680,110 +778,12 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
         </div>
       </section>
 
-      <section class="il-provenance-band il-surface-vermilion" id="provenance" aria-label="Strict human and AI provenance">
-        <div class="il-prov-grid">
-          <div>
-            <h2 class="il-prov-title">Keep human study and AI drafts structurally separate.</h2>
-            <p class="il-prov-copy">
-              Every line declares its author. AI drafts stay <code>proposed</code> until a human stamps <code>verified</code>—preserving original attribution for apps and future generations alike.
-            </p>
-          </div>
-
-          <div class="il-prov-specimen" data-prov-specimen>${slots.provSpecimenHtml ?? ""}</div>
-        </div>
-      </section>
-
-      <section class="il-section il-surface-washi" id="syntax">
-        <div class="il-wrap">
-          <div class="il-section-head">
-            <h2 class="il-h2">A Part I format simple enough to parse in a weekend.</h2>
-            <p class="il-sub">
-              Six plain-text constructs anchored to canonical USFM coordinates—edit any line below to validate live in WASM.
-            </p>
-          </div>
-
-          <div class="il-anatomy-grid">
-            <div class="il-anatomy-list" role="group" aria-label="Syntax constructs" data-anatomy-list>${slots.anatomyListHtml ?? ""}</div>
-            <div class="il-anatomy-detail" data-anatomy-detail>${slots.anatomyDetailHtml ?? ""}</div>
-          </div>
-        </div>
-      </section>
-
-      <section class="il-section il-surface-paper" id="portability">
-        <div class="il-wrap">
-          <div class="il-section-head">
-            <h2 class="il-h2">Import users from YouVersion, Logos, and Obsidian on day one.</h2>
-            <p class="il-sub">
-              Powered by <code>interleaf-import</code> (Rust + WASM)—test live conversion to canonical <code>.leaf</code> or Markdown locally in your browser.
-            </p>
-          </div>
-
-          <div class="il-port-bar">
-            <div class="il-port-tabs il-port-tabs--sources" role="group" aria-label="Sample import sources" data-import-tabs>${slots.importTabsHtml ?? ""}</div>
-            <div class="il-port-tabs il-port-tabs--outputs" role="group" aria-label="Output format" data-export-tabs>
-              <button type="button" class="il-preset-btn" data-export-mode="leaf" aria-pressed="true">.leaf</button>
-              <button type="button" class="il-preset-btn" data-export-mode="markdown" aria-pressed="false">Markdown</button>
-            </div>
-          </div>
-
-          <div class="il-yv-review" data-yv-review hidden></div>
-
-          <div class="il-port-grid">
-            <div class="il-port-col">
-              <div class="il-port-col-head">
-                <span class="il-port-filename" data-import-filename>${escapeHtml(slots.importFilename ?? "")}</span>
-                <div class="il-port-head-actions">
-                  <button
-                    type="button"
-                    class="il-mini-action"
-                    data-action="connect-youversion"
-                    data-yv-connect-btn
-                    title="One-time OAuth import of your YouVersion notes and chapter highlights. Token is discarded immediately."
-                    hidden
-                  >${renderYouVersionConnectIconSvg()}<span data-yv-connect-label>Connect YouVersion</span></button>
-                  <input
-                    type="file"
-                    accept=".txt,.md,.markdown,.note,.mark,.rmdoc,.png,.pdf,.epub,.jpg,.jpeg,.webp,.json,.csv,.tsv,.html,.htm,.jsonl,.leaf"
-                    hidden
-                    data-import-file-input
-                  />
-                  <button type="button" class="il-mini-action il-ico-btn" data-action="upload-import-file" aria-label="Upload file" title="Upload file">${renderUploadIconSvg()}</button>
-                </div>
-              </div>
-              <textarea
-                class="il-port-textarea"
-                aria-label="Source highlights or notes to convert into .leaf"
-                spellcheck="false"
-                data-import-input
-              >${escapeHtml(slots.importInputText ?? "")}</textarea>
-              <div class="il-port-stats">
-                <span data-import-hint>Local in WASM · paste or drop YouVersion, Logos, Obsidian, or plain text</span>
-                <button type="button" class="il-link-btn il-ico-btn" data-action="reset-import-sample" aria-label="Reset sample" title="Reset sample">${renderResetIconSvg()}</button>
-              </div>
-            </div>
-
-            <div class="il-port-col">
-              <div class="il-port-col-head">
-                <span class="il-port-filename" data-export-filename>${escapeHtml(slots.exportFilename ?? "converted-study.leaf")}</span>
-                <div class="il-port-head-actions">
-                  <button type="button" class="il-link-btn il-ico-btn" data-action="copy-converted" aria-label="Copy converted output" title="Copy">${renderCopyIconSvg()}</button>
-                  <button type="button" class="il-mini-action il-ico-btn" data-action="download-converted" aria-label="Download converted file" title="Download">${renderDownloadIconSvg()}</button>
-                </div>
-              </div>
-              <pre class="il-port-output" data-port-output>${slots.portOutputHtml ?? ""}</pre>
-              <div class="il-port-stats" data-port-stats>${slots.portStatsHtml ?? ""}</div>
-            </div>
-          </div>
-          <div class="il-inline-notice il-port-notice" data-port-notice hidden></div>
-        </div>
-      </section>
-
       <section class="il-section il-surface-washi" id="ecosystem">
         <div class="il-wrap">
           <div class="il-section-head">
-            <h2 class="il-h2">Optional tools built on the same Rust core.</h2>
+            <h2 class="il-h2">Built on one open ecosystem.</h2>
             <p class="il-sub">
-              Start with Part I import and export—adopt the commentary library, web embed, or CLI only when you need them.
+              Start with one plain-text <code>.leaf</code> file—add the open commentary library, web embed, local queries, or CLI only when you need them.
             </p>
           </div>
 
@@ -837,14 +837,14 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
 
             <div class="il-eco-cell">
               <div class="il-eco-head">
-                <h3 class="il-eco-title">Reference Reader, CLI &amp; MCP</h3>
+                <h3 class="il-eco-title">Web Reader, CLI &amp; MCP</h3>
                 <span class="il-eco-meta">MIT · local-first</span>
               </div>
               <p class="il-eco-copy">
                 Calm Web and iOS reference readers proving the format end-to-end, plus one zero-CGo Go CLI/TUI, Capture, and local stdio or HTTP MCP server.
               </p>
               <div class="il-eco-links">
-                <a href="/">Reference Reader</a>
+                <a href="/">Open Web Reader</a>
                 <span aria-hidden="true">·</span>
                 <a href="/docs/automate/cli">CLI &amp; TUI</a>
                 <span aria-hidden="true">·</span>
@@ -869,12 +869,12 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
         </div>
 
         <div class="il-footer-actions">
-          <a class="il-btn-vermilion" href="/docs/automate/build-a-client">Add .leaf to your app</a>
+          <a class="il-btn-vermilion" href="/">Open Web Reader</a>
           <nav class="il-footer-links" aria-label="Project links">
-            <a href="/">Reference Reader</a>
+            <a href="/docs/automate/build-a-client">For Bible Apps</a>
+            <a href="/docs/automate/live-sync">Live Sync Preview</a>
             <a href="/docs/what-is-interleaf">.leaf Format</a>
             <a href="/docs">Docs</a>
-            <a href="/docs/automate/live-sync">Live Sync Preview</a>
             <a href="/SPEC.md">SPEC.md</a>
             <a href="/about">About</a>
             <a href="https://github.com/dpshde/interleaf" rel="noreferrer">GitHub</a>

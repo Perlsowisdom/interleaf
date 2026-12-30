@@ -2,8 +2,8 @@
 title: "Live Sync (Preview)"
 seoTitle: "Interleaf Live Sync Preview — OAuth 2.1 & API Keys for Cross-App .leaf Sync"
 description: "Upcoming public live sync for Bible apps: read, write, and stream a user's .leaf study file across apps over /v1/leaf using OAuth 2.1 + PKCE or scoped user API keys."
-section: ""
-order: 3
+section: "For Bible Apps"
+order: 4
 ---
 
 # Live Sync (OAuth & API Keys — Preview)

@@ -3,7 +3,7 @@ title: "What's Interleaf"
 seoTitle: "The .leaf File Format & Interleaf — Plain-Text Bible Study Specification"
 description: "What is a .leaf file? Technical overview of Interleaf's open-source plain-text Bible study format for Bible apps and lifelong readers: UTF-8 syntax, 85-book USFM versification, strict human/AI provenance, and Rust/WASM SDKs."
 section: ""
-order: 4
+order: 2
 ---
 
 # What's Interleaf
