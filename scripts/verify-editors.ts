@@ -561,6 +561,7 @@ function makeEl(tag, opts) {
     style: {},
     scrollTop: 0,
     attrs: {},
+    listeners: {},
     empty() {},
     remove() {},
     append() {},
@@ -575,7 +576,7 @@ function makeEl(tag, opts) {
     setText(t) { this.text = t; },
     setAttribute(k, v) { this.attrs[k] = v; },
     getAttribute(k) { return this.attrs[k] ?? null; },
-    addEventListener() {},
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
     querySelector() { return null; },
     querySelectorAll() { return []; },
     createDiv(o) { return makeEl("div", o); },
@@ -823,6 +824,26 @@ const sampleDoc = process.argv[2];
   }
   if (createdEls.some((el) => el.cls === "il-verify-btn" || el.text === "Edit source")) {
     throw new Error("Read-only Scripture view must not render Verify buttons or Edit source links");
+  }
+  // Clicking a reference token in the Raw .leaf pane must jump the Scripture reader to that ref
+  const cmHost = createdEls.find((el) => el.cls && el.cls.includes("interleaf-cm-host"));
+  if (!cmHost || !(cmHost.listeners.click && cmHost.listeners.click.length > 0)) {
+    throw new Error("RawLeafEditor must attach delegated click handler for [data-il-ref] links");
+  }
+  createdEls.length = 0;
+  cmHost.listeners.click[0]({
+    metaKey: false,
+    ctrlKey: false,
+    target: {
+      closest: (sel) => (sel === "[data-il-ref]" ? { getAttribute: () => "JHN.3.18" } : null),
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  if (!createdEls.some((el) => el.cls === "il-scripture-title" && el.text === "John 3")) {
+    throw new Error("Clicking JHN.3.18 in Raw pane must navigate BSB Scripture reader to John 3");
+  }
+  if (!createdEls.some((el) => el.cls === "il-verse-dock-ref" && el.text === "John 3:18")) {
+    throw new Error("Clicking JHN.3.18 in Raw pane must select John 3:18 in reader");
   }
   const dupBtn = view.actions.find((a) => a.icon === "files");
   const copyBtn = view.actions.find((a) => a.icon === "copy");

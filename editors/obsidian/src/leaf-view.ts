@@ -347,6 +347,47 @@ export class LeafFileView extends TextFileView {
     if (this.mode === "source") this.rawEditor?.focus();
   }
 
+  openRefInReader(rawRef: string): void {
+    if (!this.engine) return;
+    const parsed = this.engine.parseRef(rawRef);
+    if (!parsed) return;
+    const bookMeta = this.engine
+      .booksCatalog()
+      .find((b) => b.code === parsed.book && b.testament !== "DC");
+    if (!bookMeta) {
+      new Notice(`${this.engine.humanRefLabel(parsed.canonical)} is outside the 66-book BSB text.`);
+      return;
+    }
+    const targetChapter = Math.max(1, Math.min(bookMeta.chapters, parsed.chapter ?? 1));
+    const chapterChanged =
+      this.scriptureState.book !== bookMeta.code || this.scriptureState.chapter !== targetChapter;
+    this.scriptureState.book = bookMeta.code;
+    this.scriptureState.chapter = targetChapter;
+    this.scriptureState.initialized = true;
+    this.scriptureState.pickerOpen = false;
+    this.scriptureState.queryOpen = false;
+    this.scriptureState.composerMode = "none";
+    this.scriptureState.selectedQuote = null;
+    this.scriptureState.focusVerse = parsed.verseStart;
+    this.scriptureState.selectedRefs =
+      parsed.verseStart !== null ? [...this.engine.expandRef(parsed.canonical)] : [];
+
+    if (chapterChanged) this.previewViewEl.scrollTop = 0;
+
+    if (this.mode === "source" || this.mode === "ledger") {
+      this.mode = "split";
+      this.syncModeChrome();
+      this.renderActiveMode();
+      return;
+    }
+
+    if (this.isSplitActive() && chapterChanged) {
+      this.renderRawScopeBar();
+      if (this.rawScope === "chapter") this.ensureRawEditor();
+    }
+    void this.renderScripturePane();
+  }
+
   async copySourceToClipboard(): Promise<void> {
     const text = this.getViewData();
     try {
@@ -642,6 +683,12 @@ export class LeafFileView extends TextFileView {
       readOnly,
       getEngine: () => this.engine,
       getActor: () => this.host.settings.actor,
+      onRefClick: (canonicalRef, ev) => {
+        // In Dual View (or any read-only Source view), plain click jumps the reader.
+        // In full-width editable Source mode, require Cmd/Ctrl+Click so normal caret placement stays uninterrupted.
+        if (this.mode === "source" && !this.isReadOnly() && !ev.metaKey && !ev.ctrlKey) return;
+        this.openRefInReader(canonicalRef);
+      },
       onChange: (editedText) => {
         if (this.isReadOnly()) return;
         let nextFull = editedText;

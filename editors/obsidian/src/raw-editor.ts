@@ -68,6 +68,7 @@ interface StyledSpan {
   readonly from: number;
   readonly to: number;
   readonly cls: string;
+  readonly ref?: string;
 }
 
 export interface RawLeafEditorOptions {
@@ -79,6 +80,7 @@ export interface RawLeafEditorOptions {
   readonly getEngine: () => InterleafEngine | null;
   readonly getActor: () => string;
   readonly onChange: (nextValue: string) => void;
+  readonly onRefClick?: (canonicalRef: string, ev: MouseEvent) => void;
 }
 
 function mapCompletionType(kind: string): string {
@@ -133,9 +135,15 @@ function tokenizeRichNoteBody(line: string, engine: InterleafEngine): StyledSpan
 
     if (m[1]) {
       const inner = tok.slice(2, -2).trim();
-      if (engine.parseRef(inner)) {
+      const parsed = engine.parseRef(inner);
+      if (parsed) {
         spans.push({ from: start, to: start + 2, cls: "il-tok-bracket" });
-        spans.push({ from: start + 2, to: end - 2, cls: "il-tok-ref" });
+        spans.push({
+          from: start + 2,
+          to: end - 2,
+          cls: "il-tok-ref il-cm-ref-link",
+          ref: parsed.canonical,
+        });
         spans.push({ from: end - 2, to: end, cls: "il-tok-bracket" });
       }
     } else if (m[2]) {
@@ -178,9 +186,15 @@ function pushStringSpans(
     const tokStart = start + m.index;
     const tok = m[0];
     const tokEnd = tokStart + tok.length;
-    if (m[1] && engine.parseRef(tok.slice(2, -2).trim())) {
+    const parsedRef = m[1] ? engine.parseRef(tok.slice(2, -2).trim()) : null;
+    if (parsedRef) {
       spans.push({ from: tokStart, to: tokStart + 2, cls: "il-tok-bracket" });
-      spans.push({ from: tokStart + 2, to: tokEnd - 2, cls: "il-tok-ref" });
+      spans.push({
+        from: tokStart + 2,
+        to: tokEnd - 2,
+        cls: "il-tok-ref il-cm-ref-link",
+        ref: parsedRef.canonical,
+      });
       spans.push({ from: tokEnd - 2, to: tokEnd, cls: "il-tok-bracket" });
     } else if (m[2]) {
       spans.push({ from: tokStart, to: tokEnd, cls: "il-tok-strongs" });
@@ -260,6 +274,19 @@ function buildLineSpansFromTokens(
       } else if (isWhereLine && WHERE_FIELDS.has(lower)) {
         spans.push({ from: start, to: end, cls: "il-tok-field" });
       }
+      prevNonSpace = lower;
+      continue;
+    }
+
+    if (tok.kind === "anchor" || tok.kind === "ref") {
+      const rawRef = tok.kind === "anchor" ? tok.text.replace(/^@/, "") : tok.text;
+      const parsedRef = engine.parseRef(rawRef);
+      spans.push({
+        from: start,
+        to: end,
+        cls: parsedRef ? `il-tok-${tok.kind} il-cm-ref-link` : `il-tok-${tok.kind}`,
+        ref: parsedRef?.canonical,
+      });
       prevNonSpace = lower;
       continue;
     }
@@ -358,7 +385,21 @@ function buildSyntaxPlugin(getEngine: () => InterleafEngine | null): Extension {
               const from = line.from + sp.from;
               const to = Math.min(line.to, line.from + sp.to);
               if (to > from) {
-                builder.add(from, to, Decoration.mark({ class: sp.cls }));
+                builder.add(
+                  from,
+                  to,
+                  Decoration.mark(
+                    sp.ref
+                      ? {
+                          class: sp.cls,
+                          attributes: {
+                            "data-il-ref": sp.ref,
+                            title: `Open ${engine.humanRefLabel(sp.ref)} in reader`,
+                          },
+                        }
+                      : { class: sp.cls },
+                  ),
+                );
               }
             }
           }
@@ -669,6 +710,19 @@ export class RawLeafEditor {
     });
 
     this.view = new EditorView({ state, parent: this.rootEl });
+
+    if (opts.onRefClick) {
+      const onRefClick = opts.onRefClick;
+      this.rootEl.addEventListener("click", (ev) => {
+        const sel = typeof window !== "undefined" ? window.getSelection() : null;
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+        const target = ev.target as HTMLElement | null;
+        const refEl = target?.closest?.("[data-il-ref]") as HTMLElement | null;
+        const canonical = refEl?.getAttribute("data-il-ref");
+        if (!canonical) return;
+        onRefClick(canonical, ev);
+      });
+    }
   }
 
   getValue(): string {

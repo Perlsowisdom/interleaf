@@ -1109,6 +1109,14 @@ mark.il-hl-wash.is-ai-proposed {
   border-radius: 0;
 }
 
+.interleaf-cm-host .il-cm-ref-link {
+  cursor: pointer;
+}
+
+.interleaf-cm-host .il-cm-ref-link:hover {
+  border-bottom: 1px solid currentColor;
+}
+
 .status-bar-item.interleaf-sync-status {
   cursor: pointer;
 }
