@@ -1160,14 +1160,20 @@ impl ServerState {
         };
 
         let eff_limit = override_limit.or(parsed.limit).unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+        let unlimited_query = strip_limit_clause(&lifted);
+        let has_group_by = parsed.group_by.is_some();
         let allowed_packs = self.resolve_allowed_packs(packs_csv, category);
         let packs_scanned = allowed_packs.as_ref().map(|s| s.len()).unwrap_or(self.total_packs);
         let target = parsed.target.as_str();
 
         // 1. Scripture corpus queries (`verses`, `chapters`)
+        // When `group by` is present, evaluate without `limit` so `render_openapi_json` aggregates
+        // `groups` over the full matched set before slicing `items` to `eff_limit`.
         if target == "verses" || target == "chapters" {
-            let mut res = evaluate_query_with_index(&lifted, &self.empty_doc, "BSB", Some(&self.corpus), false);
-            if res.items.len() > eff_limit {
+            let eval_q = if has_group_by { &unlimited_query } else { &lifted };
+            let mut res = evaluate_query_with_index(eval_q, &self.empty_doc, "BSB", Some(&self.corpus), false);
+            res.limit = Some(eff_limit);
+            if !has_group_by && res.items.len() > eff_limit {
                 res.items.truncate(eff_limit);
             }
             return ExecResult {
@@ -1185,8 +1191,10 @@ impl ServerState {
 
         // 2. Global chains (pre-parsed in RAM when no pack filter)
         if target == "chains" && hint_chapters.is_empty() && allowed_packs.is_none() {
-            let mut res = evaluate_query_with_index(&lifted, &self.chains_doc, "BSB", Some(&self.corpus), false);
-            if res.items.len() > eff_limit {
+            let eval_q = if has_group_by { &unlimited_query } else { &lifted };
+            let mut res = evaluate_query_with_index(eval_q, &self.chains_doc, "BSB", Some(&self.corpus), false);
+            res.limit = Some(eff_limit);
+            if !has_group_by && res.items.len() > eff_limit {
                 res.items.truncate(eff_limit);
             }
             return ExecResult {
@@ -1203,9 +1211,11 @@ impl ServerState {
         // 3. Global typed xrefs (pre-parsed in RAM when no pack filter and not TSK parallel)
         let wants_parallel = parsed.where_expr.to_ascii_lowercase().contains("parallel");
         if target == "xrefs" && hint_chapters.is_empty() && allowed_packs.is_none() && !wants_parallel {
+            let eval_q = if has_group_by { &unlimited_query } else { &lifted };
             let mut res =
-                evaluate_query_with_index(&lifted, &self.typed_xrefs_doc, "BSB", Some(&self.corpus), false);
-            if res.items.len() > eff_limit {
+                evaluate_query_with_index(eval_q, &self.typed_xrefs_doc, "BSB", Some(&self.corpus), false);
+            res.limit = Some(eff_limit);
+            if !has_group_by && res.items.len() > eff_limit {
                 res.items.truncate(eff_limit);
             }
             return ExecResult {
@@ -1219,8 +1229,7 @@ impl ServerState {
             };
         }
 
-        let unlimited_query = strip_limit_clause(&lifted);
-        let stop_early = parsed.group_by.is_none() && parsed.order_by.is_none();
+        let stop_early = !has_group_by && parsed.order_by.is_none();
 
         // 4. Chapter-scoped queries (cached in bounded 96 MiB LRU)
         if !hint_chapters.is_empty() {

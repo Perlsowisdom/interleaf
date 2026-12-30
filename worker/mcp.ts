@@ -660,6 +660,10 @@ async function handleSingleRpc(
     return { jsonrpc: "2.0", id, result: { resources: MCP_RESOURCES } };
   }
 
+  if (method === "resources/templates/list") {
+    return { jsonrpc: "2.0", id, result: { resourceTemplates: [] } };
+  }
+
   if (method === "resources/read") {
     const uri = typeof params.uri === "string" ? params.uri : "";
     let path = "";

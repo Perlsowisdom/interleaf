@@ -982,6 +982,43 @@ function summarizeGroups(
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 }
 
+/**
+ * Evaluates a QL query in single-source Rust WASM, aggregating `groups` over the FULL matched
+ * set BEFORE slicing `items` to `effectiveLimit` so `group by` counts are always accurate
+ * regardless of `limit` (e.g. `verses where strongs = H2617 and testament = OT group by book limit 5`).
+ */
+function evaluateAndGroupWasm(
+  files: readonly { name: string; source: string }[],
+  effectiveQuery: string,
+  effectiveLimit: number,
+  groupBy: string | null,
+): { result: WorkerQueryResult; groups: { key: string; count: number }[] } {
+  const safeFiles = files.length > 0 ? files : [{ name: "empty.leaf", source: "v11n eng\n" }];
+  if (!groupBy) {
+    const result = evaluateQueryFilesWasm(safeFiles, effectiveQuery);
+    return { result, groups: [] };
+  }
+  const unlimitedQuery = effectiveQuery.replace(/\blimit\s+\d+\s*$/i, "").trim();
+  const full = evaluateQueryFilesWasm(safeFiles, unlimitedQuery);
+  if (!full.ok) {
+    return { result: full, groups: [] };
+  }
+  const groups = summarizeGroups(full.items, full.groupBy ?? groupBy);
+  const totalBeforeLimit = full.items.length;
+  const sliced = full.items.slice(0, effectiveLimit);
+  return {
+    result: {
+      ...full,
+      limit: effectiveLimit,
+      total: sliced.length,
+      count: sliced.length,
+      totalBeforeLimit,
+      items: sliced,
+    },
+    groups,
+  };
+}
+
 function escapeLeafString(raw: string): string {
   return raw.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
@@ -1312,7 +1349,7 @@ async function executePublicLibraryQueryWasm(
     }
     const files = [{ name: "corpus.leaf", source: "v11n eng\n" }];
     const tWasm0 = Date.now();
-    const result = evaluateQueryFilesWasm(files, effectiveQuery);
+    const { result, groups } = evaluateAndGroupWasm(files, effectiveQuery, effectiveLimit, parts.groupBy);
     const wasmMs = Date.now() - tWasm0;
     if (!result.ok) {
       return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
@@ -1321,7 +1358,7 @@ async function executePublicLibraryQueryWasm(
       status: 200,
       query: effectiveQuery,
       result,
-      groups: summarizeGroups(result.items, result.groupBy),
+      groups,
       meta: {
         engine: "interleaf-core-wasm",
         mode: "corpus",
@@ -1450,10 +1487,7 @@ async function executePublicLibraryQueryWasm(
         files.push({ name: "global-chains.leaf", source: globalText });
       }
       const tWasm0 = Date.now();
-      const result =
-        files.length > 0
-          ? evaluateQueryFilesWasm(files, effectiveQuery)
-          : evaluateQueryFilesWasm([{ name: "empty.leaf", source: "v11n eng\n" }], effectiveQuery);
+      const { result, groups } = evaluateAndGroupWasm(files, effectiveQuery, effectiveLimit, parts.groupBy);
       const wasmMs = Date.now() - tWasm0;
       if (!result.ok) {
         return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
@@ -1463,7 +1497,7 @@ async function executePublicLibraryQueryWasm(
         query: effectiveQuery,
         result,
         ...(params.includeSourceFiles ? { sourceFiles: files } : {}),
-        groups: summarizeGroups(result.items, result.groupBy),
+        groups,
         meta: {
           engine: "interleaf-core-wasm",
           mode: "global-chains",
@@ -1634,10 +1668,7 @@ async function executePublicLibraryQueryWasm(
     }
 
     const tWasm0 = Date.now();
-    const result =
-      files.length > 0
-        ? evaluateQueryFilesWasm(files, effectiveQuery)
-        : evaluateQueryFilesWasm([{ name: "empty.leaf", source: "v11n eng\n" }], effectiveQuery);
+    const { result, groups } = evaluateAndGroupWasm(files, effectiveQuery, effectiveLimit, parts.groupBy);
     const wasmMs = Date.now() - tWasm0;
     if (!result.ok) {
       return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
@@ -1647,7 +1678,7 @@ async function executePublicLibraryQueryWasm(
       query: effectiveQuery,
       result,
       ...(params.includeSourceFiles ? { sourceFiles: files } : {}),
-      groups: summarizeGroups(result.items, result.groupBy),
+      groups,
       meta: {
         engine: "interleaf-core-wasm",
         mode: "chapters",
@@ -1684,10 +1715,7 @@ async function executePublicLibraryQueryWasm(
         files.push({ name: "global-xrefs.leaf", source: globalText });
       }
       const tWasm0 = Date.now();
-      const result =
-        files.length > 0
-          ? evaluateQueryFilesWasm(files, effectiveQuery)
-          : evaluateQueryFilesWasm([{ name: "empty.leaf", source: "v11n eng\n" }], effectiveQuery);
+      const { result, groups } = evaluateAndGroupWasm(files, effectiveQuery, effectiveLimit, parts.groupBy);
       const wasmMs = Date.now() - tWasm0;
       if (!result.ok) {
         return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
@@ -1697,7 +1725,7 @@ async function executePublicLibraryQueryWasm(
         query: effectiveQuery,
         result,
         ...(params.includeSourceFiles ? { sourceFiles: files } : {}),
-        groups: summarizeGroups(result.items, result.groupBy),
+        groups,
         meta: {
           engine: "interleaf-core-wasm",
           mode: "global-xrefs",
@@ -1782,10 +1810,7 @@ async function executePublicLibraryQueryWasm(
     }
 
     const tWasm0 = Date.now();
-    const result =
-      files.length > 0
-        ? evaluateQueryFilesWasm(files, effectiveQuery)
-        : evaluateQueryFilesWasm([{ name: "empty.leaf", source: "v11n eng\n" }], effectiveQuery);
+    const { result, groups } = evaluateAndGroupWasm(files, effectiveQuery, effectiveLimit, parts.groupBy);
     const wasmMs = Date.now() - tWasm0;
     if (!result.ok) {
       return { status: 400, error: result.error ?? "Query evaluation failed.", hint: result.hint ?? undefined };
@@ -1795,7 +1820,7 @@ async function executePublicLibraryQueryWasm(
       query: effectiveQuery,
       result,
       ...(params.includeSourceFiles ? { sourceFiles: files } : {}),
-      groups: summarizeGroups(result.items, result.groupBy),
+      groups,
       meta: {
         engine: "interleaf-core-wasm",
         mode: "packs",

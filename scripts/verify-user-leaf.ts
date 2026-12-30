@@ -5926,6 +5926,111 @@ async function run() {
         `BloodQlDO must coalesce 6 identical queries into 1 call and admit 4 distinct slots; portCalls=${portCalls}`,
       );
 
+      // 7. Regression tests for external MCP/QL audit findings:
+      // (a) `group by` aggregates over the FULL matched set BEFORE slicing `items` to `limit`
+      // Mock corpus has 3 verses (2 in Romans, 1 in Psalms); limit=1 must still report both books summing to 3!
+      const limitedGroupRes = await workerDefault.fetch(
+        new Request(
+          `https://interleaf.bible/v1/library/query?q=${encodeURIComponent("verses group by book")}&limit=1`,
+        ),
+        mockEnv,
+      );
+      const limitedGroupBody = (await limitedGroupRes.json()) as {
+        ok?: boolean;
+        total?: number;
+        totalBeforeLimit?: number;
+        items?: unknown[];
+        groups?: { key: string; count: number }[];
+      };
+      const groupCountSum = (limitedGroupBody.groups ?? []).reduce((acc, g) => acc + g.count, 0);
+      assert(
+        limitedGroupRes.status === 200 &&
+          limitedGroupBody.ok === true &&
+          (limitedGroupBody.items?.length ?? 0) === 1 &&
+          limitedGroupBody.totalBeforeLimit === 3 &&
+          (limitedGroupBody.groups?.length ?? 0) === 2 &&
+          groupCountSum === 3,
+        `group by must aggregate full matched set before limit slice; items=${limitedGroupBody.items?.length}, totalBeforeLimit=${limitedGroupBody.totalBeforeLimit}, groups=${JSON.stringify(limitedGroupBody.groups)}`,
+      );
+
+      // (b) Public MCP `resources/templates/list` returns `{ resourceTemplates: [] }` (not -32601)
+      // and `initialize` omits empty `resources`/`prompts` capabilities
+      const mcpInitRes = await workerDefault.fetch(
+        new Request("https://interleaf.bible/mcp/public", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 101, method: "initialize", params: { protocolVersion: "2025-06-18" } }),
+        }),
+        mockEnv,
+      );
+      const mcpInit = (await mcpInitRes.json()) as {
+        result?: { capabilities?: Record<string, unknown>; instructions?: string };
+      };
+      assert(
+        mcpInitRes.status === 200 &&
+          Boolean(mcpInit.result?.capabilities?.tools) &&
+          !("resources" in (mcpInit.result?.capabilities ?? {})) &&
+          !("prompts" in (mcpInit.result?.capabilities ?? {})) &&
+          (mcpInit.result?.instructions ?? "").includes("https://route.bible/"),
+        `Public MCP initialize must omit empty resources/prompts capabilities and mention route.bible; got ${JSON.stringify(mcpInit.result?.capabilities)}`,
+      );
+
+      const mcpTemplatesRes = await workerDefault.fetch(
+        new Request("https://interleaf.bible/mcp/public", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 102, method: "resources/templates/list" }),
+        }),
+        mockEnv,
+      );
+      const mcpTemplates = (await mcpTemplatesRes.json()) as {
+        result?: { resourceTemplates?: unknown[] };
+        error?: unknown;
+      };
+      assert(
+        mcpTemplatesRes.status === 200 &&
+          !mcpTemplates.error &&
+          Array.isArray(mcpTemplates.result?.resourceTemplates) &&
+          mcpTemplates.result!.resourceTemplates.length === 0,
+        `Public MCP resources/templates/list must return empty array (not -32601); got ${JSON.stringify(mcpTemplates)}`,
+      );
+
+      // (c) The exact canonical `.leaf` example in PUBLIC_MCP_INSTRUCTIONS passes `leaf_validate` with 0 errors & 0 warnings
+      const exampleLeaf = [
+        "v11n eng",
+        "by ai:assistant",
+        "",
+        "@ROM.8.28",
+        '  mark gold "work together" #providence',
+        "  xref -> GEN.50.20 [rel parallel]",
+        "  note: #providence",
+        "    Indented note body referencing [[GEN.50.20]].",
+      ].join("\n");
+      const validateExRes = await workerDefault.fetch(
+        new Request("https://interleaf.bible/mcp/public", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 103,
+            method: "tools/call",
+            params: { name: "leaf_validate", arguments: { source: exampleLeaf } },
+          }),
+        }),
+        mockEnv,
+      );
+      const validateEx = (await validateExRes.json()) as {
+        result?: { structuredContent?: { valid?: boolean; artifacts?: number; diagnostics?: unknown[] } };
+      };
+      assert(
+        validateExRes.status === 200 &&
+          validateEx.result?.structuredContent?.valid === true &&
+          validateEx.result?.structuredContent?.artifacts === 3 &&
+          Array.isArray(validateEx.result?.structuredContent?.diagnostics) &&
+          validateEx.result!.structuredContent!.diagnostics.length === 0,
+        `MCP .leaf example must pass leaf_validate with 0 diagnostics; got ${JSON.stringify(validateEx)}`,
+      );
+
       // MCP / executePublicLibraryQuery escalates unbounded whole-Bible WASM 422 queries to Blood
       const mcpUnboundedRes = await workerDefault.fetch(
         new Request("https://interleaf.bible/mcp/public", {
