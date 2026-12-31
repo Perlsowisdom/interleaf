@@ -6057,6 +6057,248 @@ async function run() {
     }
   }
 
+  // =========================================================================
+  // 23. Selah Vault `passage.saved` / `passage.removed` -> `.leaf` + Backfill
+  // =========================================================================
+  {
+    const bmUserId = newUserId();
+    const bmSql = createBunSqlAdapter();
+    const bmEngine = new UserLeafEngine({
+      sql: bmSql,
+      now: () => Date.parse("2026-12-30T12:00:00Z"),
+    });
+    const bmToken = makeToken(bmUserId);
+    const bmNowSec = Math.floor(Date.parse("2026-12-30T12:00:00Z") / 1000);
+    bmEngine.getLeafSource(bmUserId);
+    bmSql.exec(
+      "INSERT INTO tokens (id, secret_hash, scopes, client_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+      "tok_bm_test",
+      await sha256Hex(bmToken.secret),
+      "read passages:write highlights:write notes:write",
+      "route.bible",
+      bmNowSec,
+      bmNowSec + 3600,
+    );
+
+    // 1. Existing manual green highlight on JHN.3.16 + new `passage.saved` bookmarks (verse, range, chapter)
+    const v2Res1 = await bmEngine.fetch(
+      new Request("https://account.route.bible/v2/events", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${bmToken.raw}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          events: [
+            {
+              id: "ev_bm_hl_1",
+              ts: Date.parse("2026-12-30T11:00:00Z"),
+              app: "route.bible",
+              kind: "highlight.set",
+              ref: "JHN.3.16",
+              data: { color: "green" },
+            },
+            {
+              id: "ev_bm_ps_1",
+              ts: Date.parse("2026-12-30T11:01:00Z"),
+              app: "route.bible",
+              kind: "passage.saved",
+              ref: "ROM.8.28",
+              data: {},
+            },
+            {
+              id: "ev_bm_ps_2",
+              ts: Date.parse("2026-12-30T11:02:00Z"),
+              app: "route.bible",
+              kind: "passage.saved",
+              ref: "PHP.4.6-7",
+              data: { apps: { proofs: { color: "blue" } } },
+            },
+            {
+              id: "ev_bm_ps_3",
+              ts: Date.parse("2026-12-30T11:03:00Z"),
+              app: "route.bible",
+              kind: "passage.saved",
+              ref: "PSA.23",
+              data: {},
+            },
+            {
+              id: "ev_bm_ps_4",
+              ts: Date.parse("2026-12-30T11:04:00Z"),
+              app: "route.bible",
+              kind: "passage.saved",
+              ref: "JHN.3.16",
+              data: {},
+            },
+          ],
+        }),
+      }),
+    );
+    assert(v2Res1.status === 200, "v2 passage.saved batch must succeed");
+
+    const leaf1 = bmEngine.getLeafSource(bmUserId);
+    assert(
+      leaf1.includes("@JHN.3.16\n  mark green") && !leaf1.includes("@JHN.3.16\n  mark underline"),
+      `passage.saved must not clobber existing colored highlight, got:\n${leaf1}`,
+    );
+    assert(
+      leaf1.includes("@ROM.8.28\n  mark underline #saved"),
+      `passage.saved verse must land in .leaf as mark underline #saved, got:\n${leaf1}`,
+    );
+    assert(
+      leaf1.includes("@PHP.4.6-7\n  mark blue #saved"),
+      `passage.saved range with color must land in .leaf with its color + #saved, got:\n${leaf1}`,
+    );
+    assert(
+      leaf1.includes("@PSA.23\n  mark underline #saved"),
+      `passage.saved chapter must land in .leaf, got:\n${leaf1}`,
+    );
+    const snap1 = bmEngine.buildSnapshot(bmUserId);
+    assert(
+      snap1.passages.length === 4,
+      `snapshot.passages sidecar must retain all 4 saved passages for Proofs compatibility, got ${snap1.passages.length}`,
+    );
+
+    // 2. Removing bookmarks removes `#saved` marks from `.leaf` without deleting unrelated manual highlights
+    const v2Res2 = await bmEngine.fetch(
+      new Request("https://account.route.bible/v2/events", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${bmToken.raw}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          events: [
+            {
+              id: "ev_bm_rm_1",
+              ts: Date.parse("2026-12-30T11:10:00Z"),
+              app: "route.bible",
+              kind: "passage.removed",
+              ref: "ROM.8.28",
+              data: {},
+            },
+            {
+              id: "ev_bm_rm_2",
+              ts: Date.parse("2026-12-30T11:11:00Z"),
+              app: "route.bible",
+              kind: "passage.removed",
+              ref: "JHN.3.16",
+              data: {},
+            },
+          ],
+        }),
+      }),
+    );
+    assert(v2Res2.status === 200, "v2 passage.removed batch must succeed");
+    const leaf2 = bmEngine.getLeafSource(bmUserId);
+    assert(!leaf2.includes("@ROM.8.28"), `passage.removed must remove #saved mark from .leaf, got:\n${leaf2}`);
+    assert(
+      leaf2.includes("@JHN.3.16\n  mark green"),
+      `passage.removed must NOT delete unrelated manual highlight on JHN.3.16, got:\n${leaf2}`,
+    );
+
+    // 3. Resilient batch: one bad ref in /v2/events must not drop valid bookmarks in the same batch
+    const v2Res3 = await bmEngine.fetch(
+      new Request("https://account.route.bible/v2/events", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${bmToken.raw}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          events: [
+            {
+              id: "ev_bm_bad_1",
+              ts: Date.parse("2026-12-30T11:20:00Z"),
+              app: "route.bible",
+              kind: "passage.saved",
+              ref: "MAT.99.1",
+              data: {},
+            },
+            {
+              id: "ev_bm_good_1",
+              ts: Date.parse("2026-12-30T11:21:00Z"),
+              app: "route.bible",
+              kind: "passage.saved",
+              ref: "EPH.2.8-9",
+              data: {},
+            },
+          ],
+        }),
+      }),
+    );
+    assert(v2Res3.status === 200, "mixed batch with bad ref must still succeed");
+    assert(
+      bmEngine.getLeafSource(bmUserId).includes("@EPH.2.8-9\n  mark underline #saved"),
+      "valid passage.saved in mixed batch must still land in .leaf",
+    );
+
+    // 4. Legacy UserLeafDO backfill: pre-existing sidecar passage.saved rows auto-sync into .leaf on next read
+    const legUserId = newUserId();
+    const legSql = createBunSqlAdapter();
+    const legEngine = new UserLeafEngine({
+      sql: legSql,
+      now: () => Date.parse("2026-12-30T12:00:00Z"),
+    });
+    const legToken = makeToken(legUserId);
+    const legNowSec = Math.floor(Date.parse("2026-12-30T12:00:00Z") / 1000);
+    legEngine.getLeafSource(legUserId); // init tables + base source
+    legSql.exec(
+      "INSERT INTO tokens (id, secret_hash, scopes, client_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+      "tok_leg_test",
+      await sha256Hex(legToken.secret),
+      "*",
+      "route.bible",
+      legNowSec,
+      legNowSec + 3600,
+    );
+    // Simulate legacy DO state before backfill existed
+    legSql.exec("DELETE FROM leaf_meta WHERE key = 'sidecar_passages_leaf_backfill_v1'");
+    legSql.exec(
+      "INSERT INTO sidecar_events (id, ts, app, kind, ref, tags_json, data_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      "ev_legacy_ps_1",
+      Date.parse("2026-12-20T12:00:00Z"),
+      "route.bible",
+      "passage.saved",
+      "ISA.40.31",
+      "[]",
+      "{}",
+    );
+    legSql.exec(
+      "INSERT INTO sidecar_events (id, ts, app, kind, ref, tags_json, data_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      "ev_legacy_ps_2",
+      Date.parse("2026-12-21T12:00:00Z"),
+      "route.bible",
+      "passage.saved",
+      "PRO.3.5-6",
+      "[]",
+      "{}",
+    );
+    legSql.exec(
+      "INSERT INTO sidecar_events (id, ts, app, kind, ref, tags_json, data_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      "ev_legacy_rm_2",
+      Date.parse("2026-12-22T12:00:00Z"),
+      "route.bible",
+      "passage.removed",
+      "PRO.3.5-6",
+      "[]",
+      "{}",
+    );
+
+    const legLeafRes = await legEngine.fetch(
+      new Request("https://account.route.bible/v1/leaf", {
+        headers: { authorization: `Bearer ${legToken.raw}`, accept: "text/plain" },
+      }),
+    );
+    const legLeafText = await legLeafRes.text();
+    assert(
+      legLeafRes.status === 200 &&
+        legLeafText.includes("@ISA.40.31\n  mark underline #saved [date 2026-12-20]") &&
+        !legLeafText.includes("@PRO.3.5-6"),
+      `legacy sidecar passage.saved must auto-backfill live bookmarks only into .leaf, got:\n${legLeafText}`,
+    );
+  }
+
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);
 }
 

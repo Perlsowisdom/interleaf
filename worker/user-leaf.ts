@@ -36,7 +36,9 @@ import {
 } from "./auth/clients";
 import {
   applyLeafMutations,
+  buildSidecarPassagesBackfillOps,
   createInitialUserLeaf,
+  indexVerifiedHumanMarks,
   partitionLegacyV2Events,
   projectUserSnapshot,
   userActorFromName,
@@ -98,6 +100,7 @@ const EMAIL_INGEST_HASH_KEY = "email_ingest_token_hash";
 const EMAIL_INGEST_TOKEN_KEY = "email_ingest_token_raw";
 const EMAIL_INGEST_CREATED_KEY = "email_ingest_created_at";
 const EMAIL_INGEST_RECENT_KEY = "email_ingest_recent";
+const SIDECAR_PASSAGES_BACKFILL_KEY = "sidecar_passages_leaf_backfill_v1";
 const MAX_EMAIL_INGEST_RECENT = 5;
 const TOKEN_TOUCH_THROTTLE_SEC = 15 * 60;
 
@@ -551,7 +554,9 @@ export class UserLeafEngine {
 
   private ensureInitializedLeaf(userId: string, name?: string): string {
     const existing = this.getMeta("source");
-    if (existing !== null) return existing;
+    if (existing !== null) {
+      return this.maybeBackfillSidecarPassagesToLeaf(userId, existing);
+    }
     const libName = (name?.trim() || this.getMeta("library_name") || "Personal").slice(0, 80);
     const actor = this.getMeta("actor") || userActorFromName(libName, userId);
     const todayIso = new Date(this.now()).toISOString().slice(0, 10);
@@ -560,8 +565,84 @@ export class UserLeafEngine {
     this.setMeta("library_name", libName);
     this.setMeta("actor", actor);
     this.setMeta("source", seed);
+    this.setMeta(SIDECAR_PASSAGES_BACKFILL_KEY, "1");
     this.recordLeafRev(0, seed);
     return seed;
+  }
+
+  private applyLeafOpsResilient(
+    currentSource: string,
+    ops: readonly LeafMutationOp[],
+    ctx: { actor: string; todayIso: string },
+  ): { source: string; changed: boolean; libraryName: string } {
+    if (ops.length === 0) {
+      return { source: currentSource, changed: false, libraryName: this.getMeta("library_name") ?? "Personal" };
+    }
+    const batch = applyLeafMutations(currentSource, ops, ctx);
+    if (!batch.error) {
+      return { source: batch.source, changed: batch.changed, libraryName: batch.libraryName };
+    }
+    let source = currentSource;
+    let changed = false;
+    let libraryName = batch.libraryName;
+    for (const op of ops) {
+      const single = applyLeafMutations(source, [op], ctx);
+      if (!single.error && single.changed) {
+        source = single.source;
+        changed = true;
+        if (single.libraryName) libraryName = single.libraryName;
+      }
+    }
+    return { source, changed, libraryName };
+  }
+
+  /**
+   * One-time idempotent migration for accounts that already have live `passage.saved`
+   * bookmarks stored only in `sidecar_events`, ensuring those passages appear inside
+   * canonical `study.leaf` (`mark underline #saved`) without overwriting existing marks.
+   */
+  private maybeBackfillSidecarPassagesToLeaf(userId: string, currentSource: string): string {
+    if (this.getMeta(SIDECAR_PASSAGES_BACKFILL_KEY) === "1") return currentSource;
+    const hasSavedPassage =
+      this.sql.exec("SELECT 1 FROM sidecar_events WHERE kind = 'passage.saved' LIMIT 1").toArray().length > 0;
+    if (!hasSavedPassage) {
+      this.setMeta(SIDECAR_PASSAGES_BACKFILL_KEY, "1");
+      return currentSource;
+    }
+
+    const sidecarEvents = this.listSidecarEvents();
+    const parsedDoc = this.getParsedDoc(currentSource);
+    const ops = buildSidecarPassagesBackfillOps(sidecarEvents, parsedDoc);
+    if (ops.length === 0) {
+      this.setMeta(SIDECAR_PASSAGES_BACKFILL_KEY, "1");
+      return currentSource;
+    }
+
+    const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
+    const todayIso = new Date(this.now()).toISOString().slice(0, 10);
+    const res = this.applyLeafOpsResilient(currentSource, ops, { actor, todayIso });
+    this.setMeta(SIDECAR_PASSAGES_BACKFILL_KEY, "1");
+    if (!hasSemanticLeafChangesWasm(currentSource, res.source)) {
+      return currentSource;
+    }
+
+    const parsedNext = parseDocumentWasm(res.source);
+    const entryCount = countParsedEntries(parsedNext);
+    this.bumpRev();
+    const leafRev = this.bumpLeafRev();
+    this.setMeta("source", res.source);
+    this.cacheParsedDoc(res.source, parsedNext);
+    this.recordLeafRev(leafRev, res.source);
+    this.markColdBackupDirty();
+    this.sql.exec(
+      "INSERT OR IGNORE INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+      `backfill-passages-v1-${this.now()}`,
+      actor,
+      "backfill:passages",
+      JSON.stringify({ opCount: ops.length, entryCount }),
+      this.now(),
+    );
+    return res.source;
   }
 
   private recordLeafRev(rev: number, source: string): void {
@@ -1546,18 +1627,21 @@ export class UserLeafEngine {
       mergedEvents.push(...patchEvents);
     }
 
-    const { leafOps, sidecarEvents } = partitionLegacyV2Events(mergedEvents);
+    const existingMarks = indexVerifiedHumanMarks(this.getParsedDoc(currentSource));
+    const { leafOps, sidecarEvents } = partitionLegacyV2Events(mergedEvents, { existingMarks });
     let rev = this.currentRev();
     let changedLeaf = false;
 
     if (leafOps.length > 0) {
-      const res = applyLeafMutations(currentSource, leafOps, { actor, todayIso });
+      const res = this.applyLeafOpsResilient(currentSource, leafOps, { actor, todayIso });
       if (hasSemanticLeafChangesWasm(currentSource, res.source)) {
+        const parsedNext = parseDocumentWasm(res.source);
         this.setMeta("library_name", res.libraryName);
         rev = this.bumpRev();
         const leafRev = this.bumpLeafRev();
-        const entryCount = countParsedEntries(parseDocumentWasm(res.source));
+        const entryCount = countParsedEntries(parsedNext);
         this.setMeta("source", res.source);
+        this.cacheParsedDoc(res.source, parsedNext);
         this.recordLeafRev(leafRev, res.source);
         this.markColdBackupDirty();
         this.sql.exec(

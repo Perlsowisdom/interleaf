@@ -726,16 +726,130 @@ export function projectUserSnapshot(input: {
   };
 }
 
+export interface ExistingVerifiedMarkInfo {
+  style: string;
+  tags: string[];
+  exact: boolean;
+}
+
+/**
+ * Indexes all verified human marks in a parsed `.leaf` document by both exact ref
+ * and expanded single-verse refs so `passage.saved` / `passage.removed` mutations
+ * can avoid overwriting existing colored highlights while removing `#saved` bookmarks.
+ */
+export function indexVerifiedHumanMarks(
+  doc: WorkerParsedDoc,
+): Map<string, ExistingVerifiedMarkInfo> {
+  const map = new Map<string, ExistingVerifiedMarkInfo>();
+  for (const a of doc.artifacts) {
+    if (a.kind !== "mark") continue;
+    const isPersonalVerified =
+      a.blame.status !== "proposed" &&
+      (a.blame.by.startsWith("human:") || Boolean(a.blame.verifiedBy));
+    if (!isPersonalVerified) continue;
+    const exactRef = a.ref.trim().toUpperCase();
+    if (!exactRef) continue;
+    map.set(exactRef, { style: a.style, tags: [...a.tags], exact: true });
+    for (const verseRef of expandVerseRangeRef(exactRef)) {
+      if (verseRef === exactRef) continue;
+      if (!map.has(verseRef)) {
+        map.set(verseRef, { style: a.style, tags: [...a.tags], exact: false });
+      }
+    }
+  }
+  return map;
+}
+
+function isRefCoveredByMarks(
+  ref: string,
+  marks: ReadonlyMap<string, ExistingVerifiedMarkInfo>,
+): boolean {
+  const upper = ref.trim().toUpperCase();
+  if (!upper) return false;
+  if (marks.has(upper)) return true;
+  const expanded = expandVerseRangeRef(upper);
+  return expanded.length > 0 && expanded.every((v) => marks.has(v));
+}
+
+function isSavedBookmarkMark(
+  ref: string,
+  marks: ReadonlyMap<string, ExistingVerifiedMarkInfo>,
+): boolean {
+  const upper = ref.trim().toUpperCase();
+  const hit = marks.get(upper);
+  if (!hit || !hit.exact) return false;
+  return hit.tags.some((t) => {
+    const lower = t.toLowerCase();
+    return lower === "#saved" || lower === "#bookmark";
+  });
+}
+
+function extractPassageColor(data: Record<string, unknown>): string | null {
+  if (typeof data.color === "string" && data.color.trim()) {
+    return data.color.trim();
+  }
+  const apps =
+    data.apps && typeof data.apps === "object" && !Array.isArray(data.apps)
+      ? (data.apps as Record<string, unknown>)
+      : null;
+  const proofs =
+    apps?.proofs && typeof apps.proofs === "object" && !Array.isArray(apps.proofs)
+      ? (apps.proofs as Record<string, unknown>)
+      : null;
+  if (typeof proofs?.color === "string" && proofs.color.trim()) {
+    return proofs.color.trim();
+  }
+  return null;
+}
+
+/**
+ * Builds idempotent `mark.set` ops for any live `passage.saved` bookmarks currently
+ * stored only in `sidecar_events` that are not yet represented in the user's `.leaf` file.
+ */
+export function buildSidecarPassagesBackfillOps(
+  sidecarEvents: readonly SidecarEvent[],
+  parsedDoc: WorkerParsedDoc,
+): LeafMutationOp[] {
+  const sidecar = projectSidecarEvents(sidecarEvents);
+  if (sidecar.passages.length === 0) return [];
+  const existingMarks = indexVerifiedHumanMarks(parsedDoc);
+  const ops: LeafMutationOp[] = [];
+  for (const p of sidecar.passages) {
+    const ref = p.ref.trim().toUpperCase();
+    if (!ref || isRefCoveredByMarks(ref, existingMarks)) continue;
+    const style = extractPassageColor({ apps: p.apps }) ?? "underline";
+    const ts = p.createdTs || p.updatedTs;
+    const date = ts > 0 ? new Date(ts).toISOString().slice(0, 10) : null;
+    ops.push({
+      op: "mark.set",
+      refs: [ref],
+      style,
+      tags: ["#saved"],
+      date,
+    });
+  }
+  return ops;
+}
+
 /**
  * Splits a batch of legacy `/v2/events` (e.g. from current iOS or Selah Vault `.jsonl`
  * import) into native `.leaf` mutations and thin sidecar events.
  */
-export function partitionLegacyV2Events(events: readonly SidecarEvent[]): {
+export function partitionLegacyV2Events(
+  events: readonly SidecarEvent[],
+  opts: { existingMarks?: ReadonlyMap<string, ExistingVerifiedMarkInfo> } = {},
+): {
   leafOps: LeafMutationOp[];
   sidecarEvents: SidecarEvent[];
 } {
   const leafOps: LeafMutationOp[] = [];
   const sidecarEvents: SidecarEvent[] = [];
+  const existingMarks = opts.existingMarks ?? new Map<string, ExistingVerifiedMarkInfo>();
+  const highlightedInBatch = new Set<string>();
+  const passageUpdates = new Map<
+    string,
+    { saved: boolean; style: string; date: string }
+  >();
 
   // Group passage-anchored note.block.* updates by outlineId so they become clean `.leaf` notes
   const touchedOutlines = new Map<
@@ -748,6 +862,11 @@ export function partitionLegacyV2Events(events: readonly SidecarEvent[]): {
     const isoDate = new Date(ev.ts || Date.now()).toISOString().slice(0, 10);
 
     if (ev.kind === "highlight.set" && ev.ref) {
+      const upper = ev.ref.trim().toUpperCase();
+      if (upper) {
+        highlightedInBatch.add(upper);
+        for (const v of expandVerseRangeRef(upper)) highlightedInBatch.add(v);
+      }
       leafOps.push({
         op: "mark.set",
         refs: [ev.ref],
@@ -760,6 +879,16 @@ export function partitionLegacyV2Events(events: readonly SidecarEvent[]): {
         op: "mark.remove",
         refs: [ev.ref],
       });
+    } else if ((ev.kind === "passage.saved" || ev.kind === "passage.removed") && ev.ref) {
+      sidecarEvents.push(ev);
+      const upper = ev.ref.trim().toUpperCase();
+      if (upper) {
+        passageUpdates.set(upper, {
+          saved: ev.kind === "passage.saved",
+          style: extractPassageColor(d) ?? "underline",
+          date: isoDate,
+        });
+      }
     } else if (ev.kind === "library.renamed" && typeof d.name === "string" && d.name.trim()) {
       leafOps.push({ op: "library.rename", name: d.name.trim() });
     } else if (
@@ -789,6 +918,24 @@ export function partitionLegacyV2Events(events: readonly SidecarEvent[]): {
       }
     } else {
       sidecarEvents.push(ev);
+    }
+  }
+
+  for (const [ref, state] of passageUpdates) {
+    if (state.saved) {
+      if (highlightedInBatch.has(ref) || isRefCoveredByMarks(ref, existingMarks)) continue;
+      leafOps.push({
+        op: "mark.set",
+        refs: [ref],
+        style: state.style,
+        tags: ["#saved"],
+        date: state.date,
+      });
+    } else if (isSavedBookmarkMark(ref, existingMarks)) {
+      leafOps.push({
+        op: "mark.remove",
+        refs: [ref],
+      });
     }
   }
 
