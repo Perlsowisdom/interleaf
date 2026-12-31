@@ -3,8 +3,8 @@ import Foundation
 import PackageDescription
 
 let useLocalXCFramework = ProcessInfo.processInfo.environment["INTERLEAF_LOCAL_XCFRAMEWORK"] == "1"
-let releaseVersion = "0.20.2"
-let releaseChecksum = "f5ba88cba2aac71267468c835cf3e13dd346dbb4b938a2455edc4fede88e6f68"
+let releaseVersion = "0.20.3"
+let releaseChecksum = "5556fd230c7b7732f046653ff3dacd9676bfdddfe56a85f8d25731149331549e"
 
 let ffiTarget: Target = useLocalXCFramework
     ? .binaryTarget(
