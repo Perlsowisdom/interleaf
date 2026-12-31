@@ -2816,11 +2816,11 @@ export function renderRawTopPill(
             .attr("aria-haspopup", "menu")
             .attr("aria-expanded", orderOpen ? "true" : "false")
             .attr("aria-label", `Order .leaf blocks: ${activeOrderOption.label}`)
-            .attr("title", activeOrderOption.title)
+            .attr("title", `${activeOrderOption.title} — click to switch order`)
             .on("click", Msg.TogglePanel({ panel: "order" }))
             .children(
               h.span.class("raw-pill-lbl").children(activeOrderOption.label),
-              icon(h, I.caret, 11),
+              isDateOrder ? null : icon(h, I.caret, 11),
             ),
           isDateOrder
             ? h.button

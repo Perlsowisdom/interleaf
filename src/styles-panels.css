@@ -81,17 +81,17 @@
 .raw-order-group {
   display: inline-flex;
   align-items: center;
-  gap: 1px;
+  gap: 0;
   flex-shrink: 0;
 }
 
 .raw-order-btn.has-dir {
-  padding-right: 6px;
+  padding: 0 7px 0 9px;
 }
 
 .raw-order-btn.has-dir .raw-pill-lbl {
-  min-width: 3.55em;
-  text-align: left;
+  min-width: 3.1em;
+  text-align: center;
 }
 
 .raw-order-dir-btn {
@@ -529,7 +529,7 @@
 }
 
 .raw-pill-dock.is-split-embedded .raw-order-btn.has-dir {
-  padding-right: 4px;
+  padding: 0 5px 0 7px;
 }
 
 .raw-pill-dock.is-split-embedded .raw-order-dir-btn {
