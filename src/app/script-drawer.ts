@@ -1139,14 +1139,21 @@ function applyOrderedSource(
     nextScope === "all"
       ? nextSource
       : extractScopedScript(nextSource, nextScope, rawChapter, viewQuery, $.model.translation).text;
-  const landing = resolveRawLanding({
-    isEditableRaw: true,
-    scope: nextScope,
-    orderMode: mode,
-    activeText,
-    savedCanonicalCursor,
-    focus: true,
-  });
+  const shouldPreservePosition =
+    !openScript &&
+    nextSource === editTarget.source &&
+    nextScope === $.model.scriptScope &&
+    ($.model.orderMode === mode || notice !== null);
+  const landing = shouldPreservePosition
+    ? { cursor: $.model.editorCursor, scrollCmd: null }
+    : resolveRawLanding({
+        isEditableRaw: true,
+        scope: nextScope,
+        orderMode: mode,
+        activeText,
+        savedCanonicalCursor,
+        focus: true,
+      });
   const nextCur = landing.cursor;
   if (nextSource !== editTarget.source || activeText !== prevActive) {
     recordRawHistory(
@@ -2498,24 +2505,13 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const fromOmni = $.model.openPanel === "omni";
     const editTarget = resolveRawEditTarget($.model);
     if (!editTarget) {
-      const landing = resolveRawLanding({
-        isEditableRaw: false,
-        scope: $.model.scriptScope,
-        orderMode: mode,
-        activeText: "",
-        savedCanonicalCursor: $.model.rawCanonicalCursor,
-        focus: false,
-      });
       const nextPatch = {
         orderMode: mode,
         rawWindowStart: 0,
         openPanel: fromOmni || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
         ...(fromOmni && $.model.viewMode !== "split" ? { viewMode: "raw" as const } : {}),
       };
-      return $.evolve(nextPatch).run(
-        persistCmd({ ...$.model, ...nextPatch }),
-        ...(landing.scrollCmd ? [landing.scrollCmd] : []),
-      );
+      return $.evolve(nextPatch).run(persistCmd({ ...$.model, ...nextPatch }));
     }
     const hasEmpty = hasEmptyRefBlock(editTarget.source);
     if (hasEmpty) {
@@ -2739,11 +2735,12 @@ export function renderRawTopPill(
       : "Place cursor on an undated statement to stamp today's date";
 
   return h.div
+    .key("raw:top-pill")
     .class("raw-pill-dock", isSplit && "is-split-embedded", orderOpen && "has-popover")
     .attr("role", "toolbar")
     .attr("aria-label", "Raw .leaf controls")
     .children(
-      h.div.class("raw-pill").children(
+      h.div.key("raw:pill").class("raw-pill").children(
         h.div
           .class("raw-scope-seg")
           .attr("role", "radiogroup")
@@ -2908,6 +2905,7 @@ export function renderRawTopPill(
       ),
       orderOpen
         ? h.div
+            .key("raw:order-menu")
             .class("raw-sub-pill is-order")
             .attr("role", "menu")
             .attr("aria-label", "Order .leaf blocks")
@@ -2935,6 +2933,7 @@ export function renderRawTopPill(
         : null,
       !orderOpen && model.rawFormatNotice
         ? h.div
+            .key("raw:format-notice")
             .class("raw-format-notice")
             .attr("role", "status")
             .attr("aria-live", "polite")
@@ -3163,7 +3162,7 @@ function renderRawEditorBody(
         )
       : null,
     hasMultiCursor ? renderMultiCursorBar(h, model, activeEditorText) : null,
-    h.div.class("code-editor-wrap").children(
+    h.div.key("raw:editor-wrap").class("code-editor-wrap").children(
       h.div
         .class("code-scroll")
         .on("scroll", () =>
@@ -4248,13 +4247,16 @@ export function renderRawWorkspace(
   if (!layout.showsRaw) return null;
   const splitOrderOpen = layout.isSplitActive && model.openPanel === "order";
   return h.main
+    .key("split:raw-main")
     .class("raw-main", layout.isSplitActive && "is-split", splitOrderOpen && "has-order-popover")
     .attr("aria-label", "Raw .leaf source")
     .attr("style", splitInlineStyle)
     .children(
       embeddedTopPill,
-      splitOrderOpen ? h.div.class("raw-pane-backdrop").on("mousedown", Msg.ClosePanels()) : null,
-      h.div.class("raw-editor-host").children(renderRawEditorBody(h, model, tools, state)),
+      h.div.key("raw:editor-host").class("raw-editor-host").children(renderRawEditorBody(h, model, tools, state)),
+      splitOrderOpen
+        ? h.div.key("raw:pane-backdrop").class("raw-pane-backdrop").on("mousedown", Msg.ClosePanels())
+        : null,
       layout.isSplitActive ? null : renderRawRefHoverPopover(h, model),
     );
 }

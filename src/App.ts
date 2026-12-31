@@ -1032,7 +1032,7 @@ export const App = AppDef.make({
         isMultiVerseDrag && "is-dragging",
       )
       .children(
-      h.div.ref(ReaderTopRef).class("top-anchor"),
+      h.div.key("page:top-anchor").ref(ReaderTopRef).class("top-anchor"),
 
       // =====================================================================
       // LAYER 0A — FLOATING TOP PILL FOR FULL-PAGE RAW .LEAF WORKSPACE
@@ -1054,6 +1054,7 @@ export const App = AppDef.make({
       // =====================================================================
       showChromeDock
         ? h.nav
+            .key("page:float-dock")
             .class(
               "float-dock",
               (model.openPanel === "chapter" ||
@@ -1573,14 +1574,6 @@ export const App = AppDef.make({
             )
         : null,
 
-      // Transparent outside-click catcher for floating popovers (zero dimming of Scripture)
-      model.openPanel === "chapter" ||
-      model.openPanel === "display" ||
-      (model.openPanel === "script" && !isFullScreenScriptPanel(model)) ||
-      model.openPanel === "order"
-        ? h.div.class("popover-backdrop").on("mousedown", Msg.ClosePanels())
-        : null,
-
       // =====================================================================
       // LAYER 1 — CUSTOMIZABLE KEYBOARD SHORTCUTS MODAL (`?`)
       // =====================================================================
@@ -1588,6 +1581,7 @@ export const App = AppDef.make({
         ? (() => {
             const hasOverrides = Object.keys(model.keybindings).length > 0;
             return h.div
+              .key("page:shortcuts-modal")
               .class("omni-backdrop")
               .on("mousedown", Msg.ClosePanels())
               .children(
@@ -1682,7 +1676,7 @@ export const App = AppDef.make({
       // LAYER 0 — REAL BOOK FLOWING PARAGRAPHS + INFINITE SCROLL
       // =====================================================================
       model.fileDropActive
-        ? h.div.class("file-drop-scrim").children(
+        ? h.div.key("page:file-drop-scrim").class("file-drop-scrim").children(
             h.div.class("file-drop-card").children(
               h.div.class("file-drop-title").children(
                 layout.showsRaw ? "Drop into study.leaf" : "Drop to read locally",
@@ -1697,6 +1691,7 @@ export const App = AppDef.make({
         : null,
 
       h.div
+        .key("page:split-stage")
         .class(
           "split-stage",
           layout.isSplitActive && "is-active",
@@ -1705,6 +1700,7 @@ export const App = AppDef.make({
         .attr("data-raw-side", model.splitRawSide)
         .children(
           h.div
+            .key("split:reader-pane")
             .class("reader-pane")
             .attr(
               "style",
@@ -2517,6 +2513,7 @@ export const App = AppDef.make({
 
           layout.isSplitActive
             ? h.div
+                .key("split:divider")
                 .class("split-divider")
                 .attr("role", "separator")
                 .attr("aria-orientation", "vertical")
@@ -2558,6 +2555,15 @@ export const App = AppDef.make({
       ),
         ),
       layout.isSplitActive ? renderRawRefHoverPopover(h, model) : null,
+
+      // Transparent outside-click catcher for floating popovers (mounted after `.split-stage`
+      // with a stable key so opening/closing popovers never remounts or resets scroll).
+      model.openPanel === "chapter" ||
+      model.openPanel === "display" ||
+      (model.openPanel === "script" && !isFullScreenScriptPanel(model)) ||
+      model.openPanel === "order"
+        ? h.div.key("page:popover-backdrop").class("popover-backdrop").on("mousedown", Msg.ClosePanels())
+        : null,
 
       // =====================================================================
       // LAYER 1 — UNIFIED FOCUSED PASSAGE MODAL (Study + Side-by-Side Compare)

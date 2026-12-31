@@ -6485,41 +6485,60 @@ date 2026-12-18
     "Split View ApplyOrder(canonical) restores Genesis -> Psalms -> Romans order",
   );
 
-  // Guard: ApplyOrder with empty @REF block or syntax error preserves lines and surfaces calm notice
-  const emptyRefOrder = step(
-    { ...splitCanon, source: `${splitCanon.source}\n@JHN.3.16\n` },
-    { _tag: "ApplyOrder", mode: "recent" },
-  ).model;
+  // Guard: ApplyOrder with empty @REF block or syntax error preserves lines, cursor, and surfaces calm notice
+  const emptyRefBase = { ...splitCanon, source: `${splitCanon.source}\n@JHN.3.16\n`, editorCursor: 42 };
+  const emptyRefOrder = step(emptyRefBase, { _tag: "ApplyOrder", mode: "recent" }).model;
   assert(
     emptyRefOrder.orderMode === "recent" &&
       emptyRefOrder.source.includes("@JHN.3.16") &&
+      emptyRefOrder.editorCursor === 42 &&
       typeof emptyRefOrder.rawFormatNotice === "string" &&
       emptyRefOrder.rawFormatNotice.includes("empty @REF"),
-    "ApplyOrder with empty @REF block preserves lines and explains why reordering paused",
+    "ApplyOrder with empty @REF block preserves lines, cursor, and explains why reordering paused",
   );
   const syntaxErrOrder = step(
-    { ...splitCanon, source: "by human:dylan\n\n@ROM.8.1\n  unknownstmt foo\n" },
+    { ...splitCanon, source: "by human:dylan\n\n@ROM.8.1\n  unknownstmt foo\n", editorCursor: 27 },
     { _tag: "ApplyOrder", mode: "recent" },
   ).model;
   assert(
     syntaxErrOrder.orderMode === "recent" &&
       syntaxErrOrder.source.includes("unknownstmt foo") &&
+      syntaxErrOrder.editorCursor === 27 &&
       typeof syntaxErrOrder.rawFormatNotice === "string" &&
       syntaxErrOrder.rawFormatNotice.includes("syntax error"),
-    "ApplyOrder with syntax error preserves lines and explains why reordering paused",
+    "ApplyOrder with syntax error preserves lines, cursor, and explains why reordering paused",
+  );
+  // Re-clicking active order mode on an already-sorted doc closes popover without jumping cursor/scroll
+  const sameModeReselect = step(
+    { ...splitCanon, openPanel: "order", editorCursor: 35 },
+    { _tag: "ApplyOrder", mode: "canonical" },
+  );
+  assert(
+    sameModeReselect.model.openPanel === "none" && sameModeReselect.model.editorCursor === 35,
+    "Re-clicking active sort mode closes menu without jumping cursor or scroll",
   );
 
-  // CSS stacking invariant: split Raw pane with open order popover sits above .popover-backdrop (33) and below .float-dock (35)
+  // CSS stacking & keyed DOM stability invariant:
+  // 1) split Raw pane with open order popover sits above .popover-backdrop (33) and below .float-dock (35)
+  // 2) .popover-backdrop renders AFTER keyed .split-stage and .raw-pane-backdrop AFTER keyed .raw-editor-host
+  //    so opening/closing the sort menu NEVER remounts .code-scroll or resets scrollTop to 0
   const stylesCss = fs.readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
   const panelsCss = fs.readFileSync(path.join(process.cwd(), "src/styles-panels.css"), "utf8");
   const drawerSrc = fs.readFileSync(path.join(process.cwd(), "src/app/script-drawer.ts"), "utf8");
+  const appSrc = fs.readFileSync(path.join(process.cwd(), "src/App.ts"), "utf8");
   assert(
     panelsCss.includes(".popover-backdrop {\n  position: fixed;\n  inset: 0;\n  z-index: 33;") &&
       stylesCss.includes(".split-stage.is-active[data-raw-side] > .raw-main.is-split.has-order-popover {\n  z-index: 34;") &&
       panelsCss.includes(".raw-pane-backdrop {\n  position: absolute;\n  inset: 0;\n  z-index: 4;") &&
       drawerSrc.includes('splitOrderOpen && "has-order-popover"') &&
-      drawerSrc.includes('class("raw-pane-backdrop")'),
-    "Split View order popover must stack above .popover-backdrop (33), keep .float-dock (35) above it, and catch intra-pane clicks via .raw-pane-backdrop (4)",
+      drawerSrc.includes('key("raw:editor-host")') &&
+      drawerSrc.includes('key("raw:pane-backdrop")') &&
+      drawerSrc.indexOf('key("raw:editor-host")') < drawerSrc.indexOf('key("raw:pane-backdrop")') &&
+      drawerSrc.includes('key("raw:editor-wrap")') &&
+      appSrc.includes('key("page:split-stage")') &&
+      appSrc.includes('key("page:popover-backdrop")') &&
+      appSrc.indexOf('key("page:split-stage")') < appSrc.indexOf('key("page:popover-backdrop")'),
+    "Split View order popover must stack above .popover-backdrop (33), keep .float-dock (35) above it, and keep keyed editor hosts mounted ahead of backdrops so opening popovers never resets scroll",
   );
 }
 
