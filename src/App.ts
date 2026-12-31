@@ -2560,8 +2560,7 @@ export const App = AppDef.make({
       // with a stable key so opening/closing popovers never remounts or resets scroll).
       model.openPanel === "chapter" ||
       model.openPanel === "display" ||
-      (model.openPanel === "script" && !isFullScreenScriptPanel(model)) ||
-      model.openPanel === "order"
+      (model.openPanel === "script" && !isFullScreenScriptPanel(model))
         ? h.div.key("page:popover-backdrop").class("popover-backdrop").on("mousedown", Msg.ClosePanels())
         : null,
 

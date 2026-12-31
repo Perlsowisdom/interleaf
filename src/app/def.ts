@@ -75,7 +75,7 @@ import {
 
 export { DEFAULT_SPLIT_RATIO, type ResolvedSplitLayout, type SplitRawSide };
 
-export const Panel = Schema.Literals(["none", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "order", "triage"]);
+export const Panel = Schema.Literals(["none", "spaces-sheet", "chapter", "display", "omni", "script", "shortcuts", "triage"]);
 export type Panel = typeof Panel.Type;
 
 export const SpacesTab = Schema.Literals(["spaces", "library"]);

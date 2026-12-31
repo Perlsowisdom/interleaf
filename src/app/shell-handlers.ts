@@ -141,10 +141,6 @@ function enterReaderFromRaw($: AppUpdate) {
     findOpen: false,
     findNotice: null,
     rawFormatNotice: null,
-    openPanel:
-      $.model.openPanel === "order"
-        ? ("none" as const)
-        : $.model.openPanel,
     chapterPickerBook: null,
     editorFocused: false,
     editorCompleteOpen: false,

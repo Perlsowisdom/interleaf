@@ -2035,10 +2035,6 @@ body.is-dock-dragging * {
   flex: 1 1 0;
 }
 
-.split-stage.is-active[data-raw-side] > .raw-main.is-split.has-order-popover {
-  z-index: 34;
-}
-
 .split-stage.is-active > .reader-pane > .book-main {
   max-width: 680px;
   padding: calc(28px + env(safe-area-inset-top)) 24px 140px;

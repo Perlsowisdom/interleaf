@@ -415,12 +415,10 @@ const controlsOverRaw = step(rawModel, { _tag: "TogglePanel", panel: "script" })
 assert(controlsOverRaw.openPanel === "script" && controlsOverRaw.viewMode === "raw", "Opening Study Controls keeps Raw mode active underneath");
 const backToRaw = step(controlsOverRaw, { _tag: "SetViewMode", mode: "raw" }).model;
 assert(backToRaw.viewMode === "raw" && backToRaw.openPanel === "none", "SetViewMode(raw) closes Controls popover");
-const orderOpen = step(backToRaw, { _tag: "TogglePanel", panel: "order" }).model;
-assert(orderOpen.openPanel === "order" && orderOpen.viewMode === "raw", "TogglePanel(order) opens Raw order popover");
-const directAll = step(orderOpen, { _tag: "SetScriptScope", scope: "all" }).model;
+const directAll = step(backToRaw, { _tag: "SetScriptScope", scope: "all" }).model;
 assert(
   directAll.scriptScope === "all" && directAll.openPanel === "none",
-  "SetScriptScope(all) switches to All in one tap and closes open order popover",
+  "SetScriptScope(all) switches to All in one tap",
 );
 const directChapter = step(directAll, { _tag: "SetScriptScope", scope: "chapter" }).model;
 assert(
@@ -441,11 +439,11 @@ assert(
   bookEdited.source.includes("Book-level study note") && bookEdited.source.includes("@PSA.51.1"),
   "Editing inside book scope splices cleanly without disturbing other books",
 );
-const orderedRecentStep = step(orderOpen, { _tag: "ApplyOrder", mode: "recent" });
+const orderedRecentStep = step(backToRaw, { _tag: "ApplyOrder", mode: "recent" });
 const orderedRecent = orderedRecentStep.model;
 assert(
   orderedRecent.orderMode === "recent" && orderedRecent.openPanel === "none",
-  "ApplyOrder(recent) updates orderMode immediately and closes order popover",
+  "ApplyOrder(recent) updates orderMode immediately",
 );
 assert(
   orderedRecent.scriptScope === "all",
@@ -545,7 +543,7 @@ assert(
     orderedCanon.source.indexOf("@PSA.51.1") < orderedCanon.source.indexOf("@ROM.8"),
   "ApplyOrder(canonical) sorts in Bible order",
 );
-const backToReader = step(orderOpen, { _tag: "SetViewMode", mode: "reader" }).model;
+const backToReader = step(backToRaw, { _tag: "SetViewMode", mode: "reader" }).model;
 assert(backToReader.viewMode === "reader" && backToReader.openPanel === "none", "SetViewMode(reader) returns to Reader and closes order popover");
 
 // Web IntelliSense: auto-trigger vs prose silence, manual Ctrl+Space, arrow nav, accept & chaining
@@ -989,7 +987,6 @@ const rawSavedViewModel = {
   ],
   activeViewId: "v1",
 };
-const rawOrderOpenModel = step(rawOpenModel, { _tag: "TogglePanel", panel: "order" }).model;
 const omniOpenModel = step(booted.model, { _tag: "TogglePanel", panel: "omni" }).model;
 const passageOpenModel = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
 const scriptSourceModel = step(booted.model, { _tag: "TogglePanel", panel: "script" }).model;
@@ -1001,7 +998,6 @@ for (const [label, vm] of [
   ["raw-mode", rawOpenModel],
   ["raw-all-scope", rawAllRenderModel],
   ["raw-saved-view", rawSavedViewModel],
-  ["raw-order-popover", rawOrderOpenModel],
   ["omnibox", omniOpenModel],
   ["passage-modal", passageOpenModel],
   ["script-source", scriptSourceModel],
@@ -6413,39 +6409,26 @@ date 2026-12-18
     "landing.css must include unfolded-Duo 761px–1120px 2-column hero spread and W3C Viewport Segments rules",
   );
 
-  // 4. Verify Raw order popover in Split View & all 3 explicit sort options (Recent / Oldest / Canonical)
-  const splitForOrder = step(
-    {
-      ...splitInit,
-      viewportWidth: 1280,
-      viewMode: "split",
-      scriptScope: "all",
-      orderMode: "canonical",
-      source:
-        "by human:dylan\n\n@GEN.1.1\n  mark gold [date 2026-01-10]\n\n@ROM.8.1\n  mark blue [date 2026-02-20]\n\n@PSA.23.1\n  mark green [date 2026-01-05]\n",
-    },
-    { _tag: "TogglePanel", panel: "order" },
-  ).model;
-  assert(
-    splitForOrder.viewMode === "split" && splitForOrder.openPanel === "order",
-    "Split View TogglePanel(order) opens Raw order popover while staying in split",
-  );
+  // 4. Verify inline 3-way Raw order segment (↓ Recent / ↑ Oldest / 📖 Canonical) in Split View & full Raw
+  const splitForOrder: Model = {
+    ...splitInit,
+    viewportWidth: 1280,
+    viewMode: "split",
+    scriptScope: "all",
+    orderMode: "canonical",
+    source:
+      "by human:dylan\n\n@GEN.1.1\n  mark gold [date 2026-01-10]\n\n@ROM.8.1\n  mark blue [date 2026-02-20]\n\n@PSA.23.1\n  mark green [date 2026-01-05]\n",
+  };
   const splitOrderHtml = JSON.stringify(App.view(splitForOrder, {}));
   assert(
-    splitOrderHtml.includes("has-order-popover") &&
-      splitOrderHtml.includes("raw-pane-backdrop") &&
+    splitOrderHtml.includes("raw-order-seg") &&
       splitOrderHtml.includes("ord:recent") &&
       splitOrderHtml.includes("ord:chronological") &&
       splitOrderHtml.includes("ord:canonical") &&
-      !splitOrderHtml.includes("raw-order-dir-btn"),
-    "Split View order popover renders has-order-popover, raw-pane-backdrop, all 3 direct sort options, and hides direction toggle in canonical mode",
+      !splitOrderHtml.includes("raw-sub-pill"),
+    "Split View renders inline 3-way order segment (Recent / Oldest / Canonical) with zero popover chrome",
   );
   const splitOldest = step(splitForOrder, { _tag: "ApplyOrder", mode: "chronological" }).model;
-  const splitOldestHtml = JSON.stringify(App.view(splitOldest, {}));
-  assert(
-    splitOldestHtml.includes("raw-order-dir-btn") && splitOldestHtml.includes("Invert order: switch to Recent at bottom"),
-    "Oldest mode renders 1-click invert direction button to switch directly to Recent",
-  );
   assert(
     splitOldest.viewMode === "split" &&
       splitOldest.openPanel === "none" &&
@@ -6455,34 +6438,23 @@ date 2026-12-18
       splitOldest.editorCursor === 0,
     "Split View ApplyOrder(chronological) directly switches to Oldest and resets cursor to 0 without leaving split",
   );
-  const splitRecent = step(
-    step(splitOldest, { _tag: "TogglePanel", panel: "order" }).model,
-    { _tag: "ApplyOrder", mode: "recent" },
-  ).model;
-  const splitRecentHtml = JSON.stringify(App.view(splitRecent, {}));
-  assert(
-    splitRecentHtml.includes("raw-order-dir-btn") && splitRecentHtml.includes("Invert order: switch to Oldest at top"),
-    "Recent mode renders 1-click invert direction button to switch directly to Oldest",
-  );
+  const splitRecent = step(splitOldest, { _tag: "ApplyOrder", mode: "recent" }).model;
   assert(
     splitRecent.viewMode === "split" &&
       splitRecent.openPanel === "none" &&
       splitRecent.orderMode === "recent" &&
       splitRecent.source.lastIndexOf("@ROM.8.1") > splitRecent.source.lastIndexOf("@GEN.1.1") &&
       splitRecent.editorCursor === splitRecent.source.length,
-    "Split View ApplyOrder(recent) switches to Recent and lands at bottom of file",
+    "Split View ApplyOrder(recent) switches to Recent in 1 click and lands at bottom of file",
   );
-  const splitCanon = step(
-    step(splitRecent, { _tag: "TogglePanel", panel: "order" }).model,
-    { _tag: "ApplyOrder", mode: "canonical" },
-  ).model;
+  const splitCanon = step(splitRecent, { _tag: "ApplyOrder", mode: "canonical" }).model;
   assert(
     splitCanon.viewMode === "split" &&
       splitCanon.openPanel === "none" &&
       splitCanon.orderMode === "canonical" &&
       splitCanon.source.indexOf("@GEN.1.1") < splitCanon.source.indexOf("@PSA.23.1") &&
       splitCanon.source.indexOf("@PSA.23.1") < splitCanon.source.indexOf("@ROM.8.1"),
-    "Split View ApplyOrder(canonical) restores Genesis -> Psalms -> Romans order",
+    "Split View ApplyOrder(canonical) restores Genesis -> Psalms -> Romans order in 1 click",
   );
 
   // Guard: ApplyOrder with empty @REF block or syntax error preserves lines, cursor, and surfaces calm notice
@@ -6508,37 +6480,26 @@ date 2026-12-18
       syntaxErrOrder.rawFormatNotice.includes("syntax error"),
     "ApplyOrder with syntax error preserves lines, cursor, and explains why reordering paused",
   );
-  // Re-clicking active order mode on an already-sorted doc closes popover without jumping cursor/scroll
+  // Re-clicking active order mode on an already-sorted doc preserves cursor without scrolling
   const sameModeReselect = step(
-    { ...splitCanon, openPanel: "order", editorCursor: 35 },
+    { ...splitCanon, editorCursor: 35 },
     { _tag: "ApplyOrder", mode: "canonical" },
   );
   assert(
     sameModeReselect.model.openPanel === "none" && sameModeReselect.model.editorCursor === 35,
-    "Re-clicking active sort mode closes menu without jumping cursor or scroll",
+    "Re-clicking active sort mode preserves cursor and scroll",
   );
 
-  // CSS stacking & keyed DOM stability invariant:
-  // 1) split Raw pane with open order popover sits above .popover-backdrop (33) and below .float-dock (35)
-  // 2) .popover-backdrop renders AFTER keyed .split-stage and .raw-pane-backdrop AFTER keyed .raw-editor-host
-  //    so opening/closing the sort menu NEVER remounts .code-scroll or resets scrollTop to 0
-  const stylesCss = fs.readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
-  const panelsCss = fs.readFileSync(path.join(process.cwd(), "src/styles-panels.css"), "utf8");
+  // Keyed DOM stability invariant: .popover-backdrop renders AFTER keyed .split-stage and editor hosts stay keyed
   const drawerSrc = fs.readFileSync(path.join(process.cwd(), "src/app/script-drawer.ts"), "utf8");
   const appSrc = fs.readFileSync(path.join(process.cwd(), "src/App.ts"), "utf8");
   assert(
-    panelsCss.includes(".popover-backdrop {\n  position: fixed;\n  inset: 0;\n  z-index: 33;") &&
-      stylesCss.includes(".split-stage.is-active[data-raw-side] > .raw-main.is-split.has-order-popover {\n  z-index: 34;") &&
-      panelsCss.includes(".raw-pane-backdrop {\n  position: absolute;\n  inset: 0;\n  z-index: 4;") &&
-      drawerSrc.includes('splitOrderOpen && "has-order-popover"') &&
-      drawerSrc.includes('key("raw:editor-host")') &&
-      drawerSrc.includes('key("raw:pane-backdrop")') &&
-      drawerSrc.indexOf('key("raw:editor-host")') < drawerSrc.indexOf('key("raw:pane-backdrop")') &&
+    drawerSrc.includes('key("raw:editor-host")') &&
       drawerSrc.includes('key("raw:editor-wrap")') &&
       appSrc.includes('key("page:split-stage")') &&
       appSrc.includes('key("page:popover-backdrop")') &&
       appSrc.indexOf('key("page:split-stage")') < appSrc.indexOf('key("page:popover-backdrop")'),
-    "Split View order popover must stack above .popover-backdrop (33), keep .float-dock (35) above it, and keep keyed editor hosts mounted ahead of backdrops so opening popovers never resets scroll",
+    "Keyed editor hosts and trailing popover-backdrop prevent opening popovers from remounting .code-scroll",
   );
 }
 

@@ -52,6 +52,7 @@ struct RawWorkspaceView: View {
     @State private var cachedFindResult = ScriptFindResult(matches: [], error: nil)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var rawScopeNS
+    @Namespace private var rawOrderNS
 
     private enum FindField: Hashable {
         case query
@@ -139,6 +140,64 @@ struct RawWorkspaceView: View {
                         .buttonStyle(.plain)
                         .hoverEffect(.highlight)
                         .accessibilityLabel(scope == .chapter ? "Current chapter, \(chapterLabel)" : "All notes")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+                .padding(2)
+                .frame(height: 32)
+                .background(scopeTrackFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .fixedSize(horizontal: true, vertical: false)
+
+                // 3-way inline order toggle: Recent (↓) / Oldest (↑) / Canonical (📖)
+                HStack(spacing: 2) {
+                    ForEach([OrderMode.recent, OrderMode.chronological, OrderMode.canonical], id: \.self) { mode in
+                        let isSelected = store.orderMode == mode
+                        let symbolName: String = {
+                            switch mode {
+                            case .recent: return "arrow.down"
+                            case .chronological: return "arrow.up"
+                            case .canonical: return "book"
+                            }
+                        }()
+                        let helpText: String = {
+                            switch mode {
+                            case .recent: return "Recent (most recent activity at bottom)"
+                            case .chronological: return "Oldest (oldest first-study date at top)"
+                            case .canonical: return "Canonical (Genesis to Revelation)"
+                            }
+                        }()
+                        Button {
+                            guard store.orderMode != mode else { return }
+                            flushPendingScopedSplice()
+                            store.recordCanonicalCursorIfActive(liveCursorUTF16)
+                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                store.applyOrder(mode)
+                            }
+                            syncChapterDraft(force: true)
+                            jumpForOrderMode(mode)
+                        } label: {
+                            Image(systemName: symbolName)
+                                .font(.system(size: mode == .canonical ? 12 : 11.5, weight: .medium))
+                                .foregroundStyle(isSelected ? p.ink : p.inkSoft)
+                                .frame(width: 26, height: 28)
+                                .background {
+                                    if isSelected {
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(scopeThumbFill)
+                                            .shadow(
+                                                color: p.isDark ? .clear : p.cardShadow,
+                                                radius: 1,
+                                                y: 0.5
+                                            )
+                                            .matchedGeometryEffect(id: "rawOrderThumb", in: rawOrderNS)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .help(helpText)
+                        .accessibilityLabel(helpText)
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
@@ -254,31 +313,6 @@ struct RawWorkspaceView: View {
                         .hoverEffect(.highlight)
                         .help("\(flipLabel) (⌥⌘\\)")
                         .accessibilityLabel(flipLabel)
-                    }
-
-                    if store.orderMode == .recent || store.orderMode == .chronological {
-                        let isOldest = store.orderMode == .chronological
-                        let nextMode: OrderMode = isOldest ? .recent : .chronological
-                        let invertLabel = isOldest
-                            ? "Invert order: switch to Recent at bottom"
-                            : "Invert order: switch to Oldest at top"
-                        Button {
-                            flushPendingScopedSplice()
-                            store.recordCanonicalCursorIfActive(liveCursorUTF16)
-                            store.applyOrder(nextMode)
-                            syncChapterDraft(force: true)
-                            jumpForOrderMode(nextMode)
-                        } label: {
-                            Image(systemName: isOldest ? "arrow.up" : "arrow.down")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(p.accent)
-                                .frame(width: 30, height: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
-                        .hoverEffect(.highlight)
-                        .help(invertLabel)
-                        .accessibilityLabel(invertLabel)
                     }
 
                     Menu {
