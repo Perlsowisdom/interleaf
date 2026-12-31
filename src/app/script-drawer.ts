@@ -2706,6 +2706,9 @@ export function renderRawTopPill(
   const uiOrderMode = model.orderMode;
   const activeOrderOption =
     ORDER_OPTIONS.find((opt) => opt.mode === uiOrderMode) ?? ORDER_OPTIONS[0];
+  const isDateOrder = uiOrderMode === "recent" || uiOrderMode === "chronological";
+  const isOldest = uiOrderMode === "chronological";
+  const invertedOrderMode: OrderModeVal = isOldest ? "recent" : "chronological";
 
   const isReadOnly = !isPrimarySoloRaw(model);
   const canConvert = !isReadOnly && hasConvertDrafts;
@@ -2809,18 +2812,39 @@ export function renderRawTopPill(
             )
           : null,
         h.span.class("pill-sep").attr("aria-hidden", "true"),
-        h.button
-          .class("raw-pill-trigger raw-order-btn", orderOpen && "is-open")
-          .attr("type", "button")
-          .attr("aria-haspopup", "menu")
-          .attr("aria-expanded", orderOpen ? "true" : "false")
-          .attr("aria-label", `Order .leaf blocks: ${activeOrderOption.label}`)
-          .attr("title", activeOrderOption.title)
-          .on("click", Msg.TogglePanel({ panel: "order" }))
-          .children(
-            h.span.class("raw-pill-lbl").children(activeOrderOption.label),
-            icon(h, I.caret, 11),
-          ),
+        h.div.class("raw-order-group").children(
+          h.button
+            .class("raw-pill-trigger raw-order-btn", orderOpen && "is-open", isDateOrder && "has-dir")
+            .attr("type", "button")
+            .attr("aria-haspopup", "menu")
+            .attr("aria-expanded", orderOpen ? "true" : "false")
+            .attr("aria-label", `Order .leaf blocks: ${activeOrderOption.label}`)
+            .attr("title", activeOrderOption.title)
+            .on("click", Msg.TogglePanel({ panel: "order" }))
+            .children(
+              h.span.class("raw-pill-lbl").children(activeOrderOption.label),
+              icon(h, I.caret, 11),
+            ),
+          isDateOrder
+            ? h.button
+                .class("pill-ico-btn raw-order-dir-btn", isOldest && "is-asc")
+                .attr("type", "button")
+                .attr(
+                  "aria-label",
+                  isOldest
+                    ? "Invert order: switch to Recent at bottom"
+                    : "Invert order: switch to Oldest at top",
+                )
+                .attr(
+                  "title",
+                  isOldest
+                    ? "Invert direction — Recent at bottom"
+                    : "Invert direction — Oldest at top",
+                )
+                .on("click", Msg.ApplyOrder({ mode: invertedOrderMode }))
+                .children(icon(h, isOldest ? I.arrowUp : I.arrowDown, 13))
+            : null,
+        ),
         h.span.class("pill-sep").attr("aria-hidden", "true"),
         h.button
           .class("pill-ico-btn raw-upload-btn")
@@ -2898,7 +2922,14 @@ export function renderRawTopPill(
                   .attr("aria-checked", active ? "true" : "false")
                   .attr("title", opt.title)
                   .on("click", Msg.ApplyOrder({ mode: opt.mode }))
-                  .children(h.span.class("raw-pill-lbl").children(opt.label));
+                  .children(
+                    h.span.class("raw-pill-lbl").children(opt.label),
+                    opt.mode === "recent"
+                      ? icon(h, I.arrowDown, 12)
+                      : opt.mode === "chronological"
+                        ? icon(h, I.arrowUp, 12)
+                        : null,
+                  );
               }),
             )
         : null,

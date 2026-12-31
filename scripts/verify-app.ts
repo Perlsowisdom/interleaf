@@ -6436,10 +6436,16 @@ date 2026-12-18
       splitOrderHtml.includes("raw-pane-backdrop") &&
       splitOrderHtml.includes("ord:recent") &&
       splitOrderHtml.includes("ord:chronological") &&
-      splitOrderHtml.includes("ord:canonical"),
-    "Split View order popover renders has-order-popover, raw-pane-backdrop, and all 3 direct sort options",
+      splitOrderHtml.includes("ord:canonical") &&
+      !splitOrderHtml.includes("raw-order-dir-btn"),
+    "Split View order popover renders has-order-popover, raw-pane-backdrop, all 3 direct sort options, and hides direction toggle in canonical mode",
   );
   const splitOldest = step(splitForOrder, { _tag: "ApplyOrder", mode: "chronological" }).model;
+  const splitOldestHtml = JSON.stringify(App.view(splitOldest, {}));
+  assert(
+    splitOldestHtml.includes("raw-order-dir-btn") && splitOldestHtml.includes("Invert order: switch to Recent at bottom"),
+    "Oldest mode renders 1-click invert direction button to switch directly to Recent",
+  );
   assert(
     splitOldest.viewMode === "split" &&
       splitOldest.openPanel === "none" &&
@@ -6453,6 +6459,11 @@ date 2026-12-18
     step(splitOldest, { _tag: "TogglePanel", panel: "order" }).model,
     { _tag: "ApplyOrder", mode: "recent" },
   ).model;
+  const splitRecentHtml = JSON.stringify(App.view(splitRecent, {}));
+  assert(
+    splitRecentHtml.includes("raw-order-dir-btn") && splitRecentHtml.includes("Invert order: switch to Oldest at top"),
+    "Recent mode renders 1-click invert direction button to switch directly to Oldest",
+  );
   assert(
     splitRecent.viewMode === "split" &&
       splitRecent.openPanel === "none" &&

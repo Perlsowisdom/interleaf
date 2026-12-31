@@ -256,6 +256,31 @@ struct RawWorkspaceView: View {
                         .accessibilityLabel(flipLabel)
                     }
 
+                    if store.orderMode == .recent || store.orderMode == .chronological {
+                        let isOldest = store.orderMode == .chronological
+                        let nextMode: OrderMode = isOldest ? .recent : .chronological
+                        let invertLabel = isOldest
+                            ? "Invert order: switch to Recent at bottom"
+                            : "Invert order: switch to Oldest at top"
+                        Button {
+                            flushPendingScopedSplice()
+                            store.recordCanonicalCursorIfActive(liveCursorUTF16)
+                            store.applyOrder(nextMode)
+                            syncChapterDraft(force: true)
+                            jumpForOrderMode(nextMode)
+                        } label: {
+                            Image(systemName: isOldest ? "arrow.up" : "arrow.down")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(p.accent)
+                                .frame(width: 30, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+                        .hoverEffect(.highlight)
+                        .help(invertLabel)
+                        .accessibilityLabel(invertLabel)
+                    }
+
                     Menu {
                         Section("Order") {
                             ForEach(OrderMode.allCases) { mode in

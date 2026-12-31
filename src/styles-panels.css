@@ -78,6 +78,33 @@
   transform: rotate(180deg);
 }
 
+.raw-order-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.raw-order-btn.has-dir {
+  padding-right: 6px;
+}
+
+.raw-order-btn.has-dir .raw-pill-lbl {
+  min-width: 3.55em;
+  text-align: left;
+}
+
+.raw-order-dir-btn {
+  width: 26px;
+  height: 28px;
+  color: var(--accent);
+}
+
+.raw-order-dir-btn:hover {
+  background: var(--hover);
+  color: var(--accent-ink);
+}
+
 .raw-scope-seg {
   display: inline-flex;
   align-items: center;
@@ -314,6 +341,10 @@
 
 .raw-sub-opt .ico {
   flex-shrink: 0;
+  color: var(--ink-faint);
+}
+
+.raw-sub-opt.is-active .ico {
   color: var(--accent);
 }
 
@@ -495,6 +526,15 @@
   height: 28px;
   padding: 0 6px 0 7px;
   font-size: 12px;
+}
+
+.raw-pill-dock.is-split-embedded .raw-order-btn.has-dir {
+  padding-right: 4px;
+}
+
+.raw-pill-dock.is-split-embedded .raw-order-dir-btn {
+  width: 24px;
+  height: 26px;
 }
 
 .raw-pill-dock.is-split-embedded .pill-ico-btn {
