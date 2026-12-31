@@ -11,6 +11,7 @@ import {
   expandRefWasm,
   formatActorWasm,
   parseDocumentWasm,
+  parseRefWasm,
   sanitizeAuthorSlugWasm,
   type WorkerParsedDoc,
 } from "./wasm";
@@ -831,13 +832,181 @@ export function buildSidecarPassagesBackfillOps(
   return ops;
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const EXPANDED_CHAPTER_RE = /^([1-3]?[A-Z]{2,3}\.\d+)(?:\.\d+)?$/;
+
+function expandParsedRefToReadRefs(raw: string): string[] {
+  const parsed = parseRefWasm(raw);
+  if (!parsed || !parsed.book || !parsed.canonical) return [];
+  // Verse-slice readings (e.g. Psalm 119:1-8 -> PSA.119.1-8) stay at slice granularity
+  if (parsed.verseStart != null) {
+    return [parsed.canonical.toUpperCase()];
+  }
+  // Cross-book ranges or whole-book references: derive canonical chapters via WASM expansion
+  const isCrossBook = /^[1-3]?[A-Z]{2,3}\.\d+-[1-3]?[A-Z]{2,3}\./.test(parsed.canonical);
+  if (parsed.chapter == null || isCrossBook) {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const verseRef of expandRefWasm(parsed.canonical)) {
+      const m = EXPANDED_CHAPTER_RE.exec(verseRef.toUpperCase());
+      if (m && !seen.has(m[1]!)) {
+        seen.add(m[1]!);
+        out.push(m[1]!);
+      }
+    }
+    return out;
+  }
+  const startCh = Math.max(1, parsed.chapter);
+  const endCh = Math.max(startCh, parsed.endChapter ?? startCh);
+  const out: string[] = [];
+  for (let ch = startCh; ch <= endCh; ch += 1) {
+    out.push(`${parsed.book.toUpperCase()}.${ch}`);
+  }
+  return out;
+}
+
+/**
+ * Expands a human reading-plan string (e.g. `"Genesis 1-3; Matthew 1"`, `"1 Cor 13, 14"`,
+ * `"Jude"`, `"Psalm 119:1-8"`) into canonical `.leaf` `read` refs using single-source
+ * Rust WASM parsing. Non-Scripture labels like `"Rest Day"` return `[]`.
+ */
+export function expandScheduleReadingToLeafRefs(reading: string): string[] {
+  const trimmed = reading.trim();
+  if (!trimmed) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let lastBook: string | null = null;
+
+  for (const rawPart of trimmed.split(/[;,]+/)) {
+    let part = rawPart.trim();
+    if (!part) continue;
+    // Handle relative chapter continuation like "1 Cor 13, 14" or "Psalm 1, 2-3"
+    if (/^\d/.test(part) && lastBook && !parseRefWasm(part)) {
+      part = `${lastBook} ${part}`;
+    }
+    const parsed = parseRefWasm(part);
+    if (!parsed || !parsed.book) continue;
+    lastBook = parsed.book.toUpperCase();
+    for (const ref of expandParsedRefToReadRefs(parsed.canonical)) {
+      if (!seen.has(ref)) {
+        seen.add(ref);
+        out.push(ref);
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeExplicitReadRefs(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    for (const ref of expandParsedRefToReadRefs(item)) {
+      if (!seen.has(ref)) {
+        seen.add(ref);
+        out.push(ref);
+      }
+    }
+  }
+  return out;
+}
+
+function isoDateToUtcDay(iso: string): number {
+  const [y, m, d] = iso.split("-").map(Number);
+  return Math.floor(Date.UTC(y!, m! - 1, d!) / 86_400_000);
+}
+
+function resolveSchedulePlanReadingForDate(
+  plan: { readings: readonly unknown[] },
+  isoDate: string,
+  startDate?: string,
+): string | null {
+  if (!ISO_DATE_RE.test(isoDate) || !Array.isArray(plan.readings) || plan.readings.length === 0) {
+    return null;
+  }
+  // Fixed-date readings match directly by ISO date
+  for (const r of plan.readings) {
+    if (!r || typeof r !== "object" || Array.isArray(r)) continue;
+    const rec = r as Record<string, unknown>;
+    if (typeof rec.date === "string" && rec.date === isoDate && typeof rec.reading === "string") {
+      return rec.reading.trim() || null;
+    }
+  }
+  // Relative day-number readings compute day offset from startDate (defaulting to Jan 1 of isoDate's year)
+  const effectiveStart = startDate && ISO_DATE_RE.test(startDate) ? startDate : `${isoDate.slice(0, 4)}-01-01`;
+  const dayNum = isoDateToUtcDay(isoDate) - isoDateToUtcDay(effectiveStart) + 1;
+  if (dayNum < 1) return null;
+  for (const r of plan.readings) {
+    if (!r || typeof r !== "object" || Array.isArray(r)) continue;
+    const rec = r as Record<string, unknown>;
+    if (typeof rec.day === "number" && rec.day === dayNum && typeof rec.reading === "string") {
+      return rec.reading.trim() || null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds idempotent `read.set` ops for any historical completed custom-plan days
+ * currently stored only in `sidecar_events` (`schedule.day.set`) that are not yet
+ * represented as `read` entries in canonical `study.leaf`.
+ */
+export function buildSidecarScheduleReadsBackfillOps(
+  sidecarEvents: readonly SidecarEvent[],
+  parsedDoc: WorkerParsedDoc,
+): LeafMutationOp[] {
+  const { schedules } = projectSidecarEvents(sidecarEvents);
+  const completedEntries = Object.entries(schedules.completedByPlan);
+  if (completedEntries.length === 0 || schedules.plans.length === 0) return [];
+
+  const planById = new Map(schedules.plans.map((p) => [p.id, p]));
+  const existingReads = new Set<string>();
+  for (const a of parsedDoc.artifacts) {
+    if (a.kind !== "read") continue;
+    const rawRef = a.ref.trim().toUpperCase();
+    if (!rawRef || !a.date) continue;
+    existingReads.add(`${a.date}|${rawRef}`);
+    for (const expanded of expandParsedRefToReadRefs(rawRef)) {
+      existingReads.add(`${a.date}|${expanded}`);
+    }
+  }
+
+  const ops: LeafMutationOp[] = [];
+  for (const [planId, dates] of completedEntries) {
+    const plan = planById.get(planId);
+    if (!plan) continue;
+    for (const date of dates) {
+      if (!ISO_DATE_RE.test(date)) continue;
+      const reading = resolveSchedulePlanReadingForDate(plan, date, schedules.prefs.startDate);
+      if (!reading) continue;
+      const refs = expandScheduleReadingToLeafRefs(reading);
+      const missing = refs.filter((ref) => !existingReads.has(`${date}|${ref}`));
+      if (missing.length === 0) continue;
+      for (const ref of missing) existingReads.add(`${date}|${ref}`);
+      ops.push({
+        op: "read.set",
+        refs: missing,
+        date,
+        plan: plan.name,
+        done: true,
+      });
+    }
+  }
+  return ops;
+}
+
 /**
  * Splits a batch of legacy `/v2/events` (e.g. from current iOS or Selah Vault `.jsonl`
  * import) into native `.leaf` mutations and thin sidecar events.
  */
 export function partitionLegacyV2Events(
   events: readonly SidecarEvent[],
-  opts: { existingMarks?: ReadonlyMap<string, ExistingVerifiedMarkInfo> } = {},
+  opts: {
+    existingMarks?: ReadonlyMap<string, ExistingVerifiedMarkInfo>;
+    schedules?: ProjectedSidecar["schedules"];
+  } = {},
 ): {
   leafOps: LeafMutationOp[];
   sidecarEvents: SidecarEvent[];
@@ -850,6 +1019,11 @@ export function partitionLegacyV2Events(
     string,
     { saved: boolean; style: string; date: string }
   >();
+  const planById = new Map<string, { name: string; readings: readonly unknown[] }>();
+  for (const p of opts.schedules?.plans ?? []) {
+    planById.set(p.id, { name: p.name, readings: p.readings });
+  }
+  let scheduleStartDate = opts.schedules?.prefs.startDate;
 
   // Group passage-anchored note.block.* updates by outlineId so they become clean `.leaf` notes
   const touchedOutlines = new Map<
@@ -888,6 +1062,55 @@ export function partitionLegacyV2Events(
           style: extractPassageColor(d) ?? "underline",
           date: isoDate,
         });
+      }
+    } else if (ev.kind === "schedule.plan.set") {
+      sidecarEvents.push(ev);
+      const id = typeof d.id === "string" ? d.id : "";
+      const name = typeof d.name === "string" ? d.name.trim() : "";
+      const readings = Array.isArray(d.readings) ? d.readings : [];
+      if (id && name && readings.length > 0) {
+        planById.set(id, { name, readings });
+      }
+    } else if (ev.kind === "schedule.prefs.set") {
+      sidecarEvents.push(ev);
+      if (typeof d.startDate === "string" && ISO_DATE_RE.test(d.startDate)) {
+        scheduleStartDate = d.startDate;
+      }
+    } else if (ev.kind === "schedule.day.set") {
+      sidecarEvents.push(ev);
+      const planId = typeof d.planId === "string" ? d.planId : "";
+      const date = typeof d.date === "string" ? d.date : "";
+      const done = typeof d.done === "boolean" ? d.done : null;
+      if (planId && ISO_DATE_RE.test(date) && done !== null) {
+        const plan = planById.get(planId);
+        let refs = normalizeExplicitReadRefs(d.refs);
+        if (refs.length === 0 && plan) {
+          const reading = resolveSchedulePlanReadingForDate(plan, date, scheduleStartDate);
+          if (reading) refs = expandScheduleReadingToLeafRefs(reading);
+        }
+        if (refs.length > 0) {
+          const planName =
+            typeof d.planName === "string" && d.planName.trim()
+              ? d.planName.trim()
+              : (plan?.name ?? null);
+          leafOps.push({
+            op: "read.set",
+            refs,
+            date,
+            plan: planName,
+            done,
+          });
+        }
+      }
+    } else if (ev.kind === "schedule.progress.cleared") {
+      sidecarEvents.push(ev);
+      const planId = typeof d.planId === "string" ? d.planId : "";
+      const planName =
+        typeof d.planName === "string" && d.planName.trim()
+          ? d.planName.trim()
+          : (planById.get(planId)?.name ?? null);
+      if (planName) {
+        leafOps.push({ op: "read.clearPlan", plan: planName });
       }
     } else if (ev.kind === "library.renamed" && typeof d.name === "string" && d.name.trim()) {
       leafOps.push({ op: "library.rename", name: d.name.trim() });

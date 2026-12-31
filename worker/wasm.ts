@@ -346,9 +346,12 @@ export interface WorkerQueryParts {
 
 export interface WorkerParsedRef {
   readonly book: string;
+  readonly chapter?: number | null;
+  readonly verseStart?: number | null;
   readonly startChapter?: number | null;
   readonly startVerse?: number | null;
   readonly endChapter?: number | null;
+  readonly verseEnd?: number | null;
   readonly endVerse?: number | null;
   readonly canonical: string;
 }

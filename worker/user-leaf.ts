@@ -37,6 +37,7 @@ import {
 import {
   applyLeafMutations,
   buildSidecarPassagesBackfillOps,
+  buildSidecarScheduleReadsBackfillOps,
   createInitialUserLeaf,
   indexVerifiedHumanMarks,
   partitionLegacyV2Events,
@@ -101,6 +102,7 @@ const EMAIL_INGEST_TOKEN_KEY = "email_ingest_token_raw";
 const EMAIL_INGEST_CREATED_KEY = "email_ingest_created_at";
 const EMAIL_INGEST_RECENT_KEY = "email_ingest_recent";
 const SIDECAR_PASSAGES_BACKFILL_KEY = "sidecar_passages_leaf_backfill_v1";
+const SIDECAR_SCHEDULE_READS_BACKFILL_KEY = "sidecar_schedule_reads_leaf_backfill_v1";
 const MAX_EMAIL_INGEST_RECENT = 5;
 const TOKEN_TOUCH_THROTTLE_SEC = 15 * 60;
 
@@ -555,7 +557,8 @@ export class UserLeafEngine {
   private ensureInitializedLeaf(userId: string, name?: string): string {
     const existing = this.getMeta("source");
     if (existing !== null) {
-      return this.maybeBackfillSidecarPassagesToLeaf(userId, existing);
+      const afterPassages = this.maybeBackfillSidecarPassagesToLeaf(userId, existing);
+      return this.maybeBackfillSidecarScheduleReadsToLeaf(userId, afterPassages);
     }
     const libName = (name?.trim() || this.getMeta("library_name") || "Personal").slice(0, 80);
     const actor = this.getMeta("actor") || userActorFromName(libName, userId);
@@ -566,6 +569,7 @@ export class UserLeafEngine {
     this.setMeta("actor", actor);
     this.setMeta("source", seed);
     this.setMeta(SIDECAR_PASSAGES_BACKFILL_KEY, "1");
+    this.setMeta(SIDECAR_SCHEDULE_READS_BACKFILL_KEY, "1");
     this.recordLeafRev(0, seed);
     return seed;
   }
@@ -639,6 +643,55 @@ export class UserLeafEngine {
       `backfill-passages-v1-${this.now()}`,
       actor,
       "backfill:passages",
+      JSON.stringify({ opCount: ops.length, entryCount }),
+      this.now(),
+    );
+    return res.source;
+  }
+
+  /**
+   * One-time idempotent migration for accounts that already have completed custom-plan
+   * schedule days stored only in `sidecar_events` (`schedule.day.set`), ensuring those
+   * read passages appear inside canonical `study.leaf` (`read YYYY-MM-DD [plan "..."]`).
+   */
+  private maybeBackfillSidecarScheduleReadsToLeaf(userId: string, currentSource: string): string {
+    if (this.getMeta(SIDECAR_SCHEDULE_READS_BACKFILL_KEY) === "1") return currentSource;
+    const hasCompletedDay =
+      this.sql.exec("SELECT 1 FROM sidecar_events WHERE kind = 'schedule.day.set' LIMIT 1").toArray().length > 0;
+    if (!hasCompletedDay) {
+      this.setMeta(SIDECAR_SCHEDULE_READS_BACKFILL_KEY, "1");
+      return currentSource;
+    }
+
+    const sidecarEvents = this.listSidecarEvents();
+    const parsedDoc = this.getParsedDoc(currentSource);
+    const ops = buildSidecarScheduleReadsBackfillOps(sidecarEvents, parsedDoc);
+    if (ops.length === 0) {
+      this.setMeta(SIDECAR_SCHEDULE_READS_BACKFILL_KEY, "1");
+      return currentSource;
+    }
+
+    const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
+    const todayIso = new Date(this.now()).toISOString().slice(0, 10);
+    const res = this.applyLeafOpsResilient(currentSource, ops, { actor, todayIso });
+    this.setMeta(SIDECAR_SCHEDULE_READS_BACKFILL_KEY, "1");
+    if (!hasSemanticLeafChangesWasm(currentSource, res.source)) {
+      return currentSource;
+    }
+
+    const parsedNext = parseDocumentWasm(res.source);
+    const entryCount = countParsedEntries(parsedNext);
+    this.bumpRev();
+    const leafRev = this.bumpLeafRev();
+    this.setMeta("source", res.source);
+    this.cacheParsedDoc(res.source, parsedNext);
+    this.recordLeafRev(leafRev, res.source);
+    this.markColdBackupDirty();
+    this.sql.exec(
+      "INSERT OR IGNORE INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+      `backfill-schedule-reads-v1-${this.now()}`,
+      actor,
+      "backfill:schedule-reads",
       JSON.stringify({ opCount: ops.length, entryCount }),
       this.now(),
     );
@@ -1628,7 +1681,10 @@ export class UserLeafEngine {
     }
 
     const existingMarks = indexVerifiedHumanMarks(this.getParsedDoc(currentSource));
-    const { leafOps, sidecarEvents } = partitionLegacyV2Events(mergedEvents, { existingMarks });
+    const { leafOps, sidecarEvents } = partitionLegacyV2Events(mergedEvents, {
+      existingMarks,
+      schedules: currentSnap.schedules,
+    });
     let rev = this.currentRev();
     let changedLeaf = false;
 

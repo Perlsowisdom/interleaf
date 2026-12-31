@@ -6299,6 +6299,254 @@ async function run() {
     );
   }
 
+  // 24. Legacy /v2/events schedule.day.set & schedule.progress.cleared -> .leaf read sync & backfill
+  {
+    const schUserId = newUserId();
+    const schSql = createBunSqlAdapter();
+    const schEngine = new UserLeafEngine({
+      sql: schSql,
+      now: () => Date.parse("2026-12-31T10:00:00Z"),
+    });
+    const schToken = makeToken(schUserId);
+    const schNowSec = Math.floor(Date.parse("2026-12-31T10:00:00Z") / 1000);
+    schEngine.getLeafSource(schUserId);
+    schSql.exec(
+      "INSERT INTO tokens (id, secret_hash, scopes, client_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+      "tok_sch_test",
+      await sha256Hex(schToken.secret),
+      "*",
+      "route.bible",
+      schNowSec,
+      schNowSec + 3600,
+    );
+
+    // 1. Custom plan + relative day + fixed date + explicit refs + Rest Day (ignored) via /v2/events
+    const schRes1 = await schEngine.fetch(
+      new Request("https://account.route.bible/v2/events", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${schToken.raw}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          events: [
+            {
+              id: "ev_sch_plan_1",
+              ts: Date.parse("2026-12-31T10:01:00Z"),
+              app: "route.bible",
+              kind: "schedule.plan.set",
+              ref: null,
+              data: {
+                id: "custom-gospels",
+                name: "Gospels Sprint",
+                readings: [
+                  { day: 1, reading: "Matthew 1-2; Psalm 1" },
+                  { day: 2, reading: "Rest Day" },
+                  { date: "2026-12-31", reading: "Jude; 1 Cor 13, 14" },
+                ],
+              },
+            },
+            {
+              id: "ev_sch_prefs_1",
+              ts: Date.parse("2026-12-31T10:01:05Z"),
+              app: "route.bible",
+              kind: "schedule.prefs.set",
+              ref: null,
+              data: { activePlanId: "custom-gospels", startDate: "2026-12-01" },
+            },
+            {
+              id: "ev_sch_day_1",
+              ts: Date.parse("2026-12-31T10:02:00Z"),
+              app: "route.bible",
+              kind: "schedule.day.set",
+              ref: null,
+              data: { planId: "custom-gospels", date: "2026-12-01", done: true },
+            },
+            {
+              id: "ev_sch_day_rest",
+              ts: Date.parse("2026-12-31T10:02:05Z"),
+              app: "route.bible",
+              kind: "schedule.day.set",
+              ref: null,
+              data: { planId: "custom-gospels", date: "2026-12-02", done: true },
+            },
+            {
+              id: "ev_sch_day_fixed",
+              ts: Date.parse("2026-12-31T10:02:10Z"),
+              app: "route.bible",
+              kind: "schedule.day.set",
+              ref: null,
+              data: { planId: "custom-gospels", date: "2026-12-31", done: true },
+            },
+            {
+              id: "ev_sch_day_builtin",
+              ts: Date.parse("2026-12-31T10:02:15Z"),
+              app: "route.bible",
+              kind: "schedule.day.set",
+              ref: null,
+              data: {
+                planId: "bible-in-a-year",
+                planName: "The Bible in a Year",
+                date: "2026-12-31",
+                done: true,
+                refs: ["REV.20", "REV.21", "REV.22", "REST.DAY"],
+              },
+            },
+          ],
+        }),
+      }),
+    );
+    assert(schRes1.status === 200, "v2 schedule.day.set batch must succeed");
+    const schLeaf1 = schEngine.getLeafSource(schUserId);
+    assert(
+      schLeaf1.includes('@MAT.1\n  read 2026-12-01 [plan "Gospels Sprint"]') &&
+        schLeaf1.includes('@MAT.2\n  read 2026-12-01 [plan "Gospels Sprint"]') &&
+        schLeaf1.includes('@PSA.1\n  read 2026-12-01 [plan "Gospels Sprint"]') &&
+        schLeaf1.includes('@JUD.1\n  read 2026-12-31 [plan "Gospels Sprint"]') &&
+        schLeaf1.includes('@1CO.13\n  read 2026-12-31 [plan "Gospels Sprint"]') &&
+        schLeaf1.includes('@1CO.14\n  read 2026-12-31 [plan "Gospels Sprint"]'),
+      `custom-plan schedule.day.set must write canonical read entries into .leaf, got:\n${schLeaf1}`,
+    );
+    assert(
+      schLeaf1.includes('@REV.20\n  read 2026-12-31 [plan "The Bible in a Year"]') &&
+        schLeaf1.includes('@REV.22\n  read 2026-12-31 [plan "The Bible in a Year"]') &&
+        !schLeaf1.includes("REST.DAY"),
+      `schedule.day.set with explicit refs must write valid chapters and ignore Rest Day, got:\n${schLeaf1}`,
+    );
+
+    // 2. Unchecking a day and clearing plan progress remove corresponding read entries from .leaf
+    const schRes2 = await schEngine.fetch(
+      new Request("https://account.route.bible/v2/events", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${schToken.raw}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          events: [
+            {
+              id: "ev_sch_day_uncheck",
+              ts: Date.parse("2026-12-31T10:05:00Z"),
+              app: "route.bible",
+              kind: "schedule.day.set",
+              ref: null,
+              data: { planId: "custom-gospels", date: "2026-12-31", done: false },
+            },
+            {
+              id: "ev_sch_clear_builtin",
+              ts: Date.parse("2026-12-31T10:05:10Z"),
+              app: "route.bible",
+              kind: "schedule.progress.cleared",
+              ref: null,
+              data: { planId: "bible-in-a-year", planName: "The Bible in a Year" },
+            },
+          ],
+        }),
+      }),
+    );
+    assert(schRes2.status === 200, "v2 schedule.day.set done:false + progress.cleared must succeed");
+    const schLeaf2 = schEngine.getLeafSource(schUserId);
+    assert(
+      !schLeaf2.includes("@JUD.1") &&
+        !schLeaf2.includes("@1CO.13") &&
+        !schLeaf2.includes("@REV.20") &&
+        schLeaf2.includes('@MAT.1\n  read 2026-12-01 [plan "Gospels Sprint"]'),
+      `uncheck and progress.cleared must remove matching read entries while keeping other days, got:\n${schLeaf2}`,
+    );
+
+    // 3. Legacy DO backfill: pre-existing custom-plan schedule.day.set rows auto-sync into .leaf
+    const legSchUserId = newUserId();
+    const legSchSql = createBunSqlAdapter();
+    const legSchEngine = new UserLeafEngine({
+      sql: legSchSql,
+      now: () => Date.parse("2026-12-31T12:00:00Z"),
+    });
+    const legSchToken = makeToken(legSchUserId);
+    const legSchNowSec = Math.floor(Date.parse("2026-12-31T12:00:00Z") / 1000);
+    legSchEngine.getLeafSource(legSchUserId);
+    legSchSql.exec(
+      "INSERT INTO tokens (id, secret_hash, scopes, client_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+      "tok_leg_sch_test",
+      await sha256Hex(legSchToken.secret),
+      "*",
+      "route.bible",
+      legSchNowSec,
+      legSchNowSec + 3600,
+    );
+    legSchSql.exec("DELETE FROM leaf_meta WHERE key = 'sidecar_schedule_reads_leaf_backfill_v1'");
+    legSchSql.exec(
+      "INSERT INTO sidecar_events (id, ts, app, kind, ref, tags_json, data_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      "ev_leg_sch_plan",
+      Date.parse("2026-12-01T12:00:00Z"),
+      "route.bible",
+      "schedule.plan.set",
+      null,
+      "[]",
+      JSON.stringify({
+        id: "legacy-psalms",
+        name: "Legacy Psalms",
+        readings: [
+          { day: 1, reading: "Psalm 23; Psalm 24" },
+          { day: 2, reading: "Psalm 25" },
+        ],
+      }),
+    );
+    legSchSql.exec(
+      "INSERT INTO sidecar_events (id, ts, app, kind, ref, tags_json, data_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      "ev_leg_sch_prefs",
+      Date.parse("2026-12-01T12:01:00Z"),
+      "route.bible",
+      "schedule.prefs.set",
+      null,
+      "[]",
+      JSON.stringify({ startDate: "2026-12-10" }),
+    );
+    legSchSql.exec(
+      "INSERT INTO sidecar_events (id, ts, app, kind, ref, tags_json, data_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      "ev_leg_sch_d1",
+      Date.parse("2026-12-10T12:00:00Z"),
+      "route.bible",
+      "schedule.day.set",
+      null,
+      "[]",
+      JSON.stringify({ planId: "legacy-psalms", date: "2026-12-10", done: true }),
+    );
+    legSchSql.exec(
+      "INSERT INTO sidecar_events (id, ts, app, kind, ref, tags_json, data_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      "ev_leg_sch_d2_on",
+      Date.parse("2026-12-11T12:00:00Z"),
+      "route.bible",
+      "schedule.day.set",
+      null,
+      "[]",
+      JSON.stringify({ planId: "legacy-psalms", date: "2026-12-11", done: true }),
+    );
+    legSchSql.exec(
+      "INSERT INTO sidecar_events (id, ts, app, kind, ref, tags_json, data_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      "ev_leg_sch_d2_off",
+      Date.parse("2026-12-11T13:00:00Z"),
+      "route.bible",
+      "schedule.day.set",
+      null,
+      "[]",
+      JSON.stringify({ planId: "legacy-psalms", date: "2026-12-11", done: false }),
+    );
+
+    const legSchLeafRes = await legSchEngine.fetch(
+      new Request("https://account.route.bible/v1/leaf", {
+        headers: { authorization: `Bearer ${legSchToken.raw}`, accept: "text/plain" },
+      }),
+    );
+    const legSchLeafText = await legSchLeafRes.text();
+    assert(
+      legSchLeafRes.status === 200 &&
+        legSchLeafText.includes('@PSA.23\n  read 2026-12-10 [plan "Legacy Psalms"]') &&
+        legSchLeafText.includes('@PSA.24\n  read 2026-12-10 [plan "Legacy Psalms"]') &&
+        !legSchLeafText.includes("@PSA.25"),
+      `legacy sidecar custom-plan schedule.day.set must auto-backfill live completed days into .leaf, got:\n${legSchLeafText}`,
+    );
+  }
+
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);
 }
 
