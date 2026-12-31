@@ -269,6 +269,17 @@ export const PendingConvertScope = Schema.Struct({
 });
 export type PendingConvertScope = typeof PendingConvertScope.Type;
 
+export const PendingConvertRawEdit = Schema.Struct({
+  startLine: Schema.Number,
+  endLine: Schema.Number,
+  activeBase: Schema.String,
+  label: Schema.String,
+  preservedLines: Schema.Array(Schema.String),
+  preservedTags: Schema.Array(Schema.String),
+  scopedTarget: Schema.NullOr(PendingConvertScope),
+});
+export type PendingConvertRawEdit = typeof PendingConvertRawEdit.Type;
+
 export const PendingConvert = Schema.Struct({
   mode: Schema.Literals(["inline", "file", "brainstorm"]),
   filename: Schema.NullOr(Schema.String),
@@ -295,6 +306,12 @@ export const PendingConvert = Schema.Struct({
   draftText: Schema.optional(Schema.String),
   anchorRef: Schema.optional(Schema.NullOr(Schema.String)),
   evidenceRefs: Schema.optional(Schema.Array(ConvertEvidenceSelectionSchema)),
+  includeChain: Schema.optional(Schema.Boolean),
+  chainTitle: Schema.optional(Schema.String),
+  dragIndex: Schema.optional(Schema.NullOr(Schema.Number)),
+  dragOverIndex: Schema.optional(Schema.NullOr(Schema.Number)),
+  showLeafPreview: Schema.optional(Schema.Boolean),
+  rawEdit: Schema.optional(Schema.NullOr(PendingConvertRawEdit)),
   scopedTarget: Schema.optional(Schema.NullOr(PendingConvertScope)),
   effectiveDate: Schema.optional(Schema.NullOr(Schema.String)),
   dateOverride: Schema.optional(Schema.NullOr(Schema.String)),
@@ -980,7 +997,14 @@ export const Msg = UiSchema.TaggedEnum({
   FormatSource: {},
   ConvertDraftBlocks: {},
   OpenDraftConvert: { line: Schema.Number },
-  OpenBrainstorm: { initialText: Schema.optional(Schema.String) },
+  OpenBrainstorm: {
+    initialText: Schema.optional(Schema.String),
+    anchorRef: Schema.optional(Schema.String),
+  },
+  OpenRawSelectionInSpread: {
+    startLine: Schema.optional(Schema.Number),
+    endLine: Schema.optional(Schema.Number),
+  },
   ConvertSearchReady: {},
   StageDraftFromOmni: { text: Schema.String },
   ClearRawFormatNotice: {},
@@ -1402,11 +1426,19 @@ export const Msg = UiSchema.TaggedEnum({
   SetConvertDate: { value: Schema.String },
   SetConvertDraftText: { value: Schema.String },
   SelectConvertAnchor: { ref: Schema.String },
+  PromoteConvertAnchor: { ref: Schema.String },
   ToggleConvertEvidence: {
     ref: Schema.String,
     defaultRel: Schema.optional(Schema.Literals(["see", "contrasts"])),
   },
   CycleConvertEvidenceRel: { ref: Schema.String },
+  PinConvertHintRef: {},
+  MoveConvertSpreadRef: { index: Schema.Number, delta: Schema.Number },
+  StartConvertSpreadDrag: { index: Schema.Number },
+  HoverConvertSpreadDrag: { index: Schema.Number },
+  ToggleConvertChain: {},
+  ToggleConvertPreview: {},
+  SetConvertChainTitle: { value: Schema.String },
   ToggleConvertKeepProse: {},
   ApplyPendingConvert: {},
   StagePendingConvert: {},
@@ -1432,6 +1464,7 @@ export const AppDef = Html.component({
 
 export const InlineInputRef = Html.ref("DockInlineInput", "textarea");
 export const ConvertDraftInputRef = Html.ref("ConvertDraftInput", "textarea");
+export const ConvertChainTitleInputRef = Html.ref("ConvertChainTitleInput", "input");
 export const PassageRawEditorRef = Html.ref("PassageRawEditor", "textarea");
 export const NewSpaceInputRef = Html.ref("NewSpaceInput", "input");
 export const RenameSpaceInputRef = Html.ref("RenameSpaceInput", "input");

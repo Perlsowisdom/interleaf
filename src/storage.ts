@@ -2330,6 +2330,38 @@ export const SyncRawJumpFab = Command.make(
     }),
 );
 
+export const AnimateSpreadFlip = Command.make(
+  "AnimateSpreadFlip",
+  {
+    args: {
+      tops: Schema.Array(Schema.Struct({ ref: Schema.String, top: Schema.Number })),
+    },
+  },
+  ({ tops }) =>
+    Effect.sync(() => {
+      if (typeof window === "undefined" || typeof document === "undefined" || tops.length === 0) return;
+      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+      const prevByRef = new Map(tops.map((t) => [t.ref, t.top]));
+      window.requestAnimationFrame(() => {
+        const els = document.querySelectorAll<HTMLElement>(".convert-spread-passage[data-spread-ref]");
+        for (const el of els) {
+          const ref = el.getAttribute("data-spread-ref");
+          if (!ref) continue;
+          const prevTop = prevByRef.get(ref);
+          if (prevTop === undefined) continue;
+          for (const anim of el.getAnimations?.() ?? []) anim.cancel();
+          const dy = prevTop - el.getBoundingClientRect().top;
+          if (Math.abs(dy) >= 2 && typeof el.animate === "function") {
+            el.animate(
+              [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }],
+              { duration: 160, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+            );
+          }
+        }
+      });
+    }),
+);
+
 export const ScrollRawToLine = Command.make(
   "ScrollRawToLine",
   { args: { line: Schema.Number, smooth: Schema.Boolean } },

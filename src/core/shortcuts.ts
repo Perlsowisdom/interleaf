@@ -17,6 +17,7 @@ export type ShortcutId =
   | "theme"
   | "layout"
   | "mark_read"
+  | "quick_capture"
   | "triage";
 
 export interface ShortcutCommandDef {
@@ -157,6 +158,13 @@ export const SHORTCUT_COMMANDS: readonly ShortcutCommandDef[] = [
     description: "Log today's read date on the current chapter",
     category: "Study",
     defaultKey: "m",
+  },
+  {
+    id: "quick_capture",
+    label: "Quick capture spread",
+    description: "Capture a thought and compare passages side by side",
+    category: "Study",
+    defaultKey: "n",
   },
   {
     id: "triage",

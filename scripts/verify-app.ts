@@ -6119,12 +6119,13 @@ date 2026-12-18
     bm = step(bm, { _tag: "SelectConvertAnchor", ref: supportCand!.ref }).model;
     const modalJson = JSON.stringify(App.view(bm, {}));
     assert(
-      modalJson.includes("Brainstorm & anchor") &&
+      modalJson.includes("Quick capture") &&
+        modalJson.includes("convert-spread-desk") &&
         modalJson.includes("is-contrast") &&
         modalJson.includes("is-contrast-suggest") &&
         modalJson.includes("+ contrasts") &&
-        modalJson.includes("Stage in :::"),
-      "Brainstorm modal must render title, contrast highlight, + contrasts button, and Stage in :::",
+        modalJson.includes("Draft"),
+      "Quick capture modal must render title, Study spread desk, contrast highlight, + contrasts button, and Draft",
     );
 
     // Single tap on contrast candidate with defaultRel="contrasts" adds [rel contrasts] directly
@@ -6146,6 +6147,315 @@ date 2026-12-18
         bm.source.includes(`xref -> ${contrastCand!.ref} [rel contrasts`) &&
         bm.source.includes("Compassion exclusively follows prayer"),
       `Brainstorm Apply with overlay active must persist anchored note & contrasts xref into study.leaf:\n${bm.source}`,
+    );
+
+    // Quick capture Study Spread: pin refs via Enter (PinConvertHintRef), promote anchor, cycle rel, and save + Chain
+    let sm = step(baseBrainstormModel, { _tag: "OpenBrainstorm", anchorRef: "ROM.8.1" }).model;
+    assert(
+      sm.pendingConvert?.anchorRef === "ROM.8.1",
+      "OpenBrainstorm with anchorRef must pre-pin the passage in Study spread",
+    );
+    sm = step(sm, { _tag: "SetConvertHint", value: "Isa 53:5" }).model;
+    sm = step(sm, { _tag: "PinConvertHintRef" }).model;
+    assert(
+      sm.pendingConvert?.hint === "" &&
+        sm.pendingConvert?.evidenceRefs?.some((e) => e.ref === "ISA.53.5"),
+      "PinConvertHintRef must parse canonical ref, pin it to Study spread, and clear search input",
+    );
+    sm = step(sm, { _tag: "PromoteConvertAnchor", ref: "ISA.53.5" }).model;
+    assert(
+      sm.pendingConvert?.anchorRef === "ISA.53.5" &&
+        sm.pendingConvert?.evidenceRefs?.some((e) => e.ref === "ROM.8.1"),
+      "PromoteConvertAnchor must swap anchor cleanly without dropping prior anchor",
+    );
+    sm = step(sm, { _tag: "MoveConvertSpreadRef", index: 1, delta: -1 }).model;
+    assert(
+      sm.pendingConvert?.anchorRef === "ROM.8.1" &&
+        sm.pendingConvert?.evidenceRefs?.[0]?.ref === "ISA.53.5",
+      "MoveConvertSpreadRef must reorder pinned spread/chain steps cleanly",
+    );
+    sm = step(sm, { _tag: "StartConvertSpreadDrag", index: 0 }).model;
+    sm = step(sm, { _tag: "HoverConvertSpreadDrag", index: 1 }).model;
+    assert(
+      sm.pendingConvert?.dragIndex === 0 &&
+        sm.pendingConvert?.dragOverIndex === 1 &&
+        sm.pendingConvert?.anchorRef === "ROM.8.1",
+      "HoverConvertSpreadDrag must mark drop target without mutating order mid-drag",
+    );
+    sm = step(sm, { _tag: "DocumentPointerUp" }).model;
+    assert(
+      sm.pendingConvert?.dragIndex === null &&
+        sm.pendingConvert?.dragOverIndex === null &&
+        sm.pendingConvert?.anchorRef === "ISA.53.5" &&
+        sm.pendingConvert?.evidenceRefs?.[0]?.ref === "ROM.8.1",
+      "DocumentPointerUp must commit reorder once on release and clear drag state",
+    );
+    // Restore ROM.8.1 -> ISA.53.5 order via MoveConvertSpreadRef for chain check below
+    sm = step(sm, { _tag: "MoveConvertSpreadRef", index: 1, delta: -1 }).model;
+    sm = step(sm, { _tag: "ToggleConvertChain" }).model;
+    sm = step(sm, { _tag: "SetConvertChainTitle", value: "No Condemnation Thread" }).model;
+    sm = step(sm, { _tag: "ApplyPendingConvert" }).model;
+    assert(
+      sm.pendingConvert === null &&
+        sm.source.includes('chain "No Condemnation Thread"') &&
+        sm.source.includes("ROM.8.1 -> ISA.53.5") &&
+        !sm.source.includes("xref -> ISA.53.5"),
+      `Pure zero-note chain from Quick capture must emit ONLY the canonical chain without redundant xrefs:\n${sm.source}`,
+    );
+
+    // Zero-note xrefs: pinning 2 passages without Chain and without notes still previews & applies canonical xrefs
+    let xm = step(baseBrainstormModel, { _tag: "OpenBrainstorm", anchorRef: "PSA.3" }).model;
+    xm = step(xm, { _tag: "SetConvertHint", value: "Rom 1" }).model;
+    xm = step(xm, { _tag: "PinConvertHintRef" }).model;
+    assert(
+      (xm.pendingConvert?.preview ?? "").includes("@PSA.3") &&
+        (xm.pendingConvert?.preview ?? "").includes("xref -> ROM.1"),
+      `Zero-note pinned passages must preview canonical xref .leaf syntax before Apply (got: ${xm.pendingConvert?.preview})`,
+    );
+    xm = step(xm, { _tag: "ApplyPendingConvert" }).model;
+    assert(
+      xm.pendingConvert === null && xm.source.includes("@PSA.3") && xm.source.includes("xref -> ROM.1"),
+      `Zero-note pinned passages must apply cleanly:\n${xm.source}`,
+    );
+
+    // Open an existing Raw .leaf `chain` into Visual Spread, reorder, rename, and update in-place without duplication
+    const rawChainDoc = [
+      "by human:dylan",
+      "",
+      'chain "Seed of the Woman"',
+      "  GEN.3.15 -> ISA.53.5 -> GAL.4.4",
+      "",
+      "@ROM.8.1-2",
+      '  mark blue "no condemnation" #justification',
+      "  xref -> ROM.5.1 [rel parallel]",
+      "  note: #justification",
+      "    Forensic acquittal shifts Paul out of ch. 7.",
+      "",
+    ].join("\n");
+    let rm: AppModel = {
+      ...baseBrainstormModel,
+      source: rawChainDoc,
+      layers: [],
+      viewMode: "raw" as const,
+      scriptScope: "all" as const,
+    };
+    rm = step(rm, { _tag: "OpenRawSelectionInSpread", startLine: 3, endLine: 4 }).model;
+    assert(
+      rm.pendingConvert?.includeChain === true &&
+        rm.pendingConvert?.chainTitle === "Seed of the Woman" &&
+        rm.pendingConvert?.anchorRef === "GEN.3.15" &&
+        rm.pendingConvert?.evidenceRefs?.length === 2 &&
+        rm.pendingConvert?.rawEdit !== null,
+      "OpenRawSelectionInSpread on a chain block must populate visual spread for in-place editing",
+    );
+    rm = step(rm, { _tag: "MoveConvertSpreadRef", index: 2, delta: -2 }).model;
+    rm = step(rm, { _tag: "SetConvertChainTitle", value: "Fulness of Time" }).model;
+    rm = step(rm, { _tag: "ApplyPendingConvert" }).model;
+    assert(
+      rm.pendingConvert === null &&
+        rm.source.includes('chain "Fulness of Time"') &&
+        rm.source.includes("GAL.4.4 -> GEN.3.15 -> ISA.53.5") &&
+        !rm.source.includes('chain "Seed of the Woman"') &&
+        rm.source.includes('mark blue "no condemnation"'),
+      `Editing a Raw .leaf chain in visual spread must update in-place without duplicating or disturbing neighbors:\n${rm.source}`,
+    );
+
+    // Open an existing `@ROM.8.1-2` block (mark + xref + note #tag) into Visual Spread, edit note, preserve mark losslessly
+    rm = step(rm, { _tag: "OpenRawSelectionInSpread", startLine: 6, endLine: 10 }).model;
+    assert(
+      rm.pendingConvert?.anchorRef === "ROM.8.1-2" &&
+        rm.pendingConvert?.evidenceRefs?.some((e) => e.ref === "ROM.5.1" && e.rel === "parallel") &&
+        (rm.pendingConvert?.draftText ?? "").includes("Forensic acquittal") &&
+        rm.pendingConvert?.rawEdit?.preservedLines.some((l) => l.includes('mark blue "no condemnation"')),
+      "OpenRawSelectionInSpread on @REF block must extract note/xrefs while preserving non-spread marks",
+    );
+    rm = step(rm, { _tag: "SetConvertDraftText", value: "Updated forensic acquittal note." }).model;
+    rm = step(rm, { _tag: "ApplyPendingConvert" }).model;
+    assert(
+      rm.pendingConvert === null &&
+        rm.source.includes('mark blue "no condemnation" #justification') &&
+        rm.source.includes("xref -> ROM.5.1 [rel parallel") &&
+        rm.source.includes("note: #justification") &&
+        rm.source.includes("Updated forensic acquittal note.") &&
+        !rm.source.includes("Forensic acquittal shifts Paul out of ch. 7.") &&
+        (rm.source.match(/^@ROM\.8\.1-2$/gm)?.length ?? 0) === 1,
+      `Editing @REF block in visual spread must consolidate into ONE @ROM.8.1-2 block while preserving mark and #tags:\n${rm.source}`,
+    );
+
+    // Semantic merge on new Quick Capture: merges into existing @REF block (deduping xrefs) & merges existing chains without duplicates
+    let mm: AppModel = {
+      ...baseBrainstormModel,
+      source: [
+        'title "Merge Check"',
+        "v11n eng",
+        "by human:dylan",
+        "",
+        "# Keep hand order & comment",
+        "@ROM.8.1",
+        '  mark gold "no condemnation"',
+        "  xref -> ROM.5.1 [rel parallel]",
+        "",
+        "@GEN.1.1",
+        "  note:",
+        "    In the beginning.",
+        "",
+        'chain "Seed of the Woman"',
+        "  GEN.3.15 -> ISA.53.5",
+        "",
+      ].join("\n"),
+      layers: [],
+      viewMode: "reader" as const,
+    };
+    mm = step(mm, { _tag: "OpenBrainstorm", anchorRef: "ROM.8.1" }).model;
+    mm = step(mm, { _tag: "SetConvertDraftText", value: "No condemnation in Christ." }).model;
+    mm = step(mm, { _tag: "SetConvertHint", value: "Rom 5:1" }).model;
+    mm = step(mm, { _tag: "PinConvertHintRef" }).model;
+    mm = step(mm, { _tag: "CycleConvertEvidenceRel", ref: "ROM.5.1" }).model; // contrasts
+    mm = step(mm, { _tag: "CycleConvertEvidenceRel", ref: "ROM.5.1" }).model; // parallel (matches existing)
+    mm = step(mm, { _tag: "ApplyPendingConvert" }).model;
+    assert(
+      (mm.source.match(/^@ROM\.8\.1$/gm)?.length ?? 0) === 1 &&
+        (mm.source.match(/xref -> ROM\.5\.1/g)?.length ?? 0) === 1 &&
+        mm.source.includes("# Keep hand order & comment") &&
+        mm.source.indexOf("@ROM.8.1") < mm.source.indexOf("@GEN.1.1") &&
+        mm.source.includes("No condemnation in Christ."),
+      `Quick capture onto existing @ROM.8.1 must merge into existing block, dedupe xref, and preserve comments/order:\n${mm.source}`,
+    );
+
+    // Quick capture targeting existing chain name merges hops cleanly into the single existing chain
+    mm = step(mm, { _tag: "OpenBrainstorm", anchorRef: "ISA.53.5" }).model;
+    mm = step(mm, { _tag: "SetConvertHint", value: "Gal 4:4" }).model;
+    mm = step(mm, { _tag: "PinConvertHintRef" }).model;
+    mm = step(mm, { _tag: "ToggleConvertChain" }).model;
+    mm = step(mm, { _tag: "SetConvertChainTitle", value: "Seed of the Woman" }).model;
+    mm = step(mm, { _tag: "ApplyPendingConvert" }).model;
+    assert(
+      (mm.source.match(/^chain "Seed of the Woman"/gm)?.length ?? 0) === 1 &&
+        mm.source.includes("GEN.3.15 -> ISA.53.5 -> GAL.4.4"),
+      `Quick capture targeting existing chain name must merge hops into ONE chain without duplicates:\n${mm.source}`,
+    );
+
+    // Draft button stages pinned xrefs and/or chains (even with zero prose) into ::: and round-trips back into Visual Spread
+    let dmDraft: AppModel = {
+      ...baseBrainstormModel,
+      source: "by human:dylan\n",
+      layers: [],
+      viewMode: "raw" as const,
+      scriptScope: "all" as const,
+    };
+    dmDraft = step(dmDraft, { _tag: "OpenBrainstorm", anchorRef: "PSA.3" }).model;
+    dmDraft = step(dmDraft, { _tag: "SetConvertHint", value: "Rom 10" }).model;
+    dmDraft = step(dmDraft, { _tag: "PinConvertHintRef" }).model;
+    dmDraft = step(dmDraft, { _tag: "ToggleConvertChain" }).model;
+    dmDraft = step(dmDraft, { _tag: "SetConvertChainTitle", value: "Trust Draft" }).model;
+    dmDraft = step(dmDraft, { _tag: "StagePendingConvert" }).model;
+    assert(
+      dmDraft.pendingConvert === null &&
+        dmDraft.source.includes("::: [date ") &&
+        dmDraft.source.includes('chain "Trust Draft"') &&
+        dmDraft.source.includes("PSA.3 -> ROM.10"),
+      `Draft must stage zero-note chains inside ::: draft fence:\n${dmDraft.source}`,
+    );
+    // Reopening that ::: draft in Visual Spread restores chain & replaces ::: in place on Update
+    const draftOpenLine = dmDraft.source.split("\n").findIndex((l) => l.startsWith(":::")) + 1;
+    dmDraft = step(dmDraft, { _tag: "OpenRawSelectionInSpread", startLine: draftOpenLine, endLine: draftOpenLine }).model;
+    assert(
+      dmDraft.pendingConvert?.includeChain === true &&
+        dmDraft.pendingConvert?.chainTitle === "Trust Draft" &&
+        dmDraft.pendingConvert?.anchorRef === "PSA.3" &&
+        dmDraft.pendingConvert?.evidenceRefs?.[0]?.ref === "ROM.10",
+      "OpenRawSelectionInSpread on staged ::: chain draft must reopen directly into Visual Spread",
+    );
+    dmDraft = step(dmDraft, { _tag: "ApplyPendingConvert" }).model;
+    assert(
+      dmDraft.pendingConvert === null &&
+        !dmDraft.source.includes(":::") &&
+        dmDraft.source.includes('chain "Trust Draft"') &&
+        dmDraft.source.includes("PSA.3 -> ROM.10"),
+      `Updating staged ::: chain draft from Visual Spread must promote cleanly in-place:\n${dmDraft.source}`,
+    );
+
+    // Round-trip via Convert AND Visual Spread when study.leaf ALREADY has @PSA.3 and chain "Trust":
+    // promoting the ::: draft must semantically merge with zero duplicate @REF or chain blocks.
+    const overlapDraftDoc = [
+      "by human:dylan",
+      "",
+      "@PSA.3",
+      "  mark gold",
+      "",
+      'chain "Trust"',
+      "  GEN.3.15 -> PSA.3",
+      "",
+      "::: [date 2026-12-31]",
+      "@PSA.3",
+      "  xref -> ROM.10 [rel fulfills, date 2026-12-31]",
+      "",
+      'chain "Trust"',
+      "  PSA.3 -> ROM.10",
+      ":::",
+      "",
+    ].join("\n");
+    const convOverlapLine = overlapDraftDoc.split("\n").findIndex((l) => l.startsWith(":::")) + 1;
+    let cm: AppModel = {
+      ...baseBrainstormModel,
+      source: overlapDraftDoc,
+      layers: [],
+      viewMode: "raw" as const,
+      scriptScope: "all" as const,
+    };
+    const { convertDraftBlocksWasm: convDraftOverlap } = await import("../src/core/wasm-bridge");
+    const convOverlapRes = convDraftOverlap(overlapDraftDoc, {
+      activeTranslation: "BSB",
+      today: "2026-12-31",
+      targetLine: convOverlapLine,
+    });
+    cm = step(cm, {
+      _tag: "ConvertPreviewReady",
+      mode: "inline",
+      filename: null,
+      rawSource: overlapDraftDoc,
+      hint: "",
+      keepProse: false,
+      targetLine: convOverlapLine,
+      draftLines: [convOverlapLine],
+      draftIndex: 0,
+      stepAfterApply: false,
+      excludedArtifactIndices: [],
+      draftText: "",
+      anchorRef: null,
+      evidenceRefs: [],
+      scopedTarget: null,
+      dateOverride: null,
+      ...convOverlapRes,
+    }).model;
+    cm = step(cm, { _tag: "ApplyPendingConvert" }).model;
+    assert(
+      !cm.source.includes(":::") &&
+        (cm.source.match(/^@PSA\.3$/gm)?.length ?? 0) === 1 &&
+        cm.source.includes("mark gold") &&
+        cm.source.includes("xref -> ROM.10 [rel fulfills") &&
+        (cm.source.match(/^chain "Trust"/gm)?.length ?? 0) === 1 &&
+        cm.source.includes("GEN.3.15 -> PSA.3 -> ROM.10"),
+      `Convert Apply on ::: spread draft overlapping existing @REF/chain must merge cleanly with zero duplicates:\n${cm.source}`,
+    );
+
+    // Same overlap case promoted through Visual Spread (OpenRawSelectionInSpread)
+    let vm: AppModel = {
+      ...baseBrainstormModel,
+      source: overlapDraftDoc,
+      layers: [],
+      viewMode: "raw" as const,
+      scriptScope: "all" as const,
+    };
+    vm = step(vm, { _tag: "OpenRawSelectionInSpread", startLine: convOverlapLine, endLine: convOverlapLine }).model;
+    vm = step(vm, { _tag: "ApplyPendingConvert" }).model;
+    assert(
+      !vm.source.includes(":::") &&
+        (vm.source.match(/^@PSA\.3$/gm)?.length ?? 0) === 1 &&
+        vm.source.includes("mark gold") &&
+        (vm.source.match(/^chain "Trust"/gm)?.length ?? 0) === 1 &&
+        vm.source.includes("GEN.3.15 -> PSA.3 -> ROM.10"),
+      `Visual Spread Apply on ::: draft overlapping existing @REF/chain must merge cleanly with zero duplicates:\n${vm.source}`,
     );
 
     // Tension-pair discovery: "We are saved by faith alone." surfaces James 2 tension witness

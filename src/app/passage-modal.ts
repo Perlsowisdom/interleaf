@@ -10,6 +10,7 @@ import {
   ScrollRawToLine,
 } from "../storage";
 import { formatActorDisplay } from "../core/actor-display";
+import { commitSpreadDragOnPointerUp } from "./script-drawer";
 import { tokenizeScript } from "../core/highlight";
 import { ClearEngraveDeckCache } from "../engrave/commands";
 import {
@@ -525,7 +526,11 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     return $.evolve({ selFocus: ref, selectedPhrase: null });
   },
   DocumentPointerUp: ($) => {
-    if (!$.model.isDragging) return $.model;
+    const hasSpreadDrag = $.model.pendingConvert?.dragIndex != null;
+    if (!$.model.isDragging && !hasSpreadDrag) return $.model;
+    if (hasSpreadDrag && !$.model.isDragging) {
+      return commitSpreadDragOnPointerUp($);
+    }
     const singleVerse = $.model.selAnchor !== null && $.model.selAnchor === $.model.selFocus;
     const step = $.evolve({ isDragging: false });
     return singleVerse

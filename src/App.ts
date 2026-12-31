@@ -612,6 +612,10 @@ export const App = AppDef.make({
           return Msg.SetLayout({ layout: model.layout === "paragraph" ? "vbv" : "paragraph" });
         case "mark_read":
           return Msg.MarkReadToday({ ref: model.currentChapter });
+        case "quick_capture": {
+          const selRef = activeSelection(model)?.canonical;
+          return Msg.OpenBrainstorm(selRef ? { anchorRef: selRef } : {});
+        }
         case "triage":
           return model.openPanel === "triage" ? Msg.CloseTriage() : Msg.OpenTriage();
       }
@@ -805,6 +809,9 @@ export const App = AppDef.make({
               ]);
               return (ev) => {
                 if (!isReaderViewActive()) return undefined;
+                if (model.pendingConvert !== null) {
+                  return ev.key === "Escape" && !ev.composing ? Msg.CancelPendingConvert() : undefined;
+                }
                 if (
                   !ev.defaultPrevented &&
                   !ev.composing &&
@@ -1199,6 +1206,18 @@ export const App = AppDef.make({
                         ? h.span.class("sync-dot is-warn")
                         : null,
                   ),
+                (() => {
+                  const capKey = formatShortcutCombo(resolveShortcutCombo("quick_capture", model.keybindings));
+                  const capSuffix = capKey ? ` (${capKey})` : "";
+                  const selRef = activeSelection(model)?.canonical;
+                  return h.button
+                    .class("pill-ico-btn pill-capture-btn", model.pendingConvert?.mode === "brainstorm" && "is-open")
+                    .attr("type", "button")
+                    .attr("aria-label", `Quick capture & study spread${capSuffix}`)
+                    .attr("title", `Quick capture & spread${capSuffix}`)
+                    .on("click", Msg.OpenBrainstorm(selRef ? { anchorRef: selRef } : {}))
+                    .children(icon(h, I.note, 15));
+                })(),
                 (() => {
                   const omniKey =
                     formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) ||
@@ -2573,7 +2592,7 @@ export const App = AppDef.make({
       // =====================================================================
       // CONVERT DRAFT PREVIEW MODAL (preview-before-apply .leaf confirmation)
       // =====================================================================
-      renderConvertPreviewModal(h, model, tools),
+      renderConvertPreviewModal(h, model, ws, tools),
 
       // =====================================================================
       // READ-ONLY SHARE LINK MODAL (`/s#v1.<payload>`)

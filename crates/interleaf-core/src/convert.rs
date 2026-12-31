@@ -3909,15 +3909,17 @@ pub fn convert_draft_blocks_with_request(
                             date: wb_date_opt,
                         });
                     }
-                    if !raw_clean_text.is_empty() {
+                    if !raw_clean_text.is_empty() || !opts.evidence_refs.is_empty() {
                         let mut emitted: Vec<EmittedStmt> = Vec::new();
-                        let note_lines: Vec<String> =
-                            raw_clean_text.split('\n').map(str::to_string).collect();
-                        emitted.push(EmittedStmt::Note {
-                            ref_str: picked_anchor.canonical.clone(),
-                            tags: effective_tags.clone(),
-                            lines: note_lines,
-                        });
+                        if !raw_clean_text.is_empty() {
+                            let note_lines: Vec<String> =
+                                raw_clean_text.split('\n').map(str::to_string).collect();
+                            emitted.push(EmittedStmt::Note {
+                                ref_str: picked_anchor.canonical.clone(),
+                                tags: effective_tags.clone(),
+                                lines: note_lines,
+                            });
+                        }
                         let mut rel_order: Vec<&'static str> = Vec::new();
                         let mut rel_buckets: Vec<(&'static str, Vec<String>)> = Vec::new();
                         let mut seen_ev: HashSet<String> = HashSet::new();
@@ -3952,33 +3954,88 @@ pub fn convert_draft_blocks_with_request(
                             }
                         }
 
-                        converted_blocks += 1;
-                        converted_artifacts += emitted.len();
-                        any_changed = true;
-                        let mediated = !opts.human_anchored;
-                        let preview_rendered = render_emitted_statements(
-                            &emitted,
-                            wb_effective_today,
-                            header_date,
-                            None,
-                            mediated,
-                        );
-                        let out_initial = in_block_owner.as_ref().map(|r| r.canonical.as_str());
-                        let out_rendered = render_emitted_statements(
-                            &emitted,
-                            wb_effective_today,
-                            header_date,
-                            out_initial,
-                            mediated,
-                        );
-                        if !preview_lines.is_empty() {
-                            preview_lines.push(String::new());
+                        if !emitted.is_empty() {
+                            converted_blocks += 1;
+                            converted_artifacts += emitted.len();
+                            any_changed = true;
+                            let mediated = !opts.human_anchored;
+                            let preview_rendered = render_emitted_statements(
+                                &emitted,
+                                wb_effective_today,
+                                header_date,
+                                None,
+                                mediated,
+                            );
+                            let out_initial = in_block_owner.as_ref().map(|r| r.canonical.as_str());
+                            let out_rendered = render_emitted_statements(
+                                &emitted,
+                                wb_effective_today,
+                                header_date,
+                                out_initial,
+                                mediated,
+                            );
+                            if !preview_lines.is_empty() {
+                                preview_lines.push(String::new());
+                            }
+                            preview_lines.extend(preview_rendered);
+                            out_lines.extend(out_rendered);
+                            preceding_ref = Some(picked_anchor.clone());
+                            i = end_idx + 1;
+                            continue;
                         }
-                        preview_lines.extend(preview_rendered);
-                        out_lines.extend(out_rendered);
-                        preceding_ref = Some(picked_anchor.clone());
-                        i = end_idx + 1;
-                        continue;
+                    }
+                }
+            }
+
+            // Pre-formatted canonical `.leaf` staged inside `:::` (e.g. Quick Capture Draft
+            // containing `@REF` + `xref`/`note:` and/or `chain "..."`) promotes verbatim.
+            if explicit_anchor.is_none() && opts.selected_artifacts.is_none() {
+                let first_non_empty = body_lines
+                    .iter()
+                    .map(|l| l.trim())
+                    .find(|l| !l.is_empty());
+                if let Some(first) = first_non_empty {
+                    let looks_canonical = first.starts_with('@')
+                        || first
+                            .to_ascii_lowercase()
+                            .starts_with("chain \"");
+                    if looks_canonical {
+                        let raw_body = body_lines.join("\n");
+                        let wrapped = format!("by human:draft\n\n{raw_body}\n");
+                        let inner_doc = parse_document(&wrapped);
+                        let has_errors = inner_doc
+                            .diagnostics
+                            .iter()
+                            .any(|d| d.severity == "error");
+                        let item_count = inner_doc
+                            .artifacts
+                            .iter()
+                            .filter(|a| !matches!(a, crate::parser::Artifact::Xref { from_chain: true, .. }))
+                            .count()
+                            + inner_doc.chains.len();
+                        if !has_errors && item_count > 0 && inner_doc.drafts.is_empty() {
+                            let formatted = crate::parser::format_document(&wrapped);
+                            let promoted: Vec<String> = formatted
+                                .lines()
+                                .skip_while(|l| {
+                                    let t = l.trim();
+                                    t.is_empty() || t.starts_with("by ")
+                                })
+                                .map(str::to_string)
+                                .collect();
+                            if !promoted.is_empty() {
+                                converted_blocks += 1;
+                                converted_artifacts += item_count;
+                                any_changed = true;
+                                if !preview_lines.is_empty() {
+                                    preview_lines.push(String::new());
+                                }
+                                preview_lines.extend(promoted.iter().cloned());
+                                out_lines.extend(promoted);
+                                i = end_idx + 1;
+                                continue;
+                            }
+                        }
                     }
                 }
             }
@@ -7633,6 +7690,56 @@ Today I read John 3:16-4:10
         let grounded_doc = parse_document(&res_grounded.source);
         assert!(grounded_doc.drafts.is_empty());
         assert!(grounded_doc.diagnostics.is_empty(), "diags: {:?}", grounded_doc.diagnostics);
+
+        // 4b. Zero-note xref emission: pinning anchor + evidence refs with empty draft text emits canonical xrefs
+        let empty_draft = "by human:dylan\n\n:::\n:::\n";
+        let res_xref_only = convert_draft_blocks_with_request(
+            empty_draft,
+            Some(&ev_corpus),
+            Some(&mut search),
+            "BSB",
+            "2026-12-31",
+            &ConvertDraftOptions {
+                draft_text: None,
+                anchor_ref: Some("MAT.5.44"),
+                evidence_refs: &picks,
+                human_anchored: true,
+                ..ConvertDraftOptions::default()
+            },
+        );
+        assert!(res_xref_only.changed, "src:\n{}", res_xref_only.source);
+        assert_eq!(res_xref_only.converted_artifacts, 2);
+        assert!(
+            res_xref_only.preview.contains("@MAT.5.44")
+                && res_xref_only.preview.contains("xref -> JON.4.2, JAS.5.16")
+                && res_xref_only.preview.contains("xref -> MAT.9.36-38 [rel contrasts")
+                && !res_xref_only.preview.contains("note:"),
+            "zero-note xrefs should emit cleanly without a note:\n{}",
+            res_xref_only.preview
+        );
+
+        // 4c. Pre-formatted `.leaf` xref and/or chain staged inside `:::` promotes verbatim on convert
+        let staged_spread = "by human:dylan\n\n::: [date 2026-12-31]\n@PSA.3\n  xref -> ROM.10 [rel fulfills, date 2026-12-31]\n\nchain \"Trust\"\n  PSA.3 -> ROM.10\n:::\n";
+        let res_spread = convert_draft_blocks_with_request(
+            staged_spread,
+            Some(&ev_corpus),
+            Some(&mut search),
+            "BSB",
+            "2026-12-31",
+            &ConvertDraftOptions::default(),
+        );
+        assert!(res_spread.changed, "src:\n{}", res_spread.source);
+        assert_eq!(res_spread.remaining_blocks, 0);
+        assert_eq!(res_spread.converted_artifacts, 2);
+        assert!(
+            res_spread.source.contains("@PSA.3")
+                && res_spread.source.contains("xref -> ROM.10 [rel fulfills, date 2026-12-31]")
+                && res_spread.source.contains("chain \"Trust\"")
+                && res_spread.source.contains("PSA.3 -> ROM.10")
+                && !res_spread.source.contains(":::"),
+            "staged .leaf xrefs & chains inside ::: must promote verbatim:\n{}",
+            res_spread.source
+        );
 
         // 5. Contrasting witness discovery: reverse-order pericope (MAT.9.36-38) + exclusive counter-witness (COL.3.12)
         //    + single-pole whole-counsel tension witness (faith -> works & obedience)
