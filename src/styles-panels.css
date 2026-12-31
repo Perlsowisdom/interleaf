@@ -74,13 +74,8 @@
   transition: transform var(--dur-fast) var(--ease);
 }
 
-.raw-pill-trigger.is-open:not(.has-dir) .ico {
+.raw-pill-trigger.is-open .ico {
   transform: rotate(180deg);
-}
-
-.raw-pill-trigger.has-dir .ico {
-  color: var(--accent);
-  opacity: 0.9;
 }
 
 .raw-scope-seg {
@@ -310,7 +305,6 @@
 .raw-sub-opt.is-active {
   background: var(--subtle);
   color: var(--ink);
-  font-weight: 600;
 }
 
 .raw-sub-opt:focus-visible {
@@ -443,6 +437,18 @@
   transform: translate3d(0, 0, 0);
 }
 
+.raw-main.is-split .raw-editor-host {
+  position: relative;
+  z-index: 1;
+}
+
+.raw-pane-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  background: transparent;
+}
+
 .raw-main.is-split .raw-editor-host .code-scroll {
   contain: layout style;
 }
@@ -558,9 +564,13 @@
   margin-top: 0;
 }
 
-.raw-main.is-split .raw-sub-pill.is-order,
+.raw-main.is-split .raw-sub-pill.is-order {
+  top: calc(100% - 4px);
+  max-width: calc(100% - 16px);
+}
+
 .raw-main.is-split .raw-format-notice {
-  top: calc(100% + 4px);
+  top: calc(100% - 4px);
 }
 
 .raw-top-anchor {
@@ -3177,7 +3187,7 @@
 .popover-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 34;
+  z-index: 33;
   background: transparent;
 }
 

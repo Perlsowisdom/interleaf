@@ -6412,6 +6412,104 @@ date 2026-12-18
       landingCss.includes("env(viewport-segment-width 0 0"),
     "landing.css must include unfolded-Duo 761px–1120px 2-column hero spread and W3C Viewport Segments rules",
   );
+
+  // 4. Verify Raw order popover in Split View & all 3 explicit sort options (Recent / Oldest / Canonical)
+  const splitForOrder = step(
+    {
+      ...splitInit,
+      viewportWidth: 1280,
+      viewMode: "split",
+      scriptScope: "all",
+      orderMode: "canonical",
+      source:
+        "by human:dylan\n\n@GEN.1.1\n  mark gold [date 2026-01-10]\n\n@ROM.8.1\n  mark blue [date 2026-02-20]\n\n@PSA.23.1\n  mark green [date 2026-01-05]\n",
+    },
+    { _tag: "TogglePanel", panel: "order" },
+  ).model;
+  assert(
+    splitForOrder.viewMode === "split" && splitForOrder.openPanel === "order",
+    "Split View TogglePanel(order) opens Raw order popover while staying in split",
+  );
+  const splitOrderHtml = JSON.stringify(App.view(splitForOrder, {}));
+  assert(
+    splitOrderHtml.includes("has-order-popover") &&
+      splitOrderHtml.includes("raw-pane-backdrop") &&
+      splitOrderHtml.includes("ord:recent") &&
+      splitOrderHtml.includes("ord:chronological") &&
+      splitOrderHtml.includes("ord:canonical"),
+    "Split View order popover renders has-order-popover, raw-pane-backdrop, and all 3 direct sort options",
+  );
+  const splitOldest = step(splitForOrder, { _tag: "ApplyOrder", mode: "chronological" }).model;
+  assert(
+    splitOldest.viewMode === "split" &&
+      splitOldest.openPanel === "none" &&
+      splitOldest.orderMode === "chronological" &&
+      splitOldest.source.indexOf("@PSA.23.1") < splitOldest.source.indexOf("@GEN.1.1") &&
+      splitOldest.source.indexOf("@GEN.1.1") < splitOldest.source.indexOf("@ROM.8.1") &&
+      splitOldest.editorCursor === 0,
+    "Split View ApplyOrder(chronological) directly switches to Oldest and resets cursor to 0 without leaving split",
+  );
+  const splitRecent = step(
+    step(splitOldest, { _tag: "TogglePanel", panel: "order" }).model,
+    { _tag: "ApplyOrder", mode: "recent" },
+  ).model;
+  assert(
+    splitRecent.viewMode === "split" &&
+      splitRecent.openPanel === "none" &&
+      splitRecent.orderMode === "recent" &&
+      splitRecent.source.lastIndexOf("@ROM.8.1") > splitRecent.source.lastIndexOf("@GEN.1.1") &&
+      splitRecent.editorCursor === splitRecent.source.length,
+    "Split View ApplyOrder(recent) switches to Recent and lands at bottom of file",
+  );
+  const splitCanon = step(
+    step(splitRecent, { _tag: "TogglePanel", panel: "order" }).model,
+    { _tag: "ApplyOrder", mode: "canonical" },
+  ).model;
+  assert(
+    splitCanon.viewMode === "split" &&
+      splitCanon.openPanel === "none" &&
+      splitCanon.orderMode === "canonical" &&
+      splitCanon.source.indexOf("@GEN.1.1") < splitCanon.source.indexOf("@PSA.23.1") &&
+      splitCanon.source.indexOf("@PSA.23.1") < splitCanon.source.indexOf("@ROM.8.1"),
+    "Split View ApplyOrder(canonical) restores Genesis -> Psalms -> Romans order",
+  );
+
+  // Guard: ApplyOrder with empty @REF block or syntax error preserves lines and surfaces calm notice
+  const emptyRefOrder = step(
+    { ...splitCanon, source: `${splitCanon.source}\n@JHN.3.16\n` },
+    { _tag: "ApplyOrder", mode: "recent" },
+  ).model;
+  assert(
+    emptyRefOrder.orderMode === "recent" &&
+      emptyRefOrder.source.includes("@JHN.3.16") &&
+      typeof emptyRefOrder.rawFormatNotice === "string" &&
+      emptyRefOrder.rawFormatNotice.includes("empty @REF"),
+    "ApplyOrder with empty @REF block preserves lines and explains why reordering paused",
+  );
+  const syntaxErrOrder = step(
+    { ...splitCanon, source: "by human:dylan\n\n@ROM.8.1\n  unknownstmt foo\n" },
+    { _tag: "ApplyOrder", mode: "recent" },
+  ).model;
+  assert(
+    syntaxErrOrder.orderMode === "recent" &&
+      syntaxErrOrder.source.includes("unknownstmt foo") &&
+      typeof syntaxErrOrder.rawFormatNotice === "string" &&
+      syntaxErrOrder.rawFormatNotice.includes("syntax error"),
+    "ApplyOrder with syntax error preserves lines and explains why reordering paused",
+  );
+
+  // CSS stacking invariant: split Raw pane with open order popover sits above .popover-backdrop (33) and below .float-dock (35)
+  const stylesCss = fs.readFileSync(path.join(process.cwd(), "src/styles.css"), "utf8");
+  const panelsCss = fs.readFileSync(path.join(process.cwd(), "src/styles-panels.css"), "utf8");
+  const drawerSrc = fs.readFileSync(path.join(process.cwd(), "src/app/script-drawer.ts"), "utf8");
+  assert(
+    panelsCss.includes(".popover-backdrop {\n  position: fixed;\n  inset: 0;\n  z-index: 33;") &&
+      stylesCss.includes(".split-stage.is-active[data-raw-side] > .raw-main.is-split.has-order-popover {\n  z-index: 34;") &&
+      panelsCss.includes(".raw-pane-backdrop {\n  position: absolute;\n  inset: 0;\n  z-index: 4;") &&
+      drawerSrc.includes('splitOrderOpen && "has-order-popover"') &&
+      drawerSrc.includes('class("raw-pane-backdrop")'),
+    "Split View order popover must stack above .popover-backdrop (33), keep .float-dock (35) above it, and catch intra-pane clicks via .raw-pane-backdrop (4)",
+  );
 }
 
 console.log(`PASS verify-app (${assertions} assertions)`);

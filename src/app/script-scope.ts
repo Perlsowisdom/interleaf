@@ -1,4 +1,3 @@
-import { HtmlCommand } from "effect/ui/html";
 import { BOOK_BY_CODE } from "../core/bible";
 import { getLineStartOffsets } from "../core/find-replace";
 import { extractSpaceTitleFromSource } from "../core/leaf-library";
@@ -25,12 +24,10 @@ import {
   effectiveRawChapter,
   isPrimaryFile,
   type Model,
-  Msg,
   type OrderModeVal,
   type OverlayLayer,
   persistSourceCmds,
   PRIMARY_FILE_NAME,
-  RawTopRef,
   type SavedQueryView,
   type ScriptScope,
   spaceDisplayName,
@@ -770,7 +767,7 @@ export function resolveRawLanding(opts: {
   readonly scrollCmd: AppCmd | null;
 } {
   if (!opts.isEditableRaw) {
-    return { cursor: 0, scrollCmd: HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()) };
+    return { cursor: 0, scrollCmd: ScrollRawToCursor.make({ cursor: 0, focus: false }) };
   }
   if (opts.orderMode === "recent") {
     const anchor = recentAnchor(opts.activeText);
@@ -801,7 +798,7 @@ export function resolveRawLanding(opts: {
   }
   return {
     cursor: 0,
-    scrollCmd: HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
+    scrollCmd: ScrollRawToCursor.make({ cursor: 0, focus: opts.focus }),
   };
 }
 

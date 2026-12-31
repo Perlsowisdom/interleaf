@@ -150,38 +150,29 @@ import {
 
 export { lineStartOffset, renderRawRefHoverPopover, resolveRawRefPreview, type RawRefPreview };
 
-type SortGroupKey = "canonical" | "date";
-
-interface SortGroupSpec {
-  readonly key: SortGroupKey;
+interface OrderOptionSpec {
+  readonly mode: OrderModeVal;
   readonly label: string;
-  readonly descMode: OrderModeVal;
-  readonly ascMode?: OrderModeVal;
-  readonly descTitle: string;
-  readonly ascTitle?: string;
+  readonly title: string;
 }
 
-const SORT_GROUPS: readonly SortGroupSpec[] = [
+const ORDER_OPTIONS: readonly OrderOptionSpec[] = [
   {
-    key: "date",
+    mode: "recent",
     label: "Recent",
-    descMode: "recent",
-    ascMode: "chronological",
-    descTitle: "Most recent activity at bottom — click again for oldest first",
-    ascTitle: "Oldest first-study date at top — click again for recent at bottom",
+    title: "Most recent activity at bottom",
   },
   {
-    key: "canonical",
+    mode: "chronological",
+    label: "Oldest",
+    title: "Oldest first-study date at top",
+  },
+  {
+    mode: "canonical",
     label: "Canonical",
-    descMode: "canonical",
-    descTitle: "Sort in Bible order (Genesis → Revelation)",
+    title: "Sort in Bible order (Genesis → Revelation)",
   },
 ];
-
-function nextOrderForGroup(group: SortGroupSpec, current: OrderModeVal): OrderModeVal {
-  if (!group.ascMode) return group.descMode;
-  return current === group.descMode ? group.ascMode : group.descMode;
-}
 
 /** Incremental row memo for the single live Raw `.leaf` editor highlight layer. */
 const rawRowCache = new CodeRowCache();
@@ -1126,7 +1117,13 @@ function applyConvertedDraftBlocks(
   });
 }
 
-function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal, openScript: boolean) {
+function applyOrderedSource(
+  $: AppUpdate,
+  nextSource: string,
+  mode: OrderModeVal,
+  openScript: boolean,
+  notice: string | null = null,
+) {
   const editTarget = resolveRawEditTarget($.model);
   if (!editTarget) return $.model;
   const savedCanonicalCursor = snapshotCanonicalCursor($.model);
@@ -1151,15 +1148,17 @@ function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal
     focus: true,
   });
   const nextCur = landing.cursor;
-  recordRawHistory(
-    $.model,
-    prevActive,
-    [{ anchor: $.model.editorCursor, head: $.model.editorCursor }],
-    nextSource,
-    activeText,
-    [{ anchor: nextCur, head: nextCur }],
-    "discrete",
-  );
+  if (nextSource !== editTarget.source || activeText !== prevActive) {
+    recordRawHistory(
+      $.model,
+      prevActive,
+      [{ anchor: $.model.editorCursor, head: $.model.editorCursor }],
+      nextSource,
+      activeText,
+      [{ anchor: nextCur, head: nextCur }],
+      "discrete",
+    );
+  }
   const targetPatch = patchForTargetSource($.model, editTarget, nextSource);
   const patch = {
     ...targetPatch,
@@ -1169,12 +1168,18 @@ function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal
     editorCursor: nextCur,
     rawCanonicalCursor: savedCanonicalCursor,
     editorCursors: [],
+    rawFormatNotice: notice,
     openPanel: openScript || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
     viewMode: openScript && $.model.viewMode !== "split" ? ("raw" as const) : $.model.viewMode,
   };
+  const extraCmds: AppCmd[] = [];
+  if (landing.scrollCmd) extraCmds.push(landing.scrollCmd);
+  if (notice) {
+    extraCmds.push(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
+  }
   return $.evolve(patch).run(
     persistCmd({ ...$.model, ...patch }),
-    ...(landing.scrollCmd ? [landing.scrollCmd] : []),
+    ...extraCmds,
   );
 }
 
@@ -2493,19 +2498,41 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const fromOmni = $.model.openPanel === "omni";
     const editTarget = resolveRawEditTarget($.model);
     if (!editTarget) {
+      const landing = resolveRawLanding({
+        isEditableRaw: false,
+        scope: $.model.scriptScope,
+        orderMode: mode,
+        activeText: "",
+        savedCanonicalCursor: $.model.rawCanonicalCursor,
+        focus: false,
+      });
       const nextPatch = {
         orderMode: mode,
         rawWindowStart: 0,
         openPanel: fromOmni || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
         ...(fromOmni && $.model.viewMode !== "split" ? { viewMode: "raw" as const } : {}),
       };
-      return $.evolve(nextPatch).run(persistCmd({ ...$.model, ...nextPatch }));
+      return $.evolve(nextPatch).run(
+        persistCmd({ ...$.model, ...nextPatch }),
+        ...(landing.scrollCmd ? [landing.scrollCmd] : []),
+      );
+    }
+    const hasEmpty = hasEmptyRefBlock(editTarget.source);
+    if (hasEmpty) {
+      return applyOrderedSource(
+        $,
+        editTarget.source,
+        mode,
+        fromOmni,
+        "Order saved — finish empty @REF block to reorder",
+      );
     }
     try {
       const parsed = parseDocument(editTarget.source);
-      const preserveLines = parsed.diagnostics.some((d) => d.severity === "error") || hasEmptyRefBlock(editTarget.source);
-      const nextSource = preserveLines ? editTarget.source : orderDocument(editTarget.source, mode);
-      return applyOrderedSource($, nextSource, mode, fromOmni);
+      const hasErrors = parsed.diagnostics.some((d) => d.severity === "error");
+      const nextSource = hasErrors ? editTarget.source : orderDocument(editTarget.source, mode);
+      const preserveNotice = hasErrors ? "Order saved — fix syntax error to reorder" : null;
+      return applyOrderedSource($, nextSource, mode, fromOmni, preserveNotice);
     } catch {
       const savedCanonicalCursor = snapshotCanonicalCursor($.model);
       return $.evolve({
@@ -2677,11 +2704,8 @@ export function renderRawTopPill(
   const nextRawChap = showUnsyncedStepper ? nextLoadedChapter(rawChapter) : null;
 
   const uiOrderMode = model.orderMode;
-  const activeSortGroup =
-    SORT_GROUPS.find((g) => g.descMode === uiOrderMode || g.ascMode === uiOrderMode) ?? SORT_GROUPS[0];
-  const sortIsAsc = Boolean(activeSortGroup.ascMode && uiOrderMode === activeSortGroup.ascMode);
-  const sortHasDir = Boolean(activeSortGroup.ascMode);
-  const activeSortLabel = sortIsAsc ? "Oldest" : activeSortGroup.label;
+  const activeOrderOption =
+    ORDER_OPTIONS.find((opt) => opt.mode === uiOrderMode) ?? ORDER_OPTIONS[0];
 
   const isReadOnly = !isPrimarySoloRaw(model);
   const canConvert = !isReadOnly && hasConvertDrafts;
@@ -2786,28 +2810,16 @@ export function renderRawTopPill(
           : null,
         h.span.class("pill-sep").attr("aria-hidden", "true"),
         h.button
-          .class("raw-pill-trigger raw-order-btn", orderOpen && "is-open", sortHasDir && "has-dir")
+          .class("raw-pill-trigger raw-order-btn", orderOpen && "is-open")
           .attr("type", "button")
           .attr("aria-haspopup", "menu")
           .attr("aria-expanded", orderOpen ? "true" : "false")
-          .attr(
-            "aria-label",
-            `Order .leaf blocks: ${activeSortGroup.label}${sortHasDir ? (sortIsAsc ? " ascending" : " descending") : ""}`,
-          )
-          .attr(
-            "title",
-            sortHasDir
-              ? sortIsAsc
-                ? (activeSortGroup.ascTitle ?? activeSortGroup.label)
-                : activeSortGroup.descTitle
-              : activeSortGroup.descTitle,
-          )
+          .attr("aria-label", `Order .leaf blocks: ${activeOrderOption.label}`)
+          .attr("title", activeOrderOption.title)
           .on("click", Msg.TogglePanel({ panel: "order" }))
           .children(
-            h.span.class("raw-pill-lbl").children(activeSortLabel),
-            sortHasDir
-              ? icon(h, sortIsAsc ? I.arrowUp : I.arrowDown, 12)
-              : icon(h, I.caret, 11),
+            h.span.class("raw-pill-lbl").children(activeOrderOption.label),
+            icon(h, I.caret, 11),
           ),
         h.span.class("pill-sep").attr("aria-hidden", "true"),
         h.button
@@ -2876,30 +2888,17 @@ export function renderRawTopPill(
             .attr("role", "menu")
             .attr("aria-label", "Order .leaf blocks")
             .children(
-              ...SORT_GROUPS.map((group) => {
-                const isDesc = uiOrderMode === group.descMode;
-                const isAsc = Boolean(group.ascMode && uiOrderMode === group.ascMode);
-                const active = isDesc || isAsc;
-                const targetMode = nextOrderForGroup(group, model.orderMode);
-                const title = active
-                  ? isAsc
-                    ? (group.ascTitle ?? group.descTitle)
-                    : group.descTitle
-                  : group.descTitle;
+              ...ORDER_OPTIONS.map((opt) => {
+                const active = uiOrderMode === opt.mode;
                 return h.button
-                  .key(`ord:${group.key}`)
+                  .key(`ord:${opt.mode}`)
                   .class("raw-sub-opt", active && "is-active")
                   .attr("type", "button")
                   .attr("role", "menuitemradio")
                   .attr("aria-checked", active ? "true" : "false")
-                  .attr("title", title)
-                  .on("click", Msg.ApplyOrder({ mode: targetMode }))
-                  .children(
-                    h.span.class("raw-pill-lbl").children(active && isAsc ? "Oldest" : group.label),
-                    active && group.ascMode
-                      ? icon(h, isAsc ? I.arrowUp : I.arrowDown, 12)
-                      : null,
-                  );
+                  .attr("title", opt.title)
+                  .on("click", Msg.ApplyOrder({ mode: opt.mode }))
+                  .children(h.span.class("raw-pill-lbl").children(opt.label));
               }),
             )
         : null,
@@ -4216,12 +4215,14 @@ export function renderRawWorkspace(
 ) {
   const layout = resolveModelSplitLayout(model);
   if (!layout.showsRaw) return null;
+  const splitOrderOpen = layout.isSplitActive && model.openPanel === "order";
   return h.main
-    .class("raw-main", layout.isSplitActive && "is-split")
+    .class("raw-main", layout.isSplitActive && "is-split", splitOrderOpen && "has-order-popover")
     .attr("aria-label", "Raw .leaf source")
     .attr("style", splitInlineStyle)
     .children(
       embeddedTopPill,
+      splitOrderOpen ? h.div.class("raw-pane-backdrop").on("mousedown", Msg.ClosePanels()) : null,
       h.div.class("raw-editor-host").children(renderRawEditorBody(h, model, tools, state)),
       layout.isSplitActive ? null : renderRawRefHoverPopover(h, model),
     );

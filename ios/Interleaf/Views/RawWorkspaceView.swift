@@ -260,6 +260,7 @@ struct RawWorkspaceView: View {
                         Section("Order") {
                             ForEach(OrderMode.allCases) { mode in
                                 Button {
+                                    flushPendingScopedSplice()
                                     store.recordCanonicalCursorIfActive(liveCursorUTF16)
                                     store.applyOrder(mode)
                                     syncChapterDraft(force: true)

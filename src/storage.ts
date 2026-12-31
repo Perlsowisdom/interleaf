@@ -1109,8 +1109,10 @@ export const OrderWithWasm = Command.make(
   ({ source, mode, openScript }) =>
     Effect.promise(async () => {
       const tools = await ensureWasmReady();
+      const { parseDocument } = await import("./core/parser");
+      const hasErrors = parseDocument(source).diagnostics.some((d) => d.severity === "error");
       return {
-        source: tools.orderDocument(source, mode),
+        source: hasErrors ? source : tools.orderDocument(source, mode),
         mode,
         openScript,
       };
