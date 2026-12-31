@@ -412,6 +412,7 @@ export const App = AppDef.make({
         typeof saved?.rawCanonicalCursor === "number" && Number.isFinite(saved.rawCanonicalCursor)
           ? Math.max(0, Math.floor(saved.rawCanonicalCursor))
           : null,
+      rawLastTypedRef: null,
       rawWindowStart: 0,
       editorFocused: false,
       editorCompleteOpen: false,

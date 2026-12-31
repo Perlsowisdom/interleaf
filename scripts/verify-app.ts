@@ -6501,6 +6501,34 @@ date 2026-12-18
       appSrc.indexOf('key("page:split-stage")') < appSrc.indexOf('key("page:popover-backdrop")'),
     "Keyed editor hosts and trailing popover-backdrop prevent opening popovers from remounting .code-scroll",
   );
+
+  // 5. Verify adaptive last-typed-ref jump FAB tracks edits across sort order switches
+  const typedSrc = `${splitCanon.source}\n@PSA.58.1\n  note: [date 2026-08-27]\n    What is a Miktam?\n`;
+  const afterTyping = step(
+    { ...splitCanon, scriptScope: "all" },
+    { _tag: "EditorInput", value: typedSrc, cursor: typedSrc.indexOf("Miktam") + 6 },
+  ).model;
+  assert(
+    afterTyping.rawLastTypedRef === "PSA.58.1",
+    "EditorInput inside @PSA.58.1 records rawLastTypedRef=PSA.58.1",
+  );
+  const typedHtml = JSON.stringify(App.view(afterTyping, {}));
+  assert(
+    typedHtml.includes("raw-jump-fab") && typedHtml.includes("Psalms 58:1"),
+    "Raw workspace renders adaptive jump FAB labeled with human ref (Psalms 58:1)",
+  );
+  // Switch sort order (Canonical -> Oldest): @PSA.58.1 moves to a new line, and JumpToLastTypedRef jumps to it
+  const afterResort = step(afterTyping, { _tag: "ApplyOrder", mode: "chronological" }).model;
+  assert(
+    afterResort.rawLastTypedRef === "PSA.58.1" && afterResort.editorCursor === 0,
+    "ApplyOrder preserves rawLastTypedRef even when order mode changes",
+  );
+  const jumpedBack = step(afterResort, { _tag: "JumpToLastTypedRef" }).model;
+  assert(
+    jumpedBack.editorCursor > afterResort.source.indexOf("@PSA.58.1") &&
+      jumpedBack.source.slice(0, jumpedBack.editorCursor).endsWith("What is a Miktam?"),
+    "JumpToLastTypedRef moves cursor straight to the end of @PSA.58.1 block after resorting",
+  );
 }
 
 console.log(`PASS verify-app (${assertions} assertions)`);

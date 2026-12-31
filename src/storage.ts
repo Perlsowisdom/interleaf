@@ -2153,6 +2153,7 @@ export const ScrollRawToBottom = Command.make(
               behavior: smooth ? "smooth" : "auto",
             });
           }
+          syncRawJumpFab();
           return true;
         };
         window.requestAnimationFrame(() => {
@@ -2222,6 +2223,7 @@ export const ScrollRawToCursor = Command.make(
               }
             }
           }
+          syncRawJumpFab();
           return true;
         };
         queueMicrotask(() => {
@@ -2277,6 +2279,57 @@ function rawCodeLineEl(line: number): HTMLElement | null {
   return el instanceof HTMLElement ? el : null;
 }
 
+/**
+ * Updates the adaptive Raw last-typed-ref jump FAB (`data-jump-dir="up" | "down" | "hidden"`)
+ * directly on the DOM so scrolling runs at 60fps with zero Elm/VDOM re-renders.
+ */
+export function syncRawJumpFab(): void {
+  if (typeof document === "undefined") return;
+  const fab = document.querySelector<HTMLElement>(".raw-jump-fab");
+  const scrollEl = document.querySelector<HTMLElement>(".raw-editor-host .code-scroll");
+  if (!fab || !scrollEl) return;
+  const line = Number(fab.dataset.targetLine);
+  if (!Number.isFinite(line) || line < 1) {
+    fab.dataset.jumpDir = "hidden";
+    return;
+  }
+  const target = rawCodeLineEl(line);
+  if (!target) {
+    fab.dataset.jumpDir = "hidden";
+    return;
+  }
+  const scrollRect = scrollEl.getBoundingClientRect();
+  if (scrollRect.height <= 0) {
+    fab.dataset.jumpDir = "hidden";
+    return;
+  }
+  const lineRect = target.getBoundingClientRect();
+  const hasTopBar = Boolean(scrollEl.closest(".script-body.has-top-bar"));
+  const topPad = hasTopBar ? 16 : 64;
+  const bottomPad = 76;
+  if (lineRect.bottom < scrollRect.top + topPad) {
+    fab.dataset.jumpDir = "up";
+  } else if (lineRect.top > scrollRect.bottom - bottomPad) {
+    fab.dataset.jumpDir = "down";
+  } else {
+    fab.dataset.jumpDir = "hidden";
+  }
+}
+
+export const SyncRawJumpFab = Command.make(
+  "SyncRawJumpFab",
+  {},
+  () =>
+    Effect.sync(() => {
+      if (typeof window !== "undefined" && typeof document !== "undefined" && isReaderViewActive()) {
+        window.requestAnimationFrame(() => {
+          syncRawJumpFab();
+        });
+      }
+      return Component.noop;
+    }),
+);
+
 export const ScrollRawToLine = Command.make(
   "ScrollRawToLine",
   { args: { line: Schema.Number, smooth: Schema.Boolean } },
@@ -2291,7 +2344,11 @@ export const ScrollRawToLine = Command.make(
           target.classList.remove("is-jump-flash");
           void target.offsetWidth;
           target.classList.add("is-jump-flash");
-          window.setTimeout(() => target.classList.remove("is-jump-flash"), 1400);
+          window.setTimeout(() => {
+            target.classList.remove("is-jump-flash");
+            syncRawJumpFab();
+          }, 1400);
+          syncRawJumpFab();
           return true;
         };
         window.requestAnimationFrame(() => {

@@ -1,4 +1,4 @@
-import { BOOK_BY_CODE } from "../core/bible";
+import { BOOK_BY_CODE, parseRef } from "../core/bible";
 import { getLineStartOffsets } from "../core/find-replace";
 import { extractSpaceTitleFromSource } from "../core/leaf-library";
 import { PRIMARY_LEAF_ID } from "../core/leaf-merge";
@@ -683,6 +683,72 @@ export function hasEmptyRefBlock(source: string): boolean {
     }
   }
   return openRef && !hasBody;
+}
+
+/**
+ * Resolves the canonical `@REF` enclosing `cursor` in `.leaf` text (including when the caret sits
+ * directly on the `@REF` line itself). Delegates parsing to single-source `parseRef`.
+ */
+export function findEnclosingRefAtCursor(text: string, cursor: number): string | null {
+  if (!text) return null;
+  const clamped = Math.max(0, Math.min(Math.floor(cursor), text.length));
+  const lineEndIdx = text.indexOf("\n", clamped);
+  const upToLineEnd = lineEndIdx === -1 ? text : text.slice(0, lineEndIdx);
+  const lines = upToLineEnd.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const raw = lines[i].endsWith("\r") ? lines[i].slice(0, -1) : lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const isTopLevel = !raw.startsWith(" ") && !raw.startsWith("\t");
+    if (!isTopLevel) continue;
+    if (trimmed.startsWith("@")) {
+      const token = trimmed.slice(1).split(/\s+/)[0] ?? "";
+      return parseRef(token)?.canonical ?? null;
+    }
+    if (/^(?:rule|chain|title|v11n|by|date)\b/i.test(trimmed) || trimmed.startsWith(":::")) {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Locates the 1-based line and block-end UTF-16 offset of a canonical `@REF` block in `text`.
+ * Keeps the adaptive last-typed-ref jump FAB accurate even after sorting or edits.
+ */
+export function findRefBlockInText(
+  text: string,
+  canonicalRef: string,
+): { readonly line: number; readonly blockEndOffset: number } | null {
+  if (!text || !canonicalRef) return null;
+  const lines = text.split("\n");
+  let offset = 0;
+  let matchLine: number | null = null;
+  let lastBodyEnd = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const clean = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    const trimmed = clean.trim();
+    const lineEnd = offset + clean.length;
+    const isTopLevel = clean.length > 0 && !clean.startsWith(" ") && !clean.startsWith("\t");
+    if (matchLine !== null) {
+      if (isTopLevel && !trimmed.startsWith("#") && !trimmed.startsWith("- ") && !trimmed.startsWith("-\t")) {
+        break;
+      }
+      if (trimmed.length > 0) {
+        lastBodyEnd = lineEnd;
+      }
+    } else if (isTopLevel && trimmed.startsWith("@")) {
+      const token = trimmed.slice(1).split(/\s+/)[0] ?? "";
+      const parsed = parseRef(token);
+      if (parsed?.canonical === canonicalRef) {
+        matchLine = i + 1;
+        lastBodyEnd = lineEnd;
+      }
+    }
+    offset += raw.length + 1;
+  }
+  return matchLine !== null ? { line: matchLine, blockEndOffset: lastBodyEnd } : null;
 }
 
 /**

@@ -585,6 +585,7 @@ export const Model = Schema.Struct({
   // Script drawer autocomplete
   editorCursor: Schema.Number,
   rawCanonicalCursor: Schema.NullOr(Schema.Number),
+  rawLastTypedRef: Schema.NullOr(Schema.String),
   rawWindowStart: Schema.Number,
   editorFocused: Schema.Boolean,
   editorCompleteOpen: Schema.Boolean,
@@ -984,6 +985,7 @@ export const Msg = UiSchema.TaggedEnum({
   StageDraftFromOmni: { text: Schema.String },
   ClearRawFormatNotice: {},
   ApplyOrder: { mode: OrderModeSchema },
+  JumpToLastTypedRef: {},
   // Real .leaf file persistence, clean Markdown/Obsidian export & folder sync, Git bundle history
   ExportLeaf: {},
   ExportMarkdown: { wikilinks: Schema.Boolean },

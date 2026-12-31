@@ -46,6 +46,8 @@ struct RawWorkspaceView: View {
     @State private var cachedCanStampToday: Bool = false
     @State private var cachedCursorRef: String? = nil
     @State private var cachedCursorURL: URL? = nil
+    @State private var lastTypedRef: String? = nil
+    @State private var jumpFabDirection: RawJumpDirection = .hidden
     @State private var intelliSenseTask: Task<Void, Never>? = nil
     @State private var scopedSpliceTask: Task<Void, Never>? = nil
     @State private var pendingScopedDraft: String? = nil
@@ -533,6 +535,8 @@ struct RawWorkspaceView: View {
                 mode: store.orderMode,
                 activeText: activeText
             )
+            let jumpTarget = lastTypedRef.flatMap { Self.refBlockLocation(in: activeText, canonicalRef: $0) }
+            let jumpLabel = lastTypedRef.map { BibleCanon.humanRefLabel($0) }
 
             // Syntax-Highlighted `.leaf` Editor (single-tapping [[ref]], @REF, or URLs opens them
             // directly when reading or browsing; while typing with keyboard open, taps place the caret)
@@ -549,6 +553,14 @@ struct RawWorkspaceView: View {
                     bridge: editorBridge,
                     findMatches: findOpen ? findResult.matches : [],
                     findActiveIndex: safeFindIdx,
+                    jumpTargetUTF16: jumpTarget?.blockEndUTF16,
+                    onJumpDirectionChange: { dir in
+                        if jumpFabDirection != dir {
+                            withAnimation(reduceMotion ? nil : InterleafMotion.snap) {
+                                jumpFabDirection = dir
+                            }
+                        }
+                    },
                     onOpenRef: { canonicalRef in
                         store.recordCanonicalCursorIfActive(liveCursorUTF16)
                         store.openRefFromRaw(canonicalRef)
@@ -622,6 +634,41 @@ struct RawWorkspaceView: View {
             .overlay(alignment: .bottom) {
                 if showEditorBottomBleed {
                     BottomReadingVeil(color: p.bg, dockHidden: effectiveDockHidden ?? dockHidden)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let target = jumpTarget, let label = jumpLabel, jumpFabDirection != .hidden {
+                    let isUp = jumpFabDirection == .up
+                    Button {
+                        InterleafHaptics.tap()
+                        cursorUTF16 = target.blockEndUTF16
+                        editorBridge.scrollToCursor(target.blockEndUTF16, animated: true)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: isUp ? "arrow.up" : "arrow.down")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(p.accent)
+                            Text(label)
+                                .font(InterleafFonts.ui(13, weight: .medium))
+                                .foregroundStyle(p.ink)
+                                .lineLimit(1)
+                        }
+                        .padding(.leading, 10)
+                        .padding(.trailing, 13)
+                        .frame(height: 36)
+                        .background(p.cardBg.opacity(0.96), in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(p.border, lineWidth: 1)
+                        )
+                        .shadow(color: p.isDark ? .clear : p.cardShadow, radius: 6, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.lift)
+                    .accessibilityLabel("Jump to \(label)")
+                    .padding(.trailing, 16)
+                    .padding(.bottom, showEditorBottomBleed ? 76 : 16)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
             }
             .clipped()
@@ -1639,6 +1686,9 @@ struct RawWorkspaceView: View {
             set: { newValue in
                 guard store.isRawEditable else { return }
                 jumpedDiagLine = nil
+                if let typedRef = Self.enclosingRefAtCursor(in: newValue, cursorUTF16: liveCursorUTF16) {
+                    lastTypedRef = typedRef
+                }
                 guard let params = activeScopeParams() else {
                     scopedSpliceTask?.cancel()
                     scopedSpliceTask = nil
@@ -1742,6 +1792,73 @@ struct RawWorkspaceView: View {
             cursorUTF16 = 0
             editorBridge.requestScrollToTop()
         }
+    }
+
+    static func enclosingRefAtCursor(in text: String, cursorUTF16: Int) -> String? {
+        guard !text.isEmpty else { return nil }
+        let ns = text as NSString
+        let clamped = max(0, min(cursorUTF16, ns.length))
+        let lineRange = ns.lineRange(for: NSRange(location: clamped, length: 0))
+        let upToEnd = ns.substring(to: min(ns.length, lineRange.location + lineRange.length))
+        let lines = upToEnd.components(separatedBy: "\n")
+        for rawLine in lines.reversed() {
+            let clean = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
+            let trimmed = clean.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let isTopLevel = !clean.hasPrefix(" ") && !clean.hasPrefix("\t")
+            if !isTopLevel { continue }
+            if trimmed.hasPrefix("@") {
+                let token = String(trimmed.dropFirst().split(whereSeparator: { $0.isWhitespace }).first ?? "")
+                return InterleafFFI.parseRef(token)?.canonical
+            }
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix(":::")
+                || lower.hasPrefix("rule ")
+                || lower.hasPrefix("chain ")
+                || lower.hasPrefix("title ")
+                || lower.hasPrefix("v11n ")
+                || lower.hasPrefix("by ")
+                || lower.hasPrefix("date ")
+            {
+                return nil
+            }
+        }
+        return nil
+    }
+
+    static func refBlockLocation(in text: String, canonicalRef: String) -> (line: Int, blockEndUTF16: Int)? {
+        guard !text.isEmpty, !canonicalRef.isEmpty else { return nil }
+        let lines = text.components(separatedBy: "\n")
+        var offset = 0
+        var matchLine: Int? = nil
+        var lastBodyEnd = 0
+        for (idx, raw) in lines.enumerated() {
+            let clean = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
+            let trimmed = clean.trimmingCharacters(in: .whitespaces)
+            let rawLen = (raw as NSString).length
+            let cleanLen = (clean as NSString).length
+            let lineEnd = offset + cleanLen
+            let isTopLevel = !clean.isEmpty && !clean.hasPrefix(" ") && !clean.hasPrefix("\t")
+            if matchLine != nil {
+                if isTopLevel && !trimmed.hasPrefix("#") && !trimmed.hasPrefix("- ") && !trimmed.hasPrefix("-\t") {
+                    break
+                }
+                if !trimmed.isEmpty {
+                    lastBodyEnd = lineEnd
+                }
+            } else if isTopLevel && trimmed.hasPrefix("@") {
+                let token = String(trimmed.dropFirst().split(whereSeparator: { $0.isWhitespace }).first ?? "")
+                if InterleafFFI.parseRef(token)?.canonical == canonicalRef {
+                    matchLine = idx + 1
+                    lastBodyEnd = lineEnd
+                }
+            }
+            offset += rawLen + 1
+        }
+        if let line = matchLine {
+            return (line: line, blockEndUTF16: lastBodyEnd)
+        }
+        return nil
     }
 
     private func resolvedActiveFullLine(in activeText: String) -> Int? {
@@ -3842,6 +3959,12 @@ private final class LeafLinkTapGestureRecognizer: UIGestureRecognizer {
 }
 
 /// Live syntax-highlighted `UITextView` for editing `.leaf` plain text in `Helix Mono`
+enum RawJumpDirection: Equatable {
+    case hidden
+    case up
+    case down
+}
+
 /// with cursor preservation and native interactive keyboard dismissal.
 struct LeafSyntaxEditor: UIViewRepresentable {
     @Binding var text: String
@@ -3855,6 +3978,8 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     var bridge: LeafEditorBridge? = nil
     var findMatches: [NSRange] = []
     var findActiveIndex: Int = 0
+    var jumpTargetUTF16: Int? = nil
+    var onJumpDirectionChange: ((RawJumpDirection) -> Void)? = nil
     var onOpenRef: ((String) -> Void)? = nil
     var onOpenFind: ((Bool) -> Void)? = nil
     var onStepFind: ((Int) -> Void)? = nil
@@ -4120,6 +4245,11 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 }
             }
         }
+        DispatchQueue.main.async { [weak coordinator = context.coordinator, weak tv] in
+            if let tv {
+                coordinator?.updateJumpDirectionIfNeeded(in: tv)
+            }
+        }
     }
 
     @MainActor
@@ -4143,6 +4273,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         weak var textView: UITextView?
         var isUpdating = false
         var lastIsDark: Bool
+        var lastJumpDirection: RawJumpDirection = .hidden
         var lastSyncedText: String = ""
         var lastFindSignature: FindHighlightSignature? = nil
         var highlightedUTF16 = IndexSet()
@@ -4443,9 +4574,42 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             dockTracker.beginDrag(at: y)
         }
 
+        func updateJumpDirectionIfNeeded(in tv: UITextView) {
+            let nextDir: RawJumpDirection
+            if let targetOffset = parent.jumpTargetUTF16, tv.bounds.height > 0 {
+                let len = (tv.text as NSString).length
+                let clamped = max(0, min(targetOffset, len))
+                if let pos = tv.position(from: tv.beginningOfDocument, offset: clamped) {
+                    let caret = tv.caretRect(for: pos)
+                    if !caret.isNull && !caret.isInfinite && caret.height > 0 {
+                        let visTop = tv.contentOffset.y + tv.adjustedContentInset.top + 16
+                        let visBot = tv.contentOffset.y + tv.bounds.height - tv.adjustedContentInset.bottom - 56
+                        if caret.maxY < visTop {
+                            nextDir = .up
+                        } else if caret.minY > visBot {
+                            nextDir = .down
+                        } else {
+                            nextDir = .hidden
+                        }
+                    } else {
+                        nextDir = .hidden
+                    }
+                } else {
+                    nextDir = .hidden
+                }
+            } else {
+                nextDir = .hidden
+            }
+            if nextDir != lastJumpDirection {
+                lastJumpDirection = nextDir
+                parent.onJumpDirectionChange?(nextDir)
+            }
+        }
+
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             if let tv = textView {
                 highlightVisibleViewportIfNeeded(in: tv)
+                updateJumpDirectionIfNeeded(in: tv)
             }
             // Only suppress dock scrolling while actively editing with keyboard open.
             // In read-only layers (`isEditable == false`), selectable text can become first responder

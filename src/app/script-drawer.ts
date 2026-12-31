@@ -13,6 +13,8 @@ import {
   PreserveRawPosition,
   ScrollActiveIntelliSenseItem,
   ScrollRawToLine,
+  syncRawJumpFab,
+  SyncRawJumpFab,
 } from "../storage";
 import { expandRefToVerses, humanRefLabel, type Translation } from "../core/bible";
 import { findAllMatches } from "../core/find-replace";
@@ -96,6 +98,8 @@ import {
   currentBookName,
   type EditableSpaceTarget,
   extractScopedScript,
+  findEnclosingRefAtCursor,
+  findRefBlockInText,
   getActiveEditorText,
   hasEmptyRefBlock,
   intelliSenseScope,
@@ -872,7 +876,8 @@ type ScriptCoreMsgTag =
   | "CancelPendingConvert"
   | "ClearRawFormatNotice"
   | "ApplyOrder"
-  | "OrderedSource";
+  | "OrderedSource"
+  | "JumpToLastTypedRef";
 
 export type ScriptDrawerMsgTag = ScriptCoreMsgTag | ScriptFindMcMsgTag | ScriptImportExportMsgTag;
 
@@ -1184,6 +1189,7 @@ function applyOrderedSource(
   };
   const extraCmds: AppCmd[] = [];
   if (landing.scrollCmd) extraCmds.push(landing.scrollCmd);
+  if ($.model.rawLastTypedRef) extraCmds.push(SyncRawJumpFab.make());
   if (notice) {
     extraCmds.push(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
   }
@@ -1492,6 +1498,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       cmds.push(persistCmd({ ...$.model, rawCanonicalCursor: savedCanonicalCursor }));
     }
     if (landing.scrollCmd) cmds.push(landing.scrollCmd);
+    if ($.model.rawLastTypedRef) cmds.push(SyncRawJumpFab.make());
     const step = $.evolve({
       scriptScope: effectiveScope,
       ...(effectiveScope !== "view" ? { activeViewId: null } : {}),
@@ -1648,6 +1655,11 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         extraCmds.push(LoadSearchPack.make().pipe(Command.map(() => Msg.DataHydrated())));
       }
     }
+    const typedRef = findEnclosingRefAtCursor(effectiveValue, effectiveCursor);
+    const nextLastTypedRef = typedRef ?? $.model.rawLastTypedRef;
+    if (nextLastTypedRef) {
+      extraCmds.push(SyncRawJumpFab.make());
+    }
     return $.evolve({
       ...targetPatch,
       chapterEditorDraft: isScoped
@@ -1660,6 +1672,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         : null,
       editorCursor: effectiveCursor,
       rawCanonicalCursor: nextCanonCur,
+      rawLastTypedRef: nextLastTypedRef,
       editorCursors: [],
       multiBatchNotice: null,
       editorFocused: true,
@@ -1905,9 +1918,12 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       [{ anchor: nextCur, head: nextCur }],
       "discrete",
     );
+    const typedRef = findEnclosingRefAtCursor(nextActiveText, nextCur);
+    const nextLastTypedRef = typedRef ?? $.model.rawLastTypedRef;
     const focusCmds: AppCmd[] = [
       HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()),
       HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
+      ...(nextLastTypedRef ? [SyncRawJumpFab.make()] : []),
     ];
     return commitSourceChange(
       $,
@@ -1922,6 +1938,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
             }
           : null,
         editorCursor: nextCur,
+        rawLastTypedRef: nextLastTypedRef,
         editorFocused: true,
         editorCompleteOpen: keepOpen,
         editorCompleteManual: false,
@@ -2548,6 +2565,20 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   },
   OrderedSource: ($, { source: nextSource, mode, openScript }) =>
     applyOrderedSource($, nextSource, mode, openScript),
+  JumpToLastTypedRef: ($) => {
+    const ref = $.model.rawLastTypedRef;
+    if (!ref) return $.model;
+    const isReadOnly = resolveRawEditTarget($.model) === null;
+    const activeText = isReadOnly ? composeActiveRawSlice($.model).text : getActiveEditorText($.model);
+    const target = findRefBlockInText(activeText, ref);
+    if (!target) return $.model;
+    return $.evolve({
+      editorCursor: target.blockEndOffset,
+      rawCanonicalCursor: nextCanonicalCursor($.model, target.blockEndOffset),
+      editorCursors: [],
+      editorCompleteOpen: false,
+    }).run(ScrollRawToLine.make({ line: target.line, smooth: true }));
+  },
 };
 
 export interface ScriptDrawerState {
@@ -3118,13 +3149,14 @@ function renderRawEditorBody(
     h.div.key("raw:editor-wrap").class("code-editor-wrap").children(
       h.div
         .class("code-scroll")
-        .on("scroll", () =>
-          model.rawRefHover !== null
+        .on("scroll", () => {
+          syncRawJumpFab();
+          return model.rawRefHover !== null
             ? Msg.SetRawRefHover({ hover: null })
             : model.rawUrlHover !== null
               ? Msg.SetRawUrlHover({ url: null })
-              : undefined,
-        )
+              : undefined;
+        })
         .children(
         h.div.ref(RawTopRef).class("raw-top-anchor"),
         textWindow
@@ -4198,6 +4230,9 @@ export function renderRawWorkspace(
 ) {
   const layout = resolveModelSplitLayout(model);
   if (!layout.showsRaw) return null;
+  const jumpRef = model.rawLastTypedRef;
+  const jumpTarget = jumpRef ? findRefBlockInText(state.activeEditorText, jumpRef) : null;
+  const jumpLabel = jumpRef && jumpTarget ? humanRefLabel(jumpRef) : "";
   return h.main
     .key("split:raw-main")
     .class("raw-main", layout.isSplitActive && "is-split")
@@ -4206,6 +4241,21 @@ export function renderRawWorkspace(
     .children(
       embeddedTopPill,
       h.div.key("raw:editor-host").class("raw-editor-host").children(renderRawEditorBody(h, model, tools, state)),
+      jumpTarget && jumpLabel
+        ? h.button
+            .key("raw:jump-fab")
+            .class("raw-jump-fab")
+            .attr("type", "button")
+            .attr("data-target-line", String(jumpTarget.line))
+            .attr("aria-label", `Jump to ${jumpLabel}`)
+            .attr("title", `Jump to ${jumpLabel}`)
+            .on("click", Msg.JumpToLastTypedRef())
+            .children(
+              h.span.class("raw-jump-fab-ico is-up").children(icon(h, I.arrowUp, 12)),
+              h.span.class("raw-jump-fab-ico is-down").children(icon(h, I.arrowDown, 12)),
+              h.span.class("raw-jump-fab-lbl").children(jumpLabel),
+            )
+        : null,
       layout.isSplitActive ? null : renderRawRefHoverPopover(h, model),
     );
 }

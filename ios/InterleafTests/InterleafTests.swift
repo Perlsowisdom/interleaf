@@ -5201,4 +5201,34 @@ by human:dylan
         XCTAssertEqual(store.primaryProposals.count, 0)
         store.flushPendingPersistence()
     }
+
+    @MainActor
+    func testRawLastTypedRefTrackingAndBlockLookupAcrossOrderModes() {
+        let src = """
+        title "Personal"
+        by human:dylan
+
+        @PSA.58.1
+          note: [date 2026-08-27]
+            What is a Miktam?
+
+        @ROM.8.28
+          mark gold [date 2026-09-01]
+          note: [date 2026-09-01]
+            All things work together for good.
+        """
+        let ns = src as NSString
+        let miktamRange = ns.range(of: "Miktam")
+        XCTAssertEqual(
+            RawWorkspaceView.enclosingRefAtCursor(in: src, cursorUTF16: miktamRange.location),
+            "PSA.58.1"
+        )
+        let headerRange = ns.range(of: "Personal")
+        XCTAssertNil(RawWorkspaceView.enclosingRefAtCursor(in: src, cursorUTF16: headerRange.location))
+
+        let loc = RawWorkspaceView.refBlockLocation(in: src, canonicalRef: "PSA.58.1")
+        XCTAssertEqual(loc?.line, 4)
+        XCTAssertTrue((loc?.blockEndUTF16 ?? 0) > miktamRange.location)
+        XCTAssertNil(RawWorkspaceView.refBlockLocation(in: src, canonicalRef: "GEN.1.1"))
+    }
 }
